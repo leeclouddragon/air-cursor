@@ -311,9 +311,8 @@
     padding: 1.5px 5.5px;
     border-radius: 5px;
     background: var(--bg-inline-code);
-    border: 1px solid var(--border);
     color: var(--text-primary);
-    font-size: 0.86em;
+    font-size: 0.87em;
   }
 
   /* GFM Table */

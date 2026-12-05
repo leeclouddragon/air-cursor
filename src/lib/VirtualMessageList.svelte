@@ -47,6 +47,7 @@
   let scrollTop = $state(0);
   let viewportHeight = $state(640);
   let stickToBottom = $state(true);
+  let showJumpBottom = $state(false);
   let expandedThinking = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
   let expandedTools = $state<Record<string, boolean>>({});
@@ -241,6 +242,7 @@
       scrollTop = el.scrollTop;
       const distanceToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
       stickToBottom = distanceToBottom < 72;
+      showJumpBottom = distanceToBottom > 180;
 
       if (el.scrollTop < 80 && hasOlder) {
         onLoadOlder();
@@ -251,6 +253,7 @@
   function scrollToBottom() {
     if (!viewportEl) return;
     stickToBottom = true;
+    showJumpBottom = false;
     viewportEl.scrollTop = viewportEl.scrollHeight;
   }
 
@@ -675,7 +678,7 @@
     </div>
   </div>
 
-  {#if !stickToBottom && items.length > 0}
+  {#if showJumpBottom && items.length > 0}
     <button class="jump-bottom" onclick={scrollToBottom}>
       ↓ 回到底部
     </button>
