@@ -1,4 +1,5 @@
 <script lang="ts">
+  // 模块定位：动态高度虚拟滚动消息流。无论历史消息几千条，页面真实挂载的 DOM 节点始终锁在 ~20 个以内。
   import { onDestroy, onMount, tick } from 'svelte';
   import type { ChatItem } from './types';
 

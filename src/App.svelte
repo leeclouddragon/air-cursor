@@ -1,4 +1,5 @@
 <script lang="ts">
+  // 模块定位：极简两栏主界面（左栏任务与实时内存监控，右栏对话、授权确认与一键回滚），不持有全量历史数据。
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
@@ -70,7 +71,7 @@
       await selectTask(initialTasks[0].task_id);
     }
 
-    unlistenEvents = await ipc.onTaskEvent(handleStreamEvent);
+    unlistenEvents = await ipc.onTaskEventsBatch(handleStreamBatch);
 
     // Low-frequency 5s telemetry check (<= 0.1% CPU)
     metricsTimer = window.setInterval(async () => {
@@ -102,6 +103,12 @@
     items = [...page.items, ...items];
     nextCursor = page.next_cursor;
     totalCount = page.total_count;
+  }
+
+  function handleStreamBatch(batch: TaskEventEnvelope[]) {
+    for (const ev of batch) {
+      handleStreamEvent(ev);
+    }
   }
 
   function handleStreamEvent(ev: TaskEventEnvelope) {

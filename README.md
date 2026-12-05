@@ -33,11 +33,13 @@ $$\text{AirCursor 总内存} = \text{极薄窗口壳 (~90 MB)} + \text{当前打
   - 清晰的权限确认（允许 / 拒绝）、人话改动总结、一键调用系统浏览器打开预览（绝不内嵌多余吃内存的浏览器）、每轮自动静默 Git 快照支持**一键退回上一版**。
 - **左下角实时内存监控**：实时展示 `壳 + 活跃 CLI` 物理内存足迹与挂载 DOM 节点数。
 
-## 目录与分工结构
+## 目录与模块结构
 
-- [`src/`](./src)：极轻 Svelte 5 前端层（内置离线 Mock 与 `+2000 条` 虚拟列表压测器，可独立运行联调）
-- [`src/lib/types.ts`](./src/lib/types.ts) & [`src/lib/ipc.ts`](./src/lib/ipc.ts)：前后端统一 IPC 契约与自动环境切换
-- [`CODEX_HANDOFF.md`](./CODEX_HANDOFF.md)：给 Rust 层（`src-tauri/`）的完整接口契约、进程组清理规范与性能红线
+- [`src/`](./src)：极轻 Svelte 5 前端层（内置离线模拟器与 `+2000 条` 虚拟列表压测按钮）
+- [`src-tauri/src/stream/`](./src-tauri/src/stream/mod.rs)：高频日志直写磁盘 + 16ms（60Hz）IPC 帧合并管线
+- [`src-tauri/src/process/`](./src-tauri/src/process/mod.rs)：常驻 CLI 进程池与 Unix 进程组零孤儿清理
+- [`src-tauri/src/storage/`](./src-tauri/src/storage/mod.rs)：单写线程 SQLite WAL 存储与影子 Git 索引无损回滚
+- [`src-tauri/src/telemetry/`](./src-tauri/src/telemetry/mod.rs)：macOS 内核级零分配 `ri_phys_footprint` 内存采集
 
 ## 本地开发
 

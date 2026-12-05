@@ -1,3 +1,5 @@
+// 模块定位：前后端唯一通信桥。自动识别 Tauri 环境（走 60Hz 批量帧事件 `task:events_batch`），未启动 Rust 时回退本地离线模拟器。
+
 import type {
   ChatItem,
   CliInfo,
@@ -112,12 +114,28 @@ export const ipc = {
     return mockEngine.getMetrics();
   },
 
-  async onTaskEvent(handler: (ev: TaskEventEnvelope) => void): Promise<() => void> {
+  // Supports both 60Hz frame-coalesced batches ("task:events_batch") and single events
+  async onTaskEventsBatch(
+    handler: (batch: TaskEventEnvelope[]) => void
+  ): Promise<() => void> {
     if (isTauriRuntime()) {
       const { listen } = await import('@tauri-apps/api/event');
-      return listen<TaskEventEnvelope>('task:event', (e) => handler(e.payload));
+      const unlistenBatch = await listen<TaskEventEnvelope[]>(
+        'task:events_batch',
+        (e) => {
+          if (e.payload.length > 0) handler(e.payload);
+        }
+      );
+      const unlistenSingle = await listen<TaskEventEnvelope>(
+        'task:event',
+        (e) => handler([e.payload])
+      );
+      return () => {
+        unlistenBatch();
+        unlistenSingle();
+      };
     }
-    return mockEngine.subscribe(handler);
+    return mockEngine.subscribe((ev) => handler([ev]));
   },
 
   injectBenchmarkMessages(task_id: string, count = 2000): number {
