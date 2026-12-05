@@ -78,6 +78,8 @@
   let renameDraft = $state('');
   let expandedRepos = $state<Record<string, boolean>>({});
   let unreadTaskIds = $state<Record<string, boolean>>({});
+  let onlyActiveRepos = $state(false);
+  let inspectorTab = $state<'changes' | 'summary'>('changes');
 
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
@@ -164,9 +166,12 @@
           latestTs,
         };
       })
-      .filter((n) => n.nameMatches || n.threads.length > 0 || n.hasDraft);
+      .filter((n) => {
+        if (onlyActiveRepos && n.totalThreads === 0 && !n.hasDraft) return false;
+        return n.nameMatches || n.threads.length > 0 || n.hasDraft;
+      });
 
-    // Repos with active/existing threads or active draft float cleanly to the top
+    // Keep active/existing thread repos cleanly at top, stable alphabetical order below
     nodes.sort((a, b) => {
       const aActive = a.totalThreads > 0 || a.hasDraft ? 1 : 0;
       const bActive = b.totalThreads > 0 || b.hasDraft ? 1 : 0;
@@ -184,11 +189,7 @@
   }
 
   function handleRepoClick(dir: string, totalThreads: number, hasDraft: boolean) {
-    if (totalThreads === 0 && !hasDraft) {
-      expandedRepos[dir] = true;
-      startDraft(dir);
-      return;
-    }
+    // Exact Cursor 3.33 behavior: clicking a repo expands/collapses it in-place without hijacking your active chat
     expandedRepos[dir] = !isRepoExpanded(dir, totalThreads, hasDraft);
   }
 
@@ -1371,8 +1372,18 @@
                   </button>
                 </div>
 
-                {#if expanded && (repo.threads.length > 0 || repo.hasDraft)}
+                {#if expanded}
                   <div class="thread-children">
+                    {#if repo.threads.length === 0 && !repo.hasDraft}
+                      <button
+                        class="repo-empty-hint"
+                        title={`点击在 ${repo.name} 中开始新对话`}
+                        onclick={() => startDraft(repo.dir)}
+                      >
+                        暂无对话
+                      </button>
+                    {/if}
+
                     {#if repo.hasDraft}
                       <div class="thread-row active is-draft-row">
                         <span class="thread-status" aria-hidden="true">
@@ -1462,23 +1473,36 @@
           <span class="profile-name">AirCursor</span>
         </button>
 
-        <button
-          class="chrome-btn"
-          title={theme === 'light' ? '切换到 Cursor Dark 深色' : '切换到 Cursor Light 浅色'}
-          aria-label="切换明暗主题"
-          onclick={toggleTheme}
-        >
-          {#if theme === 'light'}
+        <div class="footer-right-btns">
+          <button
+            class="chrome-btn {onlyActiveRepos ? 'is-filter-on' : ''}"
+            title={onlyActiveRepos ? '显示全部仓库' : '仅显示有对话的仓库'}
+            aria-label="筛选仓库"
+            onclick={() => (onlyActiveRepos = !onlyActiveRepos)}
+          >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              <path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
             </svg>
-          {:else}
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
-              <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-            </svg>
-          {/if}
-        </button>
+          </button>
+
+          <button
+            class="chrome-btn"
+            title={theme === 'light' ? '切换到 Cursor Dark 深色' : '切换到 Cursor Light 浅色'}
+            aria-label="切换明暗主题"
+            onclick={toggleTheme}
+          >
+            {#if theme === 'light'}
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              </svg>
+            {/if}
+          </button>
+        </div>
       </footer>
     </aside>
   {/if}
@@ -1595,36 +1619,41 @@
           {/if}
         </div>
 
-        <button
-          class="chrome-btn {showInspector ? 'is-on' : ''}"
-          title={latestTurnSummary
-            ? `查看本轮改动 (${latestTurnSummary.changed_files.length} 个文件)`
-            : '查看改动与 Diff'}
-          aria-label="改动与 Diff"
-          onclick={toggleInspector}
-        >
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-            <circle cx="4.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
-            <circle cx="11.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
-            <circle cx="4.5" cy="12.2" r="1.4" stroke="currentColor" stroke-width="1.25" />
-            <path d="M4.5 5.2v5.6M11.5 5.2c0 2.5-2.5 3-7 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-          </svg>
-          {#if latestTurnSummary && latestTurnSummary.changed_files.length > 0}
-            <span class="chrome-dot"></span>
-          {/if}
-        </button>
+        {#if !showInspector}
+          <button
+            class="chrome-btn"
+            title={latestTurnSummary
+              ? `查看本轮改动 (${latestTurnSummary.changed_files.length} 个文件)`
+              : '查看改动与 Diff'}
+            aria-label="改动与 Diff"
+            onclick={() => {
+              inspectorTab = 'changes';
+              toggleInspector();
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+              <circle cx="4.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
+              <circle cx="11.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
+              <circle cx="4.5" cy="12.2" r="1.4" stroke="currentColor" stroke-width="1.25" />
+              <path d="M4.5 5.2v5.6M11.5 5.2c0 2.5-2.5 3-7 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+            {#if latestTurnSummary && latestTurnSummary.changed_files.length > 0}
+              <span class="chrome-dot"></span>
+            {/if}
+          </button>
 
-        <button
-          class="chrome-btn {showInspector ? 'is-on' : ''}"
-          title="切换右侧改动面板"
-          aria-label="切换右侧面板"
-          onclick={toggleInspector}
-        >
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-            <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
-            <path d="M10.2 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
-          </svg>
-        </button>
+          <button
+            class="chrome-btn"
+            title="打开右侧改动面板"
+            aria-label="打开右侧面板"
+            onclick={toggleInspector}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
+              <path d="M10.2 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
+            </svg>
+          </button>
+        {/if}
       </div>
     </header>
 
@@ -1711,7 +1740,8 @@
               </div>
             {/if}
 
-            <div class="pill-box {isMultiline ? 'is-multiline' : ''}">
+            <!-- Cursor 3.33 2-row pure-white rounded composer card on #F7F7F7 canvas -->
+            <div class="pill-box">
               <input
                 type="file"
                 multiple
@@ -1732,18 +1762,19 @@
                   : '先选一个项目文件夹，或直接输入开始…'}
               ></textarea>
 
-              <button
-                class="pill-plus"
-                title="附图或选择文件（支持 Cmd+V 粘贴截图）"
-                aria-label="添加附件"
-                onclick={() => fileInputEl?.click()}
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-              </button>
+              <div class="pill-toolbar">
+                <button
+                  class="pill-plus"
+                  title="附图或选择文件（支持 Cmd+V 粘贴截图）"
+                  aria-label="添加附件"
+                  onclick={() => fileInputEl?.click()}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                    <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                </button>
 
-              <div class="pill-right">
+                <div class="pill-right">
                 <div class="cli-select-wrap">
                   <button
                     class="cli-select-btn"
@@ -1809,6 +1840,7 @@
                     </svg>
                   </button>
                 {/if}
+              </div>
               </div>
             </div>
 
@@ -1883,73 +1915,113 @@
           </div>
         </footer>
       </div>
-
-      <!-- Optional Cursor 3.33 Right Changes & Diff Inspector Pane -->
-      {#if showInspector}
-        <aside class="inspector-pane">
-          <header class="inspector-head">
-            <span class="inspector-title">
-              Changes{latestTurnSummary ? ` (${latestTurnSummary.changed_files.length})` : ''}
-            </span>
-            <div class="inspector-actions">
-              {#if activeTask?.can_rollback && activeTask.status !== 'running'}
-                <button class="insp-btn" onclick={handleRollback}>退回</button>
-              {/if}
-              <button
-                class="chrome-btn"
-                title="关闭右侧面板"
-                aria-label="关闭右侧面板"
-                onclick={() => (showInspector = false)}
-              >
-                ×
-              </button>
-            </div>
-          </header>
-
-          <div class="inspector-body">
-            {#if !latestTurnSummary}
-              <div class="inspector-empty">本轮还没有文件改动记录</div>
-            {:else}
-              {#if latestTurnSummary.plain_summary}
-                <div class="inspector-summary">{latestTurnSummary.plain_summary}</div>
-              {/if}
-
-              <div class="inspector-files mono">
-                {#each latestTurnSummary.changed_files as file}
-                  <button
-                    class="insp-file-row {inspectorSelectedPath === file.path ? 'active' : ''}"
-                    onclick={() => selectInspectorFile(file.path)}
-                  >
-                    <span class="insp-mark">M</span>
-                    <span class="insp-path" title={file.path}>{file.path}</span>
-                    {#if file.additions !== null || file.deletions !== null}
-                      <span class="insp-stats">
-                        {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
-                        {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
-                      </span>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-
-              {#if inspectorSelectedPath}
-                <div class="inspector-diff">
-                  <div class="insp-diff-head mono">{inspectorSelectedPath}</div>
-                  {#if inspectorDiffLoading}
-                    <div class="inspector-empty">加载差异中…</div>
-                  {:else if inspectorDiffError}
-                    <div class="inspector-empty">{inspectorDiffError}</div>
-                  {:else if inspectorDiffText}
-                    <pre class="insp-diff-pre mono">{#each inspectorDiffText.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
-                  {/if}
-                </div>
-              {/if}
-            {/if}
-          </div>
-        </aside>
-      {/if}
     </div>
   </main>
+
+  <!-- Full-Height Cursor 3.33 Right Pane (#FFFFFF) with its own Topbar Tabs -->
+  {#if showInspector}
+    <aside class="inspector-pane">
+      <header class="inspector-chrome" data-tauri-drag-region>
+        <div class="inspector-tabs">
+          <button
+            class="insp-tab {inspectorTab === 'changes' ? 'active' : ''}"
+            onclick={() => (inspectorTab = 'changes')}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <circle cx="4.5" cy="3.8" r="1.35" stroke="currentColor" stroke-width="1.25" />
+              <circle cx="11.5" cy="3.8" r="1.35" stroke="currentColor" stroke-width="1.25" />
+              <circle cx="4.5" cy="12.2" r="1.35" stroke="currentColor" stroke-width="1.25" />
+              <path d="M4.5 5.2v5.6M11.5 5.2c0 2.5-2.5 3-7 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+            <span>Changes</span>
+          </button>
+          <button
+            class="insp-tab {inspectorTab === 'summary' ? 'active' : ''}"
+            onclick={() => (inspectorTab = 'summary')}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M3 4.5h10M3 8h7.5M3 11.5h5.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <span>Summary</span>
+          </button>
+        </div>
+
+        <div class="inspector-actions">
+          {#if activeTask?.can_rollback && activeTask.status !== 'running'}
+            <button class="insp-btn" onclick={handleRollback}>退回</button>
+          {/if}
+          <button
+            class="chrome-btn is-on"
+            title="收起右侧面板"
+            aria-label="收起右侧面板"
+            onclick={() => (showInspector = false)}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
+              <path d="M10.2 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="inspector-subbar">
+        <span class="inspector-title">
+          {inspectorTab === 'changes'
+            ? `Changes${latestTurnSummary ? ` · ${latestTurnSummary.changed_files.length}` : ''}`
+            : 'Turn Summary'}
+        </span>
+      </div>
+
+      <div class="inspector-body">
+        {#if !latestTurnSummary}
+          <div class="inspector-empty">本轮还没有文件改动记录</div>
+        {:else if inspectorTab === 'summary'}
+          <div class="inspector-summary">
+            {latestTurnSummary.plain_summary || '本轮已完成。'}
+          </div>
+          {#if latestTurnSummary.preview_url}
+            <button
+              class="insp-open-preview"
+              onclick={() => handleOpenPreview(latestTurnSummary.preview_url!)}
+            >
+              在浏览器打开预览 ↗
+            </button>
+          {/if}
+        {:else}
+          <div class="inspector-files mono">
+            {#each latestTurnSummary.changed_files as file}
+              <button
+                class="insp-file-row {inspectorSelectedPath === file.path ? 'active' : ''}"
+                onclick={() => selectInspectorFile(file.path)}
+              >
+                <span class="insp-mark">M</span>
+                <span class="insp-path" title={file.path}>{file.path}</span>
+                {#if file.additions !== null || file.deletions !== null}
+                  <span class="insp-stats">
+                    {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
+                    {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+
+          {#if inspectorSelectedPath}
+            <div class="inspector-diff">
+              <div class="insp-diff-head mono">{inspectorSelectedPath}</div>
+              {#if inspectorDiffLoading}
+                <div class="inspector-empty">加载差异中…</div>
+              {:else if inspectorDiffError}
+                <div class="inspector-empty">{inspectorDiffError}</div>
+              {:else if inspectorDiffText}
+                <pre class="insp-diff-pre mono">{#each inspectorDiffText.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+      </div>
+    </aside>
+  {/if}
 
   {#if showPalette}
     <div
@@ -2170,20 +2242,43 @@
 
   .repo-row {
     width: 100%;
-    height: 32px;
+    height: 31px;
     padding: 0 7px 0 8px;
     border-radius: var(--radius-md);
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-size: var(--fs-base);
     line-height: var(--lh-base);
     letter-spacing: var(--ls-base);
-    font-weight: 500;
-    color: var(--text-secondary);
+    font-weight: 400;
+    color: var(--text-primary);
     cursor: pointer;
     position: relative;
     text-align: left;
+  }
+
+  .repo-empty-hint {
+    padding: 4px 8px 6px;
+    text-align: left;
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+    border-radius: var(--radius-sm);
+  }
+
+  .repo-empty-hint:hover {
+    color: var(--text-primary);
+    background: var(--bg-surface-hover);
+  }
+
+  .footer-right-btns {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .chrome-btn.is-filter-on {
+    color: var(--accent);
   }
 
   .repo-row:hover {
@@ -2684,50 +2779,23 @@
     font-size: 13px;
   }
 
+  /* Cursor 3.33 calm 2-row pure-white rounded composer card */
   .pill-box {
     background: var(--bg-composer);
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius-pill);
+    border-radius: 16px;
     box-shadow: var(--composer-shadow);
-    padding: 8px 8px 8px 10px;
+    padding: 11px 10px 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pill-toolbar {
     display: flex;
     align-items: center;
-    gap: 9px;
-  }
-
-  .pill-box .pill-plus {
-    order: 1;
-  }
-
-  .pill-box textarea {
-    order: 2;
-  }
-
-  .pill-box .pill-right {
-    order: 3;
-  }
-
-  .pill-box.is-multiline {
-    border-radius: 18px;
-    padding: 12px 12px 9px;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    row-gap: 8px;
-  }
-
-  .pill-box.is-multiline textarea {
-    order: 1;
-    flex: 1 0 100%;
-    width: 100%;
-  }
-
-  .pill-box.is-multiline .pill-plus {
-    order: 2;
-  }
-
-  .pill-box.is-multiline .pill-right {
-    order: 3;
-    margin-left: auto;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .slash-menu {
@@ -3119,25 +3187,75 @@
     background: var(--green);
   }
 
-  /* Right Changes & Diff Inspector Pane */
+  /* Full-Height Cursor 3.33 Right Pane (#FFFFFF) */
   .inspector-pane {
-    width: 340px;
+    width: 390px;
     flex-shrink: 0;
     border-left: 1px solid var(--border);
-    background: var(--bg-canvas);
+    background: var(--bg-right-pane);
     display: flex;
     flex-direction: column;
+    height: 100%;
     min-height: 0;
   }
 
-  .inspector-head {
-    height: 36px;
-    padding: 0 10px 0 14px;
-    border-bottom: 1px solid var(--border);
+  .inspector-chrome {
+    height: var(--chrome-height);
+    padding: 0 12px 0 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     flex-shrink: 0;
+    user-select: none;
+  }
+
+  .inspector-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .insp-tab {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+  }
+
+  .insp-tab:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .insp-tab.active {
+    background: var(--bg-pill-tab);
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .inspector-subbar {
+    height: 36px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .insp-open-preview {
+    align-self: flex-start;
+    padding: 5px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--green-border);
+    background: var(--bg-summary);
+    color: var(--green);
+    font-size: var(--fs-sm);
+    font-weight: 500;
   }
 
   .inspector-title {

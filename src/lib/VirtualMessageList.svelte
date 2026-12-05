@@ -658,14 +658,37 @@
                 {/if}
 
                 {#if item.text && !(isRunning && item.id === lastAssistantId)}
-                  <div class="turn-actions">
+                  <!-- Cursor 3.33 floating top-right message action pill -->
+                  <div class="float-actions">
+                    {#if onQuickPrompt}
+                      <button
+                        class="float-act-btn"
+                        title="引用到输入框"
+                        aria-label="引用到输入框"
+                        onclick={() => onQuickPrompt?.(item.text)}
+                      >
+                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                          <path d="M6.2 4.2L2.8 7.5l3.4 3.3M3 7.5h6.5a3.7 3.7 0 0 1 3.7 3.7v.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </button>
+                    {/if}
                     <button
-                      class="turn-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
+                      class="float-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
+                      title={copiedMsgId === item.id ? '已复制' : '复制回复'}
+                      aria-label="复制回复"
                       onclick={() => copyMessage(item.id, item.text)}
                     >
-                      {copiedMsgId === item.id ? '✓ 已复制' : '复制'}
+                      {#if copiedMsgId === item.id}
+                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                          <path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      {:else}
+                        <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                          <rect x="5.2" y="5.2" width="7.6" height="7.6" rx="1.5" stroke="currentColor" stroke-width="1.25" />
+                          <path d="M10.8 5.2V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5.3A1.5 1.5 0 0 0 4 10.8h1.2" stroke="currentColor" stroke-width="1.25" />
+                        </svg>
+                      {/if}
                     </button>
-                    <span class="turn-time mono">{formatShortClock(item.created_at)}</span>
                   </div>
                 {/if}
               </article>
@@ -938,9 +961,54 @@
   }
 
   .assistant-turn {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  /* Cursor 3.33 floating white top-right message toolbar */
+  .float-actions {
+    position: absolute;
+    top: -12px;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--bg-composer);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--float-shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 100ms ease;
+    z-index: 5;
+  }
+
+  .assistant-turn:hover .float-actions,
+  .float-actions:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .float-act-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-secondary);
+  }
+
+  .float-act-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .float-act-btn.is-copied {
+    color: var(--green);
   }
 
   .activity-group {
