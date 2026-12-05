@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-macos-arm64:
+    name: Build, Bundle Gate & Rust Tests (macOS Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install & build frontend
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run build
+
+      - name: Enforce frontend bundle size ceiling (< 120 KB raw JS)
+        run: |
+          TOTAL_JS_BYTES=$(cat dist/assets/*.js | wc -c | tr -d ' ')
+          echo "Total raw JS bundle bytes: ${TOTAL_JS_BYTES}"
+          if [ "${TOTAL_JS_BYTES}" -gt 122880 ]; then
+            echo "::error::Frontend JS exceeded 120 KB budget (${TOTAL_JS_BYTES} bytes). Keep dependencies minimal."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Rust check & performance unit tests
+        working-directory: src-tauri
+        run: |
+          cargo check --locked
+          cargo test --locked
