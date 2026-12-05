@@ -63,7 +63,7 @@ pub struct StorageEngine {
 }
 
 const MESSAGE_PAGE_SQL:&str = "SELECT id,seq,role,text,created,attachments,approval,summary,
-            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=?1) THEN (SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id) END, thinking
+            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=?1) THEN nullif((SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id),'[]') END, thinking
             FROM messages m WHERE task=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3";
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
