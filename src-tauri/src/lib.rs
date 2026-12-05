@@ -35,7 +35,7 @@ pub fn run() {
             });
 
             let storage = StorageEngine::open_default()?;
-            let sessions = SessionPool::new(tx);
+            let sessions = SessionPool::new(tx, storage.clone());
             app.manage(AppState { storage, sessions });
             Ok(())
         })
@@ -58,7 +58,9 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             let state = app_handle.state::<AppState>();
-            state.sessions.shutdown_all();
+            if let Err(e) = tauri::async_runtime::block_on(state.sessions.shutdown_all()) {
+                eprintln!("CLI shutdown failed: {e}");
+            }
         }
     });
 }

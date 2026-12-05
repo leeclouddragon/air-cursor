@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::process::SessionPool;
 use crate::protocol::{ChatItem, CliInfo, CliType, MessagePage, SystemMetrics, TaskSummary};
-use crate::storage::{ShadowGitCheckpointer, StorageEngine};
+use crate::storage::StorageEngine;
 use crate::telemetry::TelemetryCollector;
 
 pub struct AppState {
@@ -13,68 +13,62 @@ pub struct AppState {
     pub sessions: SessionPool,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn detect_clis() -> Result<Vec<CliInfo>, String> {
     Ok(SessionPool::detect_installed_clis())
 }
 
-#[tauri::command]
-pub fn list_tasks(state: State<'_, AppState>) -> Result<Vec<TaskSummary>, String> {
-    Ok(state.storage.list_tasks())
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_tasks(
+    state: State<'_, AppState>,
+    cursor: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<TaskSummary>, String> {
+    state
+        .storage
+        .list_tasks(cursor, limit.unwrap_or(i64::MAX as usize))
 }
 
-#[tauri::command]
-pub fn create_task(
+#[tauri::command(rename_all = "snake_case")]
+pub async fn create_task(
     state: State<'_, AppState>,
     project_dir: String,
     cli_type: CliType,
     title: Option<String>,
 ) -> Result<TaskSummary, String> {
-    let summary = state.storage.create_task(project_dir.clone(), cli_type, title);
     state
         .sessions
-        .register_task(summary.task_id.clone(), cli_type, project_dir);
-    Ok(summary)
+        .create_task(project_dir, cli_type, title)
+        .await
 }
 
-#[tauri::command]
-pub fn close_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
-    state.sessions.close_session(&task_id);
-    state.storage.remove_task(&task_id);
-    Ok(())
+#[tauri::command(rename_all = "snake_case")]
+pub async fn close_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    state.sessions.close_session(&task_id).await
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_messages(
     state: State<'_, AppState>,
     task_id: String,
     cursor: Option<u64>,
     limit: usize,
 ) -> Result<MessagePage, String> {
-    Ok(state.storage.get_messages(&task_id, cursor, limit.min(250)))
+    state.storage.get_messages(&task_id, cursor, limit)
 }
 
-#[tauri::command]
-pub fn send_message(
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_message(
     state: State<'_, AppState>,
     task_id: String,
     text: String,
     attachments: Option<Vec<String>>,
 ) -> Result<ChatItem, String> {
-    if let Some(task) = state.storage.get_task(&task_id) {
-        let _ = ShadowGitCheckpointer::create_checkpoint(&task.project_dir, &task_id, 0);
-    }
-    let user_msg = state
-        .storage
-        .append_user_message(&task_id, text.clone(), attachments.clone())?;
-    state
-        .sessions
-        .send_turn(&task_id, &text, attachments.as_deref())?;
-    Ok(user_msg)
+    state.sessions.send_turn(&task_id, text, attachments).await
 }
 
-#[tauri::command]
-pub fn respond_approval(
+#[tauri::command(rename_all = "snake_case")]
+pub async fn respond_approval(
     state: State<'_, AppState>,
     task_id: String,
     approval_id: String,
@@ -83,27 +77,23 @@ pub fn respond_approval(
     state
         .sessions
         .respond_approval(&task_id, &approval_id, allow)
+        .await
 }
 
-#[tauri::command]
-pub fn stop_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
-    state.sessions.stop_turn(&task_id)
+#[tauri::command(rename_all = "snake_case")]
+pub async fn stop_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    state.sessions.stop_turn(&task_id).await
 }
 
-#[tauri::command]
-pub fn rollback_last_turn(
+#[tauri::command(rename_all = "snake_case")]
+pub async fn rollback_last_turn(
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<TaskSummary, String> {
-    let task = state
-        .storage
-        .get_task(&task_id)
-        .ok_or_else(|| format!("task not found: {task_id}"))?;
-    ShadowGitCheckpointer::rollback_latest(&task.project_dir, &task_id)?;
-    Ok(task)
+    state.sessions.rollback(&task_id).await
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn open_external_url(url: String) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("Only http/https preview URLs are permitted".into());
@@ -115,7 +105,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
     let app_pid = std::process::id();
     let cli_pids = state.sessions.active_cli_pids();

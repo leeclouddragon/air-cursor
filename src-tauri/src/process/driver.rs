@@ -1,0 +1,803 @@
+//! Per-session protocol state. One turn owns its log writers and approval queue.
+use super::wire::*;
+use crate::protocol::*;
+use crate::storage::{now_ms, StorageEngine};
+use crate::stream::{coalesce_frame_batch, FixedTailSpiller};
+use serde_json::{json, value::RawValue, Value};
+use std::collections::{HashMap, VecDeque};
+use tokio::{
+    io::AsyncWriteExt,
+    process::ChildStdin,
+    sync::{mpsc, oneshot},
+};
+type Result<T> = std::result::Result<T, String>;
+
+struct Tool {
+    name: String,
+    log: FixedTailSpiller,
+    written: usize,
+}
+enum Answer {
+    Decision,
+    Permissions(Box<RawValue>),
+    Claude(Box<RawValue>),
+    Acp {
+        allow: Option<String>,
+        deny: Option<String>,
+    },
+}
+struct Pending {
+    rpc_id: Box<RawValue>,
+    card: ApprovalRequest,
+    answer: Answer,
+}
+pub(super) struct Turn {
+    message: String,
+    snapshot: Option<String>,
+    remote: String,
+    changed: Vec<String>,
+    last_text: String,
+    streamed: HashMap<String, usize>,
+    claude_partial: usize,
+    tools: HashMap<String, Tool>,
+    approvals: VecDeque<Pending>,
+    interrupt_requested: bool,
+}
+
+pub(super) struct Driver {
+    pub db: StorageEngine,
+    pub task: TaskSummary,
+    pub kind: CliType,
+    pub stdin: ChildStdin,
+    pub session: String,
+    pub turn: Option<Turn>,
+    pub ready: Option<oneshot::Sender<Result<()>>>,
+    tx: mpsc::Sender<TaskEventEnvelope>,
+    queue: Vec<TaskEventEnvelope>,
+    replies: Vec<Value>,
+    seq: u64,
+    write_buf: Vec<u8>,
+    saved_session: Option<String>,
+}
+
+impl Driver {
+    pub fn new(
+        task: TaskSummary,
+        db: StorageEngine,
+        stdin: ChildStdin,
+        session: Option<String>,
+        tx: mpsc::Sender<TaskEventEnvelope>,
+        ready: oneshot::Sender<Result<()>>,
+    ) -> Self {
+        Self {
+            kind: task.cli_type,
+            task,
+            db,
+            stdin,
+            session: session.unwrap_or_default(),
+            turn: None,
+            ready: Some(ready),
+            tx,
+            queue: vec![],
+            replies: vec![],
+            seq: 0,
+            write_buf: Vec::with_capacity(1024),
+            saved_session: None,
+        }
+    }
+    pub async fn write(&mut self, msg: Value) -> Result<()> {
+        self.write_buf.clear();
+        serde_json::to_writer(&mut self.write_buf, &msg).map_err(|e| e.to_string())?;
+        self.write_buf.push(b'\n');
+        self.stdin
+            .write_all(&self.write_buf)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    pub async fn initialize(&mut self) -> Result<()> {
+        match self.kind {
+            CliType::Codex=>self.write(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"aircursor","version":env!("CARGO_PKG_VERSION")}}})).await,
+            CliType::Agy=>self.write(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}})).await,
+            _=>{self.initialized();Ok(())}
+        }
+    }
+    fn initialized(&mut self) {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(Ok(()));
+        }
+    }
+    fn set_session(&mut self, id: String) {
+        if self.session != id {
+            self.saved_session = Some(id.clone());
+            self.session = id;
+        }
+    }
+    fn emit(&mut self, payload: TaskStreamPayload) {
+        self.seq += 1;
+        self.queue.push(TaskEventEnvelope {
+            task_id: self.task.task_id.clone(),
+            seq: self.seq,
+            timestamp: now_ms(),
+            payload,
+        });
+    }
+    fn status(&mut self, status: TaskStatus) {
+        self.task.status = status;
+        self.emit(TaskStreamPayload::TaskStatusChanged {
+            status,
+            can_rollback: Some(self.task.can_rollback),
+            preview_url: None,
+        });
+    }
+    pub async fn flush(&mut self) -> Result<()> {
+        for msg in std::mem::take(&mut self.replies) {
+            self.write(msg).await?;
+        }
+        let events = coalesce_frame_batch(std::mem::take(&mut self.queue));
+        let session = self.saved_session.take();
+        if let Some(id) = session {
+            self.db.set_session(&self.task.task_id, id)?;
+        }
+        if events.is_empty() {
+            return Ok(());
+        }
+        let events = self.db.apply_events(events).await?;
+        for ev in events {
+            self.tx.send(ev).await.map_err(|_| "event channel closed")?;
+        }
+        Ok(())
+    }
+    pub fn start(&mut self, user: &ChatItem, snapshot: Option<String>) -> Value {
+        let msg = format!("assistant-{}", user.seq + 1);
+        self.task.can_rollback |= snapshot.is_some();
+        self.turn = Some(Turn {
+            message: msg.clone(),
+            snapshot,
+            remote: String::new(),
+            changed: vec![],
+            last_text: String::new(),
+            streamed: HashMap::new(),
+            claude_partial: 0,
+            tools: HashMap::new(),
+            approvals: VecDeque::new(),
+            interrupt_requested: false,
+        });
+        self.emit(TaskStreamPayload::TextDelta {
+            message_id: msg,
+            delta: String::new(),
+        });
+        self.status(TaskStatus::Running);
+        let mut prompt = user.text.clone();
+        if let Some(files) = &user.attachments {
+            for name in files {
+                prompt.push_str("\n@");
+                prompt.push_str(name);
+            }
+        }
+        match self.kind {
+            CliType::Codex => {
+                json!({"id":3,"method":"turn/start","params":{"threadId":self.session,"input":[{"type":"text","text":prompt}]}})
+            }
+            CliType::Agy => {
+                json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":prompt}]}})
+            }
+            _ => {
+                json!({"type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":self.session})
+            }
+        }
+    }
+    fn text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let turn = self.turn.as_mut().unwrap();
+        turn.last_text.push_str(text);
+        if turn.last_text.len() > 4096 {
+            let mut i = turn.last_text.len() - 2048;
+            while !turn.last_text.is_char_boundary(i) {
+                i += 1;
+            }
+            turn.last_text.drain(..i);
+        }
+        let message_id = turn.message.clone();
+        self.emit(TaskStreamPayload::TextDelta {
+            message_id,
+            delta: text.to_owned(),
+        });
+    }
+    fn tool(
+        &mut self,
+        id: &str,
+        label: Option<&str>,
+        status: ToolRunStatus,
+        output: Option<&str>,
+        full: bool,
+    ) -> Result<()> {
+        if id.is_empty() {
+            return Err("missing tool identifier".into());
+        }
+        let turn = self.turn.as_mut().unwrap();
+        let tool = turn.tools.entry(id.to_owned()).or_insert_with(|| {
+            // Percent-encode path separators and special bytes from provider IDs.
+            let mut file = String::new();
+            use std::fmt::Write;
+            for b in id.bytes() {
+                if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
+                    file.push(b as char);
+                } else {
+                    write!(file, "%{b:02X}").unwrap();
+                }
+            }
+            Tool {
+                name: label.unwrap_or(id).to_owned(),
+                written: 0,
+                log: FixedTailSpiller::new(
+                    self.db
+                        .logs
+                        .join(&self.task.task_id)
+                        .join(format!("{file}.log")),
+                ),
+            }
+        });
+        if let Some(label) = label {
+            tool.name = label.into();
+        }
+        let suffix = output.and_then(|s| if full { s.get(tool.written..) } else { Some(s) });
+        if let Some(s) = suffix.filter(|s| !s.is_empty()) {
+            tool.log
+                .push_bytes(s.as_bytes())
+                .map_err(|e| e.to_string())?;
+            tool.written += s.len();
+        }
+        if status != ToolRunStatus::Running {
+            tool.log.finish().map_err(|e| e.to_string())?;
+        }
+        let card = ToolActivityCard {
+            tool_id: id.to_owned(),
+            action_label: tool.name.clone(),
+            status,
+            tail_lines: tool.log.snapshot_tail(),
+            log_file_path: (tool.written != 0)
+                .then(|| tool.log.log_path().to_string_lossy().into_owned()),
+        };
+        let message_id = turn.message.clone();
+        self.emit(TaskStreamPayload::ToolActivity {
+            message_id,
+            tool: card,
+        });
+        Ok(())
+    }
+    fn complete(&mut self, reason: Option<String>) -> Result<()> {
+        let Some(mut turn) = self.turn.take() else {
+            return Ok(());
+        };
+        for tool in turn.tools.values_mut() {
+            tool.log.flush().map_err(|e| e.to_string())?;
+        }
+        if let Some(error) = reason {
+            self.emit(TaskStreamPayload::Error {
+                message_id: format!("error-{}", turn.message),
+                error,
+            });
+            self.status(TaskStatus::Error);
+        } else {
+            let summary = TurnSummaryCard {
+                changed_files: turn.changed,
+                plain_summary: if turn.last_text.trim().is_empty() {
+                    "本轮已结束".into()
+                } else {
+                    turn.last_text.trim().to_owned()
+                },
+                snapshot_id: turn.snapshot,
+                preview_url: None,
+            };
+            self.emit(TaskStreamPayload::TurnCompleted {
+                message_id: turn.message,
+                summary,
+            });
+            self.status(TaskStatus::Idle);
+        }
+        Ok(())
+    }
+    pub async fn failed(&mut self, error: String) {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(Err(error.clone()));
+        }
+        if self.turn.is_some() {
+            let _ = self.complete(Some(error));
+            let _ = self.flush().await;
+        }
+    }
+    fn prompt(&mut self, id: &RawValue, command: String, reason: String, answer: Answer) {
+        let approval_id = id.get().to_owned();
+        let turn = self.turn.as_mut().unwrap();
+        if turn
+            .approvals
+            .iter()
+            .any(|p| p.card.approval_id == approval_id)
+        {
+            return;
+        }
+        let card = ApprovalRequest {
+            approval_id,
+            command,
+            reason,
+            resolved: ApprovalResolution::Pending,
+        };
+        turn.approvals.push_back(Pending {
+            rpc_id: id.to_owned(),
+            card: card.clone(),
+            answer,
+        });
+        if turn.approvals.len() == 1 {
+            let message_id = turn.message.clone();
+            self.emit(TaskStreamPayload::ApprovalRequired {
+                message_id,
+                approval: card,
+            });
+            self.status(TaskStatus::WaitingApproval);
+        }
+    }
+    pub async fn answer(&mut self, id: &str, allow: bool) -> Result<()> {
+        let turn = self.turn.as_mut().ok_or("no active turn")?;
+        let p = turn
+            .approvals
+            .front()
+            .filter(|p| p.card.approval_id == id)
+            .ok_or("approval is no longer pending")?;
+        let rpc_id = &p.rpc_id;
+        let reply = match &p.answer {
+            Answer::Decision => {
+                json!({"id":rpc_id,"result":{"decision":if allow{"accept"}else{"decline"}}})
+            }
+            Answer::Permissions(perms) => {
+                if allow {
+                    json!({"id":rpc_id,"result":{"permissions":perms,"scope":"turn"}})
+                } else {
+                    json!({"id":rpc_id,"result":{"permissions":{},"scope":"turn"}})
+                }
+            }
+            Answer::Claude(input) => {
+                let response = if allow {
+                    json!({"behavior":"allow","updatedInput":input})
+                } else {
+                    json!({"behavior":"deny","message":"User denied permission"})
+                };
+                json!({"type":"control_response","response":{"subtype":"success","request_id":rpc_id,"response":response}})
+            }
+            Answer::Acp {
+                allow: yes,
+                deny: no,
+            } => {
+                let choice = if allow { yes } else { no };
+                let outcome = choice
+                    .as_ref()
+                    .map(|opt| json!({"outcome":"selected","optionId":opt}))
+                    .unwrap_or(json!({"outcome":"cancelled"}));
+                json!({"jsonrpc":"2.0","id":rpc_id,"result":{"outcome":outcome}})
+            }
+        };
+        self.write(reply).await?;
+        let turn = self.turn.as_mut().unwrap();
+        let mut approval = turn.approvals.pop_front().unwrap().card;
+        approval.resolved = if allow {
+            ApprovalResolution::Allowed
+        } else {
+            ApprovalResolution::Denied
+        };
+        self.db
+            .resolve_approval(&self.task.task_id, &turn.message, approval)?;
+        if let Some(next) = turn.approvals.front() {
+            let ev = TaskStreamPayload::ApprovalRequired {
+                message_id: turn.message.clone(),
+                approval: next.card.clone(),
+            };
+            self.emit(ev);
+        } else {
+            self.status(TaskStatus::Running);
+        }
+        self.flush().await
+    }
+    pub async fn interrupt(&mut self) -> Result<()> {
+        let turn = self.turn.as_mut().ok_or("no active turn")?;
+        turn.interrupt_requested = true;
+        let msg = match self.kind {
+            CliType::Codex if turn.remote.is_empty() => return Ok(()),
+            CliType::Codex => {
+                json!({"id":4,"method":"turn/interrupt","params":{"threadId":self.session,"turnId":turn.remote}})
+            }
+            CliType::Agy => {
+                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}})
+            }
+            _ => {
+                json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}})
+            }
+        };
+        self.write(msg).await
+    }
+
+    pub fn line(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+            return Ok(());
+        }
+        let f: Frame =
+            serde_json::from_slice(bytes).map_err(|e| format!("invalid CLI JSON: {e}"))?;
+        if self.kind == CliType::Claude {
+            return self.claude(f);
+        }
+        if f.method.is_empty() {
+            if let Some(error) = f.error {
+                return Err(parse::<Failure>(Some(error))?.message.into_owned());
+            }
+            match f.id.map(RawValue::get) {
+                Some("1") => {
+                    let msg = if self.kind == CliType::Codex {
+                        self.replies
+                            .push(json!({"method":"initialized","params":{}}));
+                        if self.session.is_empty() {
+                            json!({"id":2,"method":"thread/start","params":{"cwd":self.task.project_dir}})
+                        } else {
+                            json!({"id":2,"method":"thread/resume","params":{"threadId":self.session,"cwd":self.task.project_dir,"excludeTurns":true}})
+                        }
+                    } else if self.session.is_empty() {
+                        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":self.task.project_dir,"mcpServers":[]}})
+                    } else {
+                        json!({"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":self.session,"cwd":self.task.project_dir,"mcpServers":[]}})
+                    };
+                    self.replies.push(msg);
+                }
+                Some("2") => {
+                    let r: Rpc = parse(f.result)?;
+                    let session = r
+                        .thread
+                        .map(|x| x.id.into_owned())
+                        .unwrap_or_else(|| r.session_id.into_owned());
+                    if !session.is_empty() {
+                        self.set_session(session);
+                    }
+                    if self.session.is_empty() {
+                        return Err("CLI returned no session identifier".into());
+                    }
+                    self.initialized();
+                }
+                Some("3") if self.kind == CliType::Agy => self.complete(None)?,
+                Some("3") if self.turn.is_some() => {
+                    let r: Rpc = parse(f.result)?;
+                    if let Some(t) = r.turn {
+                        self.turn_id(&t.id);
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if self.turn.is_none() {
+            return Ok(());
+        }
+        if self.kind == CliType::Agy {
+            return self.acp(f);
+        }
+        match f.method.as_ref() {
+            "item/agentMessage/delta" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id != self.session {
+                    return Ok(());
+                }
+                let streamed = &mut self.turn.as_mut().unwrap().streamed;
+                if let Some(count) = streamed.get_mut(p.item_id.as_ref()) {
+                    *count += p.delta.len();
+                } else {
+                    streamed.insert(p.item_id.into_owned(), p.delta.len());
+                }
+                self.text(&p.delta);
+            }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id == self.session {
+                    self.tool(
+                        &p.item_id,
+                        None,
+                        ToolRunStatus::Running,
+                        Some(&p.delta),
+                        false,
+                    )?;
+                }
+            }
+            "item/started" | "item/completed" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id != self.session {
+                    return Ok(());
+                }
+                let Some(i) = p.item else { return Ok(()) };
+                let done = f.method == "item/completed";
+                match i.kind.as_ref() {
+                    "agentMessage" if done => {
+                        let sent = self
+                            .turn
+                            .as_mut()
+                            .unwrap()
+                            .streamed
+                            .remove(i.id.as_ref())
+                            .unwrap_or(0);
+                        if let Some(suffix) = i.text.get(sent..) {
+                            self.text(suffix);
+                        }
+                    }
+                    "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall"
+                    | "webSearch" => {
+                        let status = if !done {
+                            ToolRunStatus::Running
+                        } else if matches!(i.status.as_deref(), Some("failed" | "declined")) {
+                            ToolRunStatus::Failed
+                        } else {
+                            ToolRunStatus::Done
+                        };
+                        self.tool(
+                            &i.id,
+                            i.command.as_deref().or(i.tool.as_deref()).or(Some(&i.kind)),
+                            status,
+                            i.aggregated_output.as_deref(),
+                            true,
+                        )?;
+                        if done {
+                            let turn = self.turn.as_mut().unwrap();
+                            for c in i.changes {
+                                if !turn.changed.contains(&c.path.to_string()) {
+                                    turn.changed.push(c.path.into_owned());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id == self.session {
+                    let answer = if let Some(perms) = p.permissions {
+                        Answer::Permissions(perms.to_owned())
+                    } else {
+                        Answer::Decision
+                    };
+                    self.prompt(
+                        f.id.ok_or("approval missing RPC id")?,
+                        p.command.unwrap_or(p.item_id).into_owned(),
+                        p.reason.unwrap_or_default().into_owned(),
+                        answer,
+                    );
+                }
+            }
+            "turn/started" | "turn/completed" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id != self.session {
+                    return Ok(());
+                }
+                if let Some(turn) = p.turn {
+                    if f.method == "turn/started" {
+                        self.turn_id(&turn.id);
+                    } else {
+                        self.complete(if turn.status == "failed" {
+                            Some(
+                                turn.error
+                                    .map(|e| e.message.into_owned())
+                                    .unwrap_or_else(|| "CLI turn failed".into()),
+                            )
+                        } else {
+                            None
+                        })?;
+                    }
+                }
+            }
+            "error" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id == self.session && !p.will_retry {
+                    if let Some(e) = p.error {
+                        self.complete(Some(e.message.into_owned()))?;
+                    }
+                }
+            }
+            _ => {
+                if let Some(id) = f.id {
+                    self.replies.push(json!({"id":id,"error":{"code":-32601,"message":"Unsupported client request"}}));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn turn_id(&mut self, id: &str) {
+        let t = self.turn.as_mut().unwrap();
+        if t.remote == id {
+            return;
+        }
+        t.remote = id.into();
+        if t.interrupt_requested {
+            self.replies.push(json!({"id":4,"method":"turn/interrupt","params":{"threadId":self.session,"turnId":id}}));
+        }
+    }
+    fn claude(&mut self, f: Frame<'_>) -> Result<()> {
+        if !f.session_id.is_empty() && f.session_id != self.session {
+            self.set_session(f.session_id.into_owned());
+        }
+        if self.turn.is_none() {
+            return Ok(());
+        }
+        match f.kind.as_ref() {
+            "stream_event" => {
+                let e: StreamEvent = parse(f.event)?;
+                if e.kind == "message_start" {
+                    self.turn.as_mut().unwrap().claude_partial = 0;
+                }
+                if let Some(delta) = e.delta.filter(|b| b.kind == "text_delta") {
+                    self.turn.as_mut().unwrap().claude_partial += delta.text.len();
+                    self.text(&delta.text);
+                }
+            }
+            "user" | "assistant" => {
+                let msg: ClaudeMessage = parse(f.message)?;
+                if !msg.content.is_some_and(|c| c.get().starts_with('[')) {
+                    return Ok(());
+                }
+                let blocks: Vec<Block> = parse(msg.content)?;
+                for b in blocks {
+                    match b.kind.as_ref() {
+                        "text" if f.kind == "assistant" => {
+                            let sent = &mut self.turn.as_mut().unwrap().claude_partial;
+                            let skip = (*sent).min(b.text.len());
+                            *sent -= skip;
+                            if let Some(suffix) = b.text.get(skip..) {
+                                self.text(suffix);
+                            }
+                        }
+                        "tool_use" => {
+                            self.tool(&b.id, Some(&b.name), ToolRunStatus::Running, None, false)?
+                        }
+                        "tool_result" => {
+                            let status = if b.is_error {
+                                ToolRunStatus::Failed
+                            } else {
+                                ToolRunStatus::Done
+                            };
+                            if let Some(v) = b.content.filter(|c| c.get().starts_with('[')) {
+                                for child in parse::<Vec<Block>>(Some(v))? {
+                                    if child.kind == "text" {
+                                        self.tool(
+                                            &b.tool_use_id,
+                                            None,
+                                            status,
+                                            Some(&child.text),
+                                            false,
+                                        )?;
+                                    }
+                                }
+                                self.tool(&b.tool_use_id, None, status, None, false)?;
+                            } else {
+                                let text: Text = b
+                                    .content
+                                    .map(|c| parse(Some(c)))
+                                    .transpose()?
+                                    .unwrap_or_default();
+                                self.tool(&b.tool_use_id, None, status, Some(&text), false)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if f.kind == "assistant" {
+                    self.turn.as_mut().unwrap().claude_partial = 0;
+                }
+            }
+            "result" => {
+                let result: Text = f
+                    .result
+                    .map(|r| parse(Some(r)))
+                    .transpose()?
+                    .unwrap_or_default();
+                if f.is_error {
+                    self.complete(Some(if f.errors.is_empty() {
+                        result.into_owned()
+                    } else {
+                        f.errors.join("\n")
+                    }))?;
+                } else {
+                    if self.turn.as_ref().unwrap().last_text.is_empty() {
+                        self.text(&result);
+                    }
+                    self.complete(None)?;
+                }
+            }
+            "control_request" => {
+                let control: Control = parse(f.request)?;
+                if control.subtype == "can_use_tool" {
+                    let input = control.input.ok_or("missing permission input")?;
+                    let id = serde_json::value::to_raw_value(&f.request_id)
+                        .map_err(|e| e.to_string())?;
+                    self.prompt(
+                        &id,
+                        format!("{} {}", control.tool_name, input.get()),
+                        "工具请求执行权限".into(),
+                        Answer::Claude(input.to_owned()),
+                    );
+                } else {
+                    self.replies.push(json!({"type":"control_response","response":{"subtype":"error","request_id":f.request_id,"error":"Unsupported control request"}}));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn acp(&mut self, f: Frame<'_>) -> Result<()> {
+        match f.method.as_ref() {
+            "session/update" => {
+                let p: Rpc = parse(f.params)?;
+                if p.session_id != self.session {
+                    return Ok(());
+                }
+                if let Some(u) = p.update {
+                    match u.session_update.as_ref() {
+                        "agent_message_chunk" => {
+                            let b: Block = parse(u.content)?;
+                            if b.kind == "text" {
+                                self.text(&b.text);
+                            }
+                        }
+                        "tool_call" | "tool_call_update" => {
+                            let status = match u.status.as_deref() {
+                                Some("completed") => ToolRunStatus::Done,
+                                Some("failed") => ToolRunStatus::Failed,
+                                _ => ToolRunStatus::Running,
+                            };
+                            self.tool(&u.tool_call_id, u.title.as_deref(), status, None, false)?;
+                            if let Some(raw) = u.content {
+                                for b in parse::<Vec<Block>>(Some(raw))? {
+                                    if let Some(inner) = b.content {
+                                        let c: Block = parse(Some(inner))?;
+                                        if c.kind == "text" {
+                                            self.tool(
+                                                &u.tool_call_id,
+                                                None,
+                                                status,
+                                                Some(&c.text),
+                                                false,
+                                            )?;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "session/request_permission" => {
+                let p: Rpc = parse(f.params)?;
+                let option = |kind: &str| {
+                    p.options
+                        .iter()
+                        .find(|x| x.kind == kind)
+                        .map(|x| x.option_id.to_string())
+                };
+                self.prompt(
+                    f.id.ok_or("missing ACP permission ID")?,
+                    p.tool_call
+                        .and_then(|t| t.title)
+                        .unwrap_or_default()
+                        .into_owned(),
+                    "工具请求执行权限".into(),
+                    Answer::Acp {
+                        allow: option("allow_once"),
+                        deny: option("reject_once"),
+                    },
+                );
+            }
+            _ => {
+                if let Some(id) = f.id {
+                    self.replies.push(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported client request"}}));
+                }
+            }
+        }
+        Ok(())
+    }
+}

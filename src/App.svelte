@@ -139,6 +139,7 @@
       if (idx >= 0) {
         items[idx] = { ...items[idx], text: items[idx].text + payload.delta };
       } else {
+        totalCount++;
         items = [
           ...items,
           {
@@ -185,6 +186,7 @@
           : t
       );
     } else if (payload.kind === 'error') {
+      totalCount++;
       items = [
         ...items,
         {
@@ -230,8 +232,35 @@
     draftText = '';
     pendingAttachments = [];
 
-    await ipc.sendMessage(activeTask.task_id, text, attach);
-    // Refresh current window cleanly
+    const taskId = activeTask.task_id;
+    if (ipc.isTauri) {
+      // CLI events can arrive before the invoke resolves. Keep the user's place
+      // without reading back assistant text that is also in the next IPC batch.
+      const pendingId = crypto.randomUUID();
+      items = [...items, {
+        id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user',
+        text, attachments: attach, created_at: Date.now(),
+      }];
+      try {
+        const saved = await ipc.sendMessage(taskId, text, attach);
+        if (activeTaskId === taskId) {
+          items = items.map((item) => item.id === pendingId ? saved : item);
+          totalCount++;
+        }
+      } catch (error) {
+        if (activeTaskId === taskId) {
+          items = items.filter((item) => item.id !== pendingId);
+          if (!draftText) {
+            draftText = text;
+            pendingAttachments = attach;
+          }
+        }
+        throw error;
+      }
+      return;
+    }
+
+    await ipc.sendMessage(taskId, text, attach);
     const page = await ipc.getMessages(activeTask.task_id, null, 80);
     items = page.items;
     nextCursor = page.next_cursor;

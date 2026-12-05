@@ -1,147 +1,462 @@
-//! 模块定位：本地持久化（单写线程 SQLite WAL）与无损秒级回滚（影子 Git 索引）。
-//! 1. `StorageEngine`：独立单写线程批量合并事务落盘，按 `seq` 游标分页读取历史消息，防止长对话常驻内存或阻塞异步线程。
-//! 2. `ShadowGitCheckpointer`：用独立 `GIT_INDEX_FILE` + `git write-tree` 打快照供“退回上一版”，绝不触碰用户真实的 `.git/index` 和提交历史。
+//! 单写线程 SQLite WAL 存储。读者通过只读连接读取一致的游标分页快照。
+mod checkpoint;
+pub use checkpoint::ShadowGitCheckpointer;
 
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Mutex;
+use crate::protocol::*;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
+use serde::{de::DeserializeOwned, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 
-use crate::protocol::{ChatItem, CliType, MessagePage, MessageRole, TaskStatus, TaskSummary};
-
-pub struct StorageEngine {
-    tasks: Mutex<HashMap<String, TaskSummary>>,
-    messages: Mutex<HashMap<String, Vec<ChatItem>>>,
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+type Result<T> = std::result::Result<T, String>;
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn json<T: Serialize>(v: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(v).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+fn decode<T: DeserializeOwned>(s: String) -> rusqlite::Result<T> {
+    serde_json::from_str(&s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
+type Ack = Box<dyn FnOnce(Result<()>) + Send>;
+type WriteJob = Box<dyn FnOnce(&Connection) -> Ack + Send>;
+
+fn write_job<T: Send + 'static>(
+    op: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    reply: impl FnOnce(Result<T>) + Send + 'static,
+) -> WriteJob {
+    Box::new(move |db| {
+        let result = (|| {
+            db.execute_batch("SAVEPOINT job")?;
+            match op(db) {
+                Ok(value) => {
+                    db.execute_batch("RELEASE job")?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    db.execute_batch("ROLLBACK TO job; RELEASE job")?;
+                    Err(error)
+                }
+            }
+        })()
+        .map_err(err);
+        Box::new(move |committed| reply(committed.and(result)))
+    })
+}
+
+#[derive(Clone)]
+pub struct StorageEngine {
+    tx: mpsc::SyncSender<WriteJob>,
+    reader: Arc<Mutex<Connection>>,
+    pub(crate) logs: PathBuf,
+}
+
+const MESSAGE_PAGE_SQL:&str = "SELECT id,seq,role,text,created,attachments,approval,summary,
+            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=m.task AND msg=m.id) THEN (SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id) END
+            FROM messages m WHERE task=? AND seq<? ORDER BY seq DESC LIMIT ?";
+const SCHEMA: &str = "
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA temp_store=MEMORY;
+PRAGMA mmap_size=67108864;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS tasks (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+ dir TEXT NOT NULL, cli TEXT NOT NULL, status TEXT NOT NULL, updated INTEGER NOT NULL,
+ rollback INTEGER NOT NULL DEFAULT 0, preview TEXT, summary TEXT, session TEXT);
+CREATE TABLE IF NOT EXISTS messages (
+ task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, seq INTEGER NOT NULL, id TEXT NOT NULL,
+ role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
+ attachments TEXT, approval TEXT, summary TEXT, PRIMARY KEY(task,seq), UNIQUE(task,id));
+CREATE TABLE IF NOT EXISTS tools (
+ task TEXT NOT NULL, msg TEXT NOT NULL, id TEXT NOT NULL, card TEXT NOT NULL, UNIQUE(task,msg,id),
+ FOREIGN KEY(task,msg) REFERENCES messages(task,id) ON DELETE CASCADE);";
+
 impl StorageEngine {
-    pub fn open_default() -> Result<Self, String> {
+    pub fn open_default() -> Result<Self> {
+        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+        Self::open(&PathBuf::from(home).join(".air-cursor/state.sqlite3"))
+    }
+
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let dir = path.parent().ok_or("database needs a parent directory")?;
+        std::fs::create_dir_all(dir).map_err(err)?;
+        let mut db = Connection::open(path).map_err(err)?;
+        db.execute_batch(SCHEMA).map_err(err)?;
+        // A restarted app has no in-flight children.
+        db.execute(
+            "UPDATE tasks SET status=?1 WHERE status IN (?2,?3)",
+            params![
+                json(&TaskStatus::Error).map_err(err)?,
+                json(&TaskStatus::Running).map_err(err)?,
+                json(&TaskStatus::WaitingApproval).map_err(err)?
+            ],
+        )
+        .map_err(err)?;
+        let reader = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(err)?;
+        reader
+            .execute_batch("PRAGMA mmap_size=67108864; PRAGMA temp_store=MEMORY;")
+            .map_err(err)?;
+        reader.prepare_cached(MESSAGE_PAGE_SQL).map_err(err)?;
+        let (tx, rx) = mpsc::sync_channel::<WriteJob>(512);
+        thread::Builder::new()
+            .name("aircursor-sqlite".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // Each job uses a savepoint so one invalid request cannot roll back its neighbors.
+                    let mut batch = vec![first];
+                    batch.extend(rx.try_iter().take(127));
+                    let tx = match db.transaction() {
+                        Ok(tx) => tx,
+                        Err(e) => {
+                            eprintln!("SQLite transaction failed: {e}");
+                            break;
+                        }
+                    };
+                    let acks: Vec<_> = batch.into_iter().map(|job| job(&tx)).collect();
+                    let committed = tx.commit().map_err(err);
+                    for ack in acks {
+                        ack(committed.clone());
+                    }
+                }
+            })
+            .map_err(err)?;
         Ok(Self {
-            tasks: Mutex::new(HashMap::new()),
-            messages: Mutex::new(HashMap::new()),
+            tx,
+            reader: Arc::new(Mutex::new(reader)),
+            logs: dir.join("logs"),
         })
     }
 
-    pub fn list_tasks(&self) -> Vec<TaskSummary> {
-        let guard = self.tasks.lock().unwrap();
-        let mut list: Vec<TaskSummary> = guard.values().cloned().collect();
-        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        list
+    fn write<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (send, recv) = mpsc::sync_channel(1);
+        self.tx
+            .send(write_job(op, move |result| {
+                let _ = send.send(result);
+            }))
+            .map_err(|_| "SQLite writer stopped")?;
+        recv.recv()
+            .map_err(|_| "SQLite transaction interrupted".to_string())?
     }
 
+    pub fn list_tasks(&self, cursor: Option<u64>, limit: usize) -> Result<Vec<TaskSummary>> {
+        let db = self.reader.lock().unwrap();
+        let mut sql = db.prepare_cached("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE seq < ? ORDER BY seq DESC LIMIT ?").map_err(err)?;
+        let rows = sql
+            .query_map(params![bound(cursor), limit], task_row)
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+    pub fn get_task(&self, id: &str) -> Result<TaskSummary> {
+        self.reader.lock().unwrap().query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE id=?", [id],task_row).map_err(err)
+    }
     pub fn create_task(
         &self,
-        project_dir: String,
-        cli_type: CliType,
+        dir: String,
+        cli: CliType,
         title: Option<String>,
-    ) -> TaskSummary {
-        let now = now_ms();
-        let task_id = format!("task-{now:x}");
-        let folder = Path::new(&project_dir)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("project");
-        let resolved_title = title
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| format!("{folder} 任务"));
+    ) -> Result<TaskSummary> {
+        let id = self.write(move |db| {
+            let folder = Path::new(&dir).file_name().and_then(|s|s.to_str()).unwrap_or("project");
+            let title = title.map(|s|s.trim().to_owned()).filter(|s|!s.is_empty())
+                .unwrap_or_else(||format!("{folder} 任务"));
+            // Preserve the public task-{hex} format. Its numeric suffix is the
+            // stable exclusive cursor, including for tasks created in the same ms.
+            db.query_row(
+                "WITH next(n) AS (SELECT max(?, coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)+1))
+                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated)
+                 SELECT n,printf('task-%x',n),?,?,?,?,? FROM next RETURNING id",
+                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms()],
+                |row|row.get::<_,String>(0),
+            )
+        })?;
+        self.get_task(&id)
+    }
+    pub fn remove_task(&self, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.write(move |db| db.execute("DELETE FROM tasks WHERE id=?", [id]).map(|_| ()))
+    }
 
-        let summary = TaskSummary {
-            task_id: task_id.clone(),
-            title: resolved_title,
-            project_dir,
-            cli_type,
-            status: TaskStatus::Idle,
-            updated_at: now,
-            can_rollback: false,
-            preview_url: None,
-            last_summary: None,
-        };
-        self.tasks
+    pub fn get_messages(
+        &self,
+        task: &str,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<MessagePage> {
+        let mut db = self.reader.lock().unwrap();
+        let tx = db.transaction().map_err(err)?;
+        let total_count = tx
+            .query_row(
+                "SELECT COALESCE(MAX(seq),0) FROM messages WHERE task=?",
+                [task],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let limit = limit.clamp(1, 250);
+        let mut sql = tx.prepare_cached(MESSAGE_PAGE_SQL).map_err(err)?;
+        let mut items = sql
+            .query_map(params![task, bound(cursor), limit + 1], |r| {
+                let tools = r.get::<_, Option<String>>(8)?.map(decode).transpose()?;
+                Ok(ChatItem {
+                    id: r.get(0)?,
+                    seq: r.get(1)?,
+                    role: serde_json::from_slice(r.get_ref(2)?.as_bytes()?).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            2,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?,
+                    text: r.get(3)?,
+                    created_at: r.get(4)?,
+                    attachments: r.get::<_, Option<String>>(5)?.map(decode).transpose()?,
+                    approval: r.get::<_, Option<String>>(6)?.map(decode).transpose()?,
+                    turn_summary: r.get::<_, Option<String>>(7)?.map(decode).transpose()?,
+                    tools,
+                })
+            })
+            .map_err(err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(err)?;
+        let more = items.len() > limit;
+        items.truncate(limit);
+        items.reverse();
+        Ok(MessagePage {
+            next_cursor: more.then(|| items[0].seq),
+            items,
+            total_count,
+        })
+    }
+
+    pub(crate) fn next_seq(&self, task: &str) -> Result<u64> {
+        self.reader
             .lock()
             .unwrap()
-            .insert(task_id.clone(), summary.clone());
-        self.messages.lock().unwrap().insert(task_id, Vec::new());
-        summary
+            .query_row(
+                "SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE task=?",
+                [task],
+                |r| r.get(0),
+            )
+            .map_err(err)
     }
 
-    pub fn remove_task(&self, task_id: &str) {
-        self.tasks.lock().unwrap().remove(task_id);
-        self.messages.lock().unwrap().remove(task_id);
-    }
-
-    pub fn get_messages(&self, task_id: &str, cursor: Option<u64>, limit: usize) -> MessagePage {
-        let guard = self.messages.lock().unwrap();
-        let Some(list) = guard.get(task_id) else {
-            return MessagePage {
-                items: Vec::new(),
-                next_cursor: None,
-                total_count: 0,
-            };
-        };
-        let end = match cursor {
-            None => list.len(),
-            Some(c) => list.iter().position(|m| m.seq >= c).unwrap_or(list.len()),
-        };
-        let start = end.saturating_sub(limit);
-        let next_cursor = if start > 0 {
-            Some(list[start].seq)
-        } else {
-            None
-        };
-        MessagePage {
-            items: list[start..end].to_vec(),
-            next_cursor,
-            total_count: list.len(),
-        }
-    }
-
-    pub fn append_user_message(
+    pub(crate) fn begin_turn(
         &self,
-        task_id: &str,
+        task: &str,
+        seq: u64,
         text: String,
         attachments: Option<Vec<String>>,
-    ) -> Result<ChatItem, String> {
-        let mut guard = self.messages.lock().unwrap();
-        let list = guard
-            .get_mut(task_id)
-            .ok_or_else(|| format!("task not found: {task_id}"))?;
-        let seq = list.last().map(|m| m.seq + 1).unwrap_or(1);
-        let now = now_ms();
-        let item = ChatItem {
-            id: format!("u-{now}-{seq}"),
-            seq,
-            role: MessageRole::User,
-            text,
-            attachments,
-            tools: None,
-            approval: None,
-            turn_summary: None,
-            created_at: now,
-        };
-        list.push(item.clone());
-        Ok(item)
+        snapshot: bool,
+    ) -> Result<ChatItem> {
+        let task = task.to_owned();
+        self.write(move |db|{
+            let now=now_ms();
+            let id=format!("user-{seq}");
+            db.execute("INSERT INTO messages(task,seq,id,role,text,created,attachments) VALUES(?,?,?,?,?,?,?)",
+                params![task,seq,id,json(&MessageRole::User)?,text,now,attachments.as_ref().map(json).transpose()?])?;
+            db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,seq+1,format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now])?;
+            db.execute("UPDATE tasks SET status=?,updated=?,rollback=rollback OR ? WHERE id=?",params![json(&TaskStatus::Running)?,now,snapshot,task])?;
+            Ok(ChatItem{id,seq,role:MessageRole::User,text,attachments,tools:None,approval:None,turn_summary:None,created_at:now})
+        })
     }
 
-    pub fn get_task(&self, task_id: &str) -> Option<TaskSummary> {
-        self.tasks.lock().unwrap().get(task_id).cloned()
+    pub(crate) async fn apply_events(
+        &self,
+        events: Vec<TaskEventEnvelope>,
+    ) -> Result<Vec<TaskEventEnvelope>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        let job = write_job(
+            move |db| {
+                for ev in &events {
+                    let task = &ev.task_id;
+                    match &ev.payload {
+                        TaskStreamPayload::TextDelta { message_id, delta } => {
+                            db.prepare_cached(
+                                "UPDATE messages SET text=text || ? WHERE task=? AND id=?",
+                            )?
+                            .execute(params![delta, task, message_id])?;
+                        }
+                        TaskStreamPayload::ToolActivity { message_id, tool } => {
+                            db.prepare_cached("INSERT INTO tools VALUES(?,?,?,?) ON CONFLICT(task,msg,id) DO UPDATE SET card=excluded.card")?.execute(params![task,message_id,tool.tool_id,json(tool)?])?;
+                        }
+                        TaskStreamPayload::ApprovalRequired {
+                            message_id,
+                            approval,
+                        } => {
+                            db.execute(
+                                "UPDATE messages SET approval=? WHERE task=? AND id=?",
+                                params![json(approval)?, task, message_id],
+                            )?;
+                        }
+                        TaskStreamPayload::TurnCompleted {
+                            message_id,
+                            summary,
+                        } => {
+                            db.execute(
+                                "UPDATE messages SET summary=? WHERE task=? AND id=?",
+                                params![json(summary)?, task, message_id],
+                            )?;
+                            db.execute(
+                                "UPDATE tasks SET summary=?,preview=COALESCE(?,preview) WHERE id=?",
+                                params![summary.plain_summary, summary.preview_url, task],
+                            )?;
+                        }
+                        TaskStreamPayload::TaskStatusChanged {
+                            status,
+                            can_rollback,
+                            preview_url,
+                        } => {
+                            db.execute("UPDATE tasks SET status=?,updated=?,rollback=COALESCE(?,rollback),preview=COALESCE(?,preview) WHERE id=?", params![json(status)?,ev.timestamp,can_rollback,preview_url,task])?;
+                        }
+                        TaskStreamPayload::Error { message_id, error } => {
+                            db.execute("INSERT INTO messages(task,seq,id,role,text,created) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM messages WHERE task=?",params![task,message_id,json(&MessageRole::System)?,error,ev.timestamp,task])?;
+                        }
+                    }
+                }
+                Ok(events)
+            },
+            move |result| {
+                let _ = send.send(result);
+            },
+        );
+        match self.tx.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(job)) => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    tx.send(job).map_err(|_| "SQLite writer stopped")
+                })
+                .await
+                .map_err(err)??;
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return Err("SQLite writer stopped".into()),
+        }
+        recv.await.map_err(err)?
+    }
+    pub(crate) fn resolve_approval(
+        &self,
+        task: &str,
+        msg: &str,
+        approval: ApprovalRequest,
+    ) -> Result<()> {
+        let (task, msg) = (task.to_owned(), msg.to_owned());
+        self.write(move |db| {
+            db.execute(
+                "UPDATE messages SET approval=? WHERE task=? AND id=?",
+                params![json(&approval)?, task, msg],
+            )
+            .map(|_| ())
+        })
+    }
+    pub(crate) fn session_id(&self, task: &str) -> Result<Option<String>> {
+        self.reader
+            .lock()
+            .unwrap()
+            .query_row("SELECT session FROM tasks WHERE id=?", [task], |r| r.get(0))
+            .map_err(err)
+    }
+    pub(crate) fn set_session(&self, task: &str, id: String) -> Result<()> {
+        let task = task.to_owned();
+        self.write(move |db| {
+            db.execute("UPDATE tasks SET session=? WHERE id=?", params![id, task])
+                .map(|_| ())
+        })
+    }
+    pub(crate) fn finish_rollback(&self, task: &str, seq: u64, more: bool) -> Result<()> {
+        let task = task.to_owned();
+        self.write(move |db|{
+            db.execute("DELETE FROM messages WHERE task=? AND seq>=?",params![task,seq])?;
+            let previous:Option<String>=db.query_row("SELECT summary FROM messages WHERE task=? AND summary IS NOT NULL ORDER BY seq DESC LIMIT 1",[&task],|r|r.get(0)).optional()?;
+            let previous:Option<TurnSummaryCard>=previous.map(decode).transpose()?;
+            db.execute("UPDATE tasks SET status=?,updated=?,rollback=?,session=NULL,summary=?,preview=? WHERE id=?",
+                params![json(&TaskStatus::Idle)?,now_ms(),more,previous.as_ref().map(|s|&s.plain_summary),previous.as_ref().and_then(|s|s.preview_url.as_ref()),task])?;
+            Ok(())
+        })
     }
 }
 
-pub struct ShadowGitCheckpointer;
-
-impl ShadowGitCheckpointer {
-    pub fn create_checkpoint(_project_dir: &str, _task_id: &str, _seq: u64) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-
-    pub fn rollback_latest(_project_dir: &str, _task_id: &str) -> Result<(), String> {
-        Ok(())
-    }
+fn bound(cursor: Option<u64>) -> i64 {
+    cursor.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64
+}
+fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
+    Ok(TaskSummary {
+        task_id: r.get(0)?,
+        title: r.get(1)?,
+        project_dir: r.get(2)?,
+        cli_type: decode(r.get(3)?)?,
+        status: decode(r.get(4)?)?,
+        updated_at: r.get(5)?,
+        can_rollback: r.get(6)?,
+        preview_url: r.get(7)?,
+        last_summary: r.get(8)?,
+    })
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn task_cursor_is_stable_across_updates_and_deletes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = StorageEngine::open(&tmp.path().join("state.sqlite3")).unwrap();
+        let first = db.create_task("a".into(), CliType::Codex, None).unwrap();
+        let second = db.create_task("b".into(), CliType::Agy, None).unwrap();
+        let latest = db.list_tasks(None, 1).unwrap().pop().unwrap();
+        assert_eq!(latest.task_id, second.task_id);
+        let cursor =
+            u64::from_str_radix(latest.task_id.strip_prefix("task-").unwrap(), 16).unwrap();
+        db.remove_task(&latest.task_id).unwrap();
+        assert_eq!(
+            db.list_tasks(Some(cursor), 1).unwrap()[0].task_id,
+            first.task_id
+        );
+    }
+    #[test]
+    fn page_five_thousand_persisted_messages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.sqlite3");
+        let db = StorageEngine::open(&path).unwrap();
+        let task = db
+            .create_task("project".into(), CliType::Codex, None)
+            .unwrap();
+        for seq in (1..5001).step_by(2) {
+            db.begin_turn(&task.task_id, seq, format!("message {seq}"), None, false)
+                .unwrap();
+        }
+        drop(db);
+        let db = StorageEngine::open(&path).unwrap();
+        let start = std::time::Instant::now();
+        let page = db.get_messages(&task.task_id, None, 80).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("80 of 5000 messages {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_micros(1500),
+            "{elapsed:?}"
+        );
+        assert_eq!(
+            (page.total_count, page.items.len(), page.next_cursor),
+            (5000, 80, Some(4921))
+        );
+        let older = db
+            .get_messages(&task.task_id, page.next_cursor, 80)
+            .unwrap();
+        assert_eq!(older.items.last().unwrap().seq, 4920);
+    }
 }
