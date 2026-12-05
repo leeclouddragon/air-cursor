@@ -370,7 +370,25 @@
 
     if (payload.kind === 'thinking_delta') {
       const idx = items.findIndex((m) => m.id === payload.message_id);
-      if (idx >= 0) items[idx] = { ...items[idx], thinking: (items[idx].thinking ?? '') + payload.delta };
+      if (idx >= 0) {
+        items[idx] = {
+          ...items[idx],
+          thinking: (items[idx].thinking ?? '') + payload.delta,
+        };
+      } else {
+        totalCount++;
+        items = [
+          ...items,
+          {
+            id: payload.message_id,
+            seq: ev.seq,
+            role: 'assistant',
+            text: '',
+            thinking: payload.delta,
+            created_at: ev.timestamp,
+          },
+        ];
+      }
       return;
     }
 
@@ -634,6 +652,43 @@
     }
   }
 
+  async function handleOpenLocalPath(path: string) {
+    try {
+      await ipc.openLocalPath(path);
+    } catch (err) {
+      showError(err, '打开本地路径失败');
+    }
+  }
+
+  async function handleLoadFileDiff(
+    snapshotId: string,
+    filePath: string
+  ): Promise<string> {
+    if (!activeTask) throw new Error('没有活跃任务');
+    return ipc.getFileDiff(activeTask.task_id, snapshotId, filePath);
+  }
+
+  let renamingTaskId = $state<string | null>(null);
+  let renameDraft = $state('');
+
+  function startRename(e: MouseEvent, task: TaskSummary) {
+    e.stopPropagation();
+    renamingTaskId = task.task_id;
+    renameDraft = task.title;
+  }
+
+  async function commitRename(taskId: string) {
+    const nextTitle = renameDraft.trim();
+    renamingTaskId = null;
+    if (!nextTitle) return;
+    try {
+      const updated = await ipc.renameTask(taskId, nextTitle);
+      tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
+    } catch (err) {
+      showError(err, '重命名任务失败');
+    }
+  }
+
   async function handleFilePick(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     const files = input.files;
@@ -854,7 +909,27 @@
                       </svg>
                     {/if}
                   </span>
-                  <span class="row-label">{task.title}</span>
+                  {#if renamingTaskId === task.task_id}
+                    <input
+                      class="row-rename"
+                      type="text"
+                      bind:value={renameDraft}
+                      onclick={(e) => e.stopPropagation()}
+                      onblur={() => commitRename(task.task_id)}
+                      onkeydown={(e) => {
+                        if (e.key === 'Enter') commitRename(task.task_id);
+                        if (e.key === 'Escape') renamingTaskId = null;
+                      }}
+                    />
+                  {:else}
+                    <span
+                      class="row-label"
+                      title="双击重命名任务"
+                      ondblclick={(e) => startRename(e, task)}
+                    >
+                      {task.title}
+                    </span>
+                  {/if}
                   <span class="row-time">{formatRelTime(task.updated_at)}</span>
                   <button
                     class="row-close"
@@ -1061,6 +1136,8 @@
         onLoadOlder={loadOlderMessages}
         onApprove={handleApproval}
         onOpenPreview={handleOpenPreview}
+        onOpenLocalPath={handleOpenLocalPath}
+        onLoadFileDiff={handleLoadFileDiff}
         onRollback={handleRollback}
         onQuickPrompt={handleQuickPrompt}
         onMountedCountChange={(n) => (mountedDomRows = n)}
@@ -1417,6 +1494,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .row-rename {
+    flex: 1;
+    min-width: 0;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-focus);
+    background: var(--bg-composer);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    outline: none;
   }
 
   .row-time {

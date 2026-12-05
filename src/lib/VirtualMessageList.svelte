@@ -15,6 +15,8 @@
     onLoadOlder: () => void;
     onApprove: (approvalId: string, allow: boolean) => void;
     onOpenPreview: (url: string) => void;
+    onOpenLocalPath?: (path: string) => void;
+    onLoadFileDiff?: (snapshotId: string, filePath: string) => Promise<string>;
     onRollback?: () => void;
     onQuickPrompt?: (prompt: string) => void;
     onMountedCountChange?: (count: number) => void;
@@ -31,6 +33,8 @@
     onLoadOlder,
     onApprove,
     onOpenPreview,
+    onOpenLocalPath,
+    onLoadFileDiff,
     onRollback,
     onQuickPrompt,
     onMountedCountChange,
@@ -43,9 +47,11 @@
   let scrollTop = $state(0);
   let viewportHeight = $state(640);
   let stickToBottom = $state(true);
+  let expandedThinking = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
   let expandedTools = $state<Record<string, boolean>>({});
   let expandedFiles = $state<Record<string, boolean>>({});
+  let openDiffs = $state<Record<string, { loading: boolean; text?: string; error?: string }>>({});
   let heightVersion = $state(0);
 
   const measuredHeights = new Map<string, number>();
@@ -190,6 +196,15 @@
     viewportEl.scrollTop = viewportEl.scrollHeight;
   }
 
+  function isThinkingOpen(item: ChatItem): boolean {
+    if (item.id in expandedThinking) return expandedThinking[item.id];
+    return isRunning && item.id === lastAssistantId && !item.text;
+  }
+
+  function toggleThinking(item: ChatItem) {
+    expandedThinking[item.id] = !isThinkingOpen(item);
+  }
+
   function isGroupOpen(itemId: string, tools: ToolActivityCard[]): boolean {
     if (itemId in expandedGroups) return expandedGroups[itemId];
     return tools.some((t) => t.status === 'running' || t.status === 'failed');
@@ -205,6 +220,33 @@
 
   function toggleFiles(itemId: string) {
     expandedFiles[itemId] = !expandedFiles[itemId];
+  }
+
+  async function toggleFileDiff(itemId: string, snapshotId: string | null, filePath: string) {
+    const key = `${itemId}:${filePath}`;
+    if (key in openDiffs) {
+      const next = { ...openDiffs };
+      delete next[key];
+      openDiffs = next;
+      return;
+    }
+    if (!snapshotId || !onLoadFileDiff) return;
+    openDiffs = { ...openDiffs, [key]: { loading: true } };
+    try {
+      const diffText = await onLoadFileDiff(snapshotId, filePath);
+      openDiffs = {
+        ...openDiffs,
+        [key]: { loading: false, text: diffText || '（无文本差异）' },
+      };
+    } catch (err) {
+      openDiffs = {
+        ...openDiffs,
+        [key]: {
+          loading: false,
+          error: typeof err === 'string' ? err : err instanceof Error ? err.message : '读取差异失败',
+        },
+      };
+    }
   }
 
   function basename(p: string): string {
@@ -260,7 +302,17 @@
           </div>
           <h2 class="hero-title">{taskTitle || basename(projectDir) || 'New Chat'}</h2>
           {#if projectDir}
-            <p class="hero-sub mono">{shortPath(projectDir)}</p>
+            {#if onOpenLocalPath}
+              <button
+                class="hero-sub hero-sub-btn mono"
+                title="在 Finder 中打开项目文件夹"
+                onclick={() => onOpenLocalPath?.(projectDir)}
+              >
+                {shortPath(projectDir)}
+              </button>
+            {:else}
+              <p class="hero-sub mono">{shortPath(projectDir)}</p>
+            {/if}
           {/if}
           <div class="hero-divider">
             <span class="divider-line"></span>
@@ -331,6 +383,25 @@
               </div>
             {:else}
               <article class="assistant-turn">
+                {#if item.thinking}
+                  {@const thinkOpen = isThinkingOpen(item)}
+                  <div class="activity-group">
+                    <button
+                      class="activity-toggle"
+                      onclick={() => toggleThinking(item)}
+                    >
+                      <span class="dot {isRunning && item.id === lastAssistantId && !item.text ? 'dot-running' : 'dot-think'}"></span>
+                      <span class="activity-title">
+                        {isRunning && item.id === lastAssistantId && !item.text ? '正在思考…' : '思考过程'}
+                      </span>
+                      <span class="activity-chevron">{thinkOpen ? '▾' : '▸'}</span>
+                    </button>
+                    {#if thinkOpen}
+                      <div class="thinking-rail">{item.thinking}</div>
+                    {/if}
+                  </div>
+                {/if}
+
                 {#if item.tools && item.tools.length > 0}
                   {@const open = isGroupOpen(item.id, item.tools)}
                   {@const gStatus = groupStatus(item.tools)}
@@ -348,18 +419,29 @@
                       <div class="activity-rail">
                         {#each item.tools as tool (tool.tool_id)}
                           <div class="rail-item">
-                            <button
-                              class="rail-btn"
-                              onclick={() => toggleTool(tool.tool_id)}
-                            >
-                              <span class="rail-dot dot-{tool.status}"></span>
-                              <span class="rail-label">{tool.action_label}</span>
-                              {#if tool.tail_lines.length > 0}
-                                <span class="rail-hint mono">
-                                  {expandedTools[tool.tool_id] ? '收起' : `${tool.tail_lines.length} 行`}
-                                </span>
+                            <div class="rail-row">
+                              <button
+                                class="rail-btn"
+                                onclick={() => toggleTool(tool.tool_id)}
+                              >
+                                <span class="rail-dot dot-{tool.status}"></span>
+                                <span class="rail-label">{tool.action_label}</span>
+                                {#if tool.tail_lines.length > 0}
+                                  <span class="rail-hint mono">
+                                    {expandedTools[tool.tool_id] ? '收起' : `${tool.tail_lines.length} 行`}
+                                  </span>
+                                {/if}
+                              </button>
+                              {#if tool.log_file_path && onOpenLocalPath}
+                                <button
+                                  class="rail-open-log mono"
+                                  title="打开完整磁盘日志"
+                                  onclick={() => onOpenLocalPath?.(tool.log_file_path!)}
+                                >
+                                  日志 ↗
+                                </button>
                               {/if}
-                            </button>
+                            </div>
                             {#if expandedTools[tool.tool_id] && tool.tail_lines.length > 0}
                               <pre class="rail-log mono">{tool.tail_lines.join('\n')}</pre>
                             {/if}
@@ -450,9 +532,41 @@
                     {#if filesOpen && item.turn_summary.changed_files.length > 0}
                       <div class="file-list mono">
                         {#each item.turn_summary.changed_files as file}
-                          <div class="file-row" title={file.path}>
-                            <span class="file-mark">M</span>
-                            <span class="file-path">{file.path}</span>
+                          {@const diffKey = `${item.id}:${file.path}`}
+                          {@const diffState = openDiffs[diffKey]}
+                          <div class="file-entry">
+                            <button
+                              class="file-row"
+                              title={item.turn_summary.snapshot_id ? `点击查看 ${file.path} 改动差异` : file.path}
+                              onclick={() =>
+                                toggleFileDiff(
+                                  item.id,
+                                  item.turn_summary!.snapshot_id,
+                                  file.path
+                                )}
+                            >
+                              <span class="file-mark">M</span>
+                              <span class="file-path">{file.path}</span>
+                              {#if file.additions !== null || file.deletions !== null}
+                                <span class="file-stats">
+                                  {#if file.additions !== null}
+                                    <span class="stat-add">+{file.additions}</span>
+                                  {/if}
+                                  {#if file.deletions !== null}
+                                    <span class="stat-del">-{file.deletions}</span>
+                                  {/if}
+                                </span>
+                              {/if}
+                            </button>
+                            {#if diffState}
+                              {#if diffState.loading}
+                                <div class="diff-status">加载差异中…</div>
+                              {:else if diffState.error}
+                                <div class="diff-status diff-err">{diffState.error}</div>
+                              {:else if diffState.text}
+                                <pre class="diff-pre">{diffState.text}</pre>
+                              {/if}
+                            {/if}
                           </div>
                         {/each}
                       </div>
@@ -523,6 +637,16 @@
   .hero-sub {
     font-size: 12px;
     color: var(--text-muted);
+  }
+
+  .hero-sub-btn {
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+  }
+
+  .hero-sub-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .hero-divider {
@@ -716,8 +840,15 @@
     gap: 4px;
   }
 
+  .rail-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .rail-btn {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
@@ -726,6 +857,34 @@
     text-align: left;
     color: var(--text-secondary);
     font-size: 12.5px;
+  }
+
+  .rail-open-log {
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .rail-open-log:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .thinking-rail {
+    margin-left: 5px;
+    padding: 4px 0 4px 14px;
+    border-left: 1px solid var(--rail);
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .dot-think {
+    background: var(--text-faint);
   }
 
   .rail-btn:hover {
@@ -900,12 +1059,27 @@
     gap: 3px;
   }
 
+  .file-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   .file-row {
+    width: 100%;
+    padding: 3px 5px;
+    border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
     gap: 8px;
     font-size: 11.5px;
     color: var(--text-secondary);
+    text-align: left;
+  }
+
+  .file-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .file-mark {
@@ -914,9 +1088,49 @@
   }
 
   .file-path {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .file-stats {
+    display: inline-flex;
+    gap: 5px;
+    flex-shrink: 0;
+    font-size: 11px;
+  }
+
+  .stat-add {
+    color: var(--green);
+  }
+
+  .stat-del {
+    color: var(--red);
+  }
+
+  .diff-status {
+    padding: 4px 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .diff-err {
+    color: var(--red);
+  }
+
+  .diff-pre {
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--bg-code);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    line-height: 1.48;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre;
   }
 
   .btn-sm {
