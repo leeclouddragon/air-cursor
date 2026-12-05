@@ -71,6 +71,8 @@
 
   let renamingTaskId = $state<string | null>(null);
   let renameDraft = $state('');
+  let expandedRepos = $state<Record<string, boolean>>({});
+  let unreadTaskIds = $state<Record<string, boolean>>({});
 
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
@@ -102,21 +104,87 @@
     )
   );
 
-  const filteredTasks = $derived.by(() => {
+  // Unified Cursor/Codex Agent Sidebar Tree: threads live nested under their repository
+  const repoTree = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return tasks;
-    return tasks.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.project_dir.toLowerCase().includes(q)
-    );
+    const byDir = new Map<string, TaskSummary[]>();
+
+    for (const r of repos) {
+      if (!byDir.has(r)) byDir.set(r, []);
+    }
+    for (const t of tasks) {
+      const list = byDir.get(t.project_dir);
+      if (list) list.push(t);
+      else byDir.set(t.project_dir, [t]);
+    }
+    if (draftDir && !byDir.has(draftDir)) {
+      byDir.set(draftDir, []);
+    }
+
+    const nodes = Array.from(byDir.entries())
+      .map(([dir, list]) => {
+        const sortedThreads = [...list].sort((a, b) => b.updated_at - a.updated_at);
+        const name = folderName(dir);
+        const matchingThreads = q
+          ? sortedThreads.filter(
+              (t) =>
+                t.title.toLowerCase().includes(q) ||
+                name.toLowerCase().includes(q)
+            )
+          : sortedThreads;
+        const nameMatches = !q || name.toLowerCase().includes(q);
+        const hasDraft = !activeTask && draftDir === dir;
+        const hasRunning = sortedThreads.some((t) => t.status === 'running');
+        const hasWaiting = sortedThreads.some((t) => t.status === 'waiting_approval');
+        const hasUnread = sortedThreads.some((t) => unreadTaskIds[t.task_id]);
+        const latestTs = sortedThreads[0]?.updated_at ?? 0;
+
+        return {
+          dir,
+          name,
+          threads: matchingThreads,
+          totalThreads: sortedThreads.length,
+          nameMatches,
+          hasDraft,
+          hasRunning,
+          hasWaiting,
+          hasUnread,
+          latestTs,
+        };
+      })
+      .filter((n) => n.nameMatches || n.threads.length > 0 || n.hasDraft);
+
+    // Repos with active/existing threads or active draft float cleanly to the top
+    nodes.sort((a, b) => {
+      const aActive = a.totalThreads > 0 || a.hasDraft ? 1 : 0;
+      const bActive = b.totalThreads > 0 || b.hasDraft ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if (a.latestTs !== b.latestTs) return b.latestTs - a.latestTs;
+      return a.name.localeCompare(b.name);
+    });
+
+    return nodes;
   });
 
-  const filteredRepos = $derived.by(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return repos;
-    return repos.filter((r) => folderName(r).toLowerCase().includes(q));
-  });
+  function isRepoExpanded(dir: string, totalThreads: number, hasDraft: boolean): boolean {
+    if (dir in expandedRepos) return expandedRepos[dir];
+    return totalThreads > 0 || hasDraft;
+  }
+
+  function handleRepoClick(dir: string, totalThreads: number, hasDraft: boolean) {
+    if (totalThreads === 0 && !hasDraft) {
+      expandedRepos[dir] = true;
+      startDraft(dir);
+      return;
+    }
+    expandedRepos[dir] = !isRepoExpanded(dir, totalThreads, hasDraft);
+  }
+
+  function handleNewThreadInRepo(e: MouseEvent, dir: string) {
+    e.stopPropagation();
+    expandedRepos[dir] = true;
+    startDraft(dir);
+  }
 
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
 
@@ -485,8 +553,10 @@
   function startDraft(dir: string | null, cli?: CliType) {
     clearError();
     if (cli) selectedCli = cli;
+    const targetDir = dir ?? currentDir ?? repos[0] ?? null;
     activeTaskId = null;
-    draftDir = dir ?? currentDir ?? repos[0] ?? null;
+    draftDir = targetDir;
+    if (targetDir) expandedRepos[targetDir] = true;
     items = [];
     nextCursor = null;
     totalCount = 0;
@@ -497,6 +567,13 @@
   async function selectTask(taskId: string, pushHistory = true) {
     clearError();
     activeTaskId = taskId;
+    if (unreadTaskIds[taskId]) {
+      const nextUnread = { ...unreadTaskIds };
+      delete nextUnread[taskId];
+      unreadTaskIds = nextUnread;
+    }
+    const found = tasks.find((t) => t.task_id === taskId);
+    if (found) expandedRepos[found.project_dir] = true;
     showSummaryDrawer = false;
     if (pushHistory && navHistory[navIndex] !== taskId) {
       navHistory = [...navHistory.slice(0, navIndex + 1), taskId];
@@ -591,7 +668,12 @@
       return;
     }
 
-    if (task_id !== activeTaskId) return;
+    if (task_id !== activeTaskId) {
+      if (payload.kind === 'turn_completed') {
+        unreadTaskIds = { ...unreadTaskIds, [task_id]: true };
+      }
+      return;
+    }
 
     if (payload.kind === 'thinking_delta') {
       const idx = items.findIndex((m) => m.id === payload.message_id);
@@ -1148,71 +1230,13 @@
           {/if}
         </nav>
 
-        {#if filteredTasks.length > 0}
-          <section class="side-section">
-            <div class="section-head">
-              <span>Chats</span>
-            </div>
-            <div class="section-list">
-              {#each filteredTasks as task (task.task_id)}
-                <div
-                  class="task-row {task.task_id === activeTaskId ? 'active' : ''}"
-                  role="button"
-                  tabindex="0"
-                  title={`${task.title} · ${folderName(task.project_dir)} (${cliLabel(task.cli_type)}) — 双击重命名`}
-                  onclick={() => selectTask(task.task_id)}
-                  ondblclick={(e) => startRename(e, task)}
-                  onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
-                >
-                  <span class="task-icon" aria-hidden="true">
-                    {#if task.status === 'running'}
-                      <span class="dot dot-running"></span>
-                    {:else if task.status === 'waiting_approval'}
-                      <span class="dot dot-waiting"></span>
-                    {:else if task.status === 'error'}
-                      <span class="dot dot-error"></span>
-                    {:else}
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                        <path d="M4.5 12V8.5M8 12V4M11.5 12V6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                      </svg>
-                    {/if}
-                  </span>
-                  {#if renamingTaskId === task.task_id}
-                    <input
-                      class="row-rename"
-                      type="text"
-                      bind:value={renameDraft}
-                      onclick={(e) => e.stopPropagation()}
-                      onblur={() => commitRename(task.task_id)}
-                      onkeydown={(e) => {
-                        if (e.key === 'Enter') commitRename(task.task_id);
-                        if (e.key === 'Escape') renamingTaskId = null;
-                      }}
-                    />
-                  {:else}
-                    <span class="row-label">{task.title}</span>
-                  {/if}
-                  <span class="row-time">{formatRelTime(task.updated_at)}</span>
-                  <button
-                    class="row-close"
-                    title="关闭并销毁该 CLI 进程"
-                    aria-label="关闭任务"
-                    onclick={(e) => handleCloseTask(e, task.task_id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              {/each}
-            </div>
-          </section>
-        {/if}
-
+        <!-- Unified Cursor/Codex Repository -> Agent Thread Tree -->
         <section class="side-section">
           <div class="section-head">
             <span>Repositories</span>
             <button
               class="section-add"
-              title="选择本地项目文件夹"
+              title="添加本地项目文件夹"
               aria-label="添加文件夹"
               onclick={handlePickFolder}
             >
@@ -1222,18 +1246,137 @@
               </svg>
             </button>
           </div>
-          <div class="section-list">
-            {#each filteredRepos as repo (repo)}
-              <button
-                class="repo-row {!activeTask && draftDir === repo ? 'active' : activeTask?.project_dir === repo ? 'is-current' : ''}"
-                title={`在 ${repo} 开始新对话`}
-                onclick={() => startDraft(repo)}
-              >
-                <svg class="folder-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                </svg>
-                <span class="row-label">{folderName(repo)}</span>
-              </button>
+
+          <div class="repo-tree">
+            {#each repoTree as repo (repo.dir)}
+              {@const expanded = isRepoExpanded(repo.dir, repo.totalThreads, repo.hasDraft)}
+              <div class="repo-group">
+                <div
+                  class="repo-row {repo.hasDraft && !expanded ? 'active' : ''}"
+                  role="button"
+                  tabindex="0"
+                  title={repo.totalThreads > 0
+                    ? `${repo.dir}（点击展开/收起 ${repo.totalThreads} 个对话）`
+                    : `${repo.dir}（点击开始新对话）`}
+                  onclick={() => handleRepoClick(repo.dir, repo.totalThreads, repo.hasDraft)}
+                  onkeydown={(e) =>
+                    e.key === 'Enter' &&
+                    handleRepoClick(repo.dir, repo.totalThreads, repo.hasDraft)}
+                >
+                  <span class="repo-icon-slot" aria-hidden="true">
+                    <svg class="icon-folder {repo.totalThreads > 0 || repo.hasDraft ? 'swap-on-hover' : ''}" viewBox="0 0 16 16" width="14" height="14" fill="none">
+                      <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                    </svg>
+                    {#if repo.totalThreads > 0 || repo.hasDraft}
+                      <svg class="icon-chevron" viewBox="0 0 14 14" width="12" height="12" fill="none">
+                        {#if expanded}
+                          <path d="M3.5 5.25L7 8.75l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                        {:else}
+                          <path d="M5.25 3.5L8.75 7l-3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                        {/if}
+                      </svg>
+                    {/if}
+                  </span>
+
+                  <span class="row-label">{repo.name}</span>
+
+                  {#if !expanded}
+                    {#if repo.hasWaiting}
+                      <span class="dot dot-waiting repo-badge" title="有任务等你确认"></span>
+                    {:else if repo.hasRunning}
+                      <span class="dot dot-running repo-badge" title="后台 Agent 运行中"></span>
+                    {:else if repo.hasUnread}
+                      <span class="dot dot-unread repo-badge" title="后台 Agent 已完成"></span>
+                    {:else if repo.totalThreads > 0}
+                      <span class="repo-count mono">{repo.totalThreads}</span>
+                    {/if}
+                  {/if}
+
+                  <button
+                    class="repo-new-btn"
+                    title={`在 ${repo.name} 中新建对话`}
+                    aria-label={`在 ${repo.name} 中新建对话`}
+                    onclick={(e) => handleNewThreadInRepo(e, repo.dir)}
+                  >
+                    <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
+                      <path d="M7 2.8v8.4M2.8 7h8.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
+
+                {#if expanded && (repo.threads.length > 0 || repo.hasDraft)}
+                  <div class="thread-children">
+                    {#if repo.hasDraft}
+                      <div class="thread-row active is-draft-row">
+                        <span class="thread-status" aria-hidden="true">
+                          <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
+                            <path d="M11.5 2.5L2.5 6l3.8 1.5L7.8 11.3l3.7-8.8z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                          </svg>
+                        </span>
+                        <span class="row-label">New thread</span>
+                        <span class="row-time mono">{cliLabel(selectedCli).split(' ')[0]}</span>
+                      </div>
+                    {/if}
+
+                    {#each repo.threads as task (task.task_id)}
+                      <div
+                        class="thread-row {task.task_id === activeTaskId ? 'active' : ''}"
+                        role="button"
+                        tabindex="0"
+                        title={`${task.title} (${cliLabel(task.cli_type)}) — 双击重命名`}
+                        onclick={() => selectTask(task.task_id)}
+                        ondblclick={(e) => startRename(e, task)}
+                        onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                      >
+                        <span class="thread-status" aria-hidden="true">
+                          {#if task.status === 'running'}
+                            <span class="dot dot-running"></span>
+                          {:else if task.status === 'waiting_approval'}
+                            <span class="dot dot-waiting"></span>
+                          {:else if task.status === 'error'}
+                            <span class="dot dot-error"></span>
+                          {:else if unreadTaskIds[task.task_id]}
+                            <span class="dot dot-unread"></span>
+                          {:else}
+                            <span class="dot dot-idle"></span>
+                          {/if}
+                        </span>
+
+                        {#if renamingTaskId === task.task_id}
+                          <input
+                            class="row-rename"
+                            type="text"
+                            bind:value={renameDraft}
+                            onclick={(e) => e.stopPropagation()}
+                            onblur={() => commitRename(task.task_id)}
+                            onkeydown={(e) => {
+                              if (e.key === 'Enter') commitRename(task.task_id);
+                              if (e.key === 'Escape') renamingTaskId = null;
+                            }}
+                          />
+                        {:else}
+                          <span class="row-label">{task.title}</span>
+                        {/if}
+
+                        {#if task.status === 'waiting_approval'}
+                          <span class="row-badge-wait">待确认</span>
+                        {:else}
+                          <span class="row-time">{formatRelTime(task.updated_at)}</span>
+                        {/if}
+
+                        <button
+                          class="row-close"
+                          title="关闭并销毁该 CLI 进程"
+                          aria-label="关闭对话"
+                          onclick={(e) => handleCloseTask(e, task.task_id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             {/each}
           </div>
         </section>
@@ -1778,60 +1921,162 @@
     color: var(--text-primary);
   }
 
-  .section-list {
+  .repo-tree {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .repo-group {
     display: flex;
     flex-direction: column;
     gap: 1px;
   }
 
-  .task-row,
   .repo-row {
     width: 100%;
-    height: 33px;
-    padding: 0 9px;
+    height: 32px;
+    padding: 0 7px 0 8px;
     border-radius: var(--radius-md);
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     font-size: var(--fs-base);
     line-height: var(--lh-base);
     letter-spacing: var(--ls-base);
-    font-weight: 400;
-    color: var(--text-primary);
+    font-weight: 500;
+    color: var(--text-secondary);
     cursor: pointer;
     position: relative;
     text-align: left;
   }
 
-  .repo-row {
-    color: var(--text-secondary);
-  }
-
-  .repo-row.is-current {
-    color: var(--text-primary);
-  }
-
-  .task-row:hover,
-  .repo-row:hover:not(:disabled) {
+  .repo-row:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
-  .task-row.active,
   .repo-row.active {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .repo-icon-slot {
+    width: 15px;
+    height: 15px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .icon-chevron {
+    display: none;
+  }
+
+  .repo-row:hover .icon-folder.swap-on-hover {
+    display: none;
+  }
+
+  .repo-row:hover .icon-chevron {
+    display: inline-block;
+    color: var(--text-primary);
+  }
+
+  .repo-count {
+    font-size: 11px;
+    color: var(--text-faint);
+    padding-right: 2px;
+  }
+
+  .repo-badge {
+    margin-right: 2px;
+  }
+
+  .repo-new-btn {
+    display: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    color: var(--text-secondary);
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .repo-row:hover .repo-count,
+  .repo-row:hover .repo-badge {
+    display: none;
+  }
+
+  .repo-row:hover .repo-new-btn {
+    display: inline-flex;
+  }
+
+  .repo-new-btn:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  /* Indented nested Agent Threads under each Repository */
+  .thread-children {
+    margin-left: 15px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-bottom: 4px;
+  }
+
+  .thread-row {
+    width: 100%;
+    height: 31px;
+    padding: 0 7px 0 8px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
+    font-weight: 400;
+    color: var(--text-secondary);
+    cursor: pointer;
+    position: relative;
+    text-align: left;
+  }
+
+  .thread-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .thread-row.active {
     background: var(--bg-active);
     color: var(--text-primary);
     font-weight: 500;
   }
 
-  .task-icon,
-  .folder-icon {
-    width: 15px;
-    height: 15px;
+  .is-draft-row {
+    font-style: italic;
+  }
+
+  .thread-status {
+    width: 13px;
+    height: 13px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .row-badge-wait {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--amber);
     flex-shrink: 0;
   }
 
@@ -1851,13 +2096,12 @@
     border: 1px solid var(--border-focus);
     background: var(--bg-composer);
     color: var(--text-primary);
-    font-size: var(--fs-base);
+    font-size: var(--fs-sm);
     outline: none;
   }
 
   .row-time {
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: 11px;
     color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -1875,11 +2119,12 @@
     flex-shrink: 0;
   }
 
-  .task-row:hover .row-time {
+  .thread-row:hover .row-time,
+  .thread-row:hover .row-badge-wait {
     display: none;
   }
 
-  .task-row:hover .row-close {
+  .thread-row:hover .row-close {
     display: inline-flex;
   }
 
@@ -1895,12 +2140,22 @@
     flex-shrink: 0;
   }
 
+  .dot-idle {
+    width: 5px;
+    height: 5px;
+    background: var(--text-faint);
+  }
+
   .dot-running {
     background: var(--accent);
   }
 
   .dot-waiting {
     background: var(--amber);
+  }
+
+  .dot-unread {
+    background: var(--green);
   }
 
   .dot-error {
@@ -2016,6 +2271,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex: 1;
     min-width: 0;
   }
 
@@ -2032,7 +2288,8 @@
     line-height: var(--lh-base);
     letter-spacing: var(--ls-base);
     font-weight: 500;
-    max-width: 340px;
+    min-width: 0;
+    max-width: min(340px, 100%);
   }
 
   .active-tab-pill svg {
