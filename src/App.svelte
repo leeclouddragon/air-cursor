@@ -299,6 +299,13 @@
   function handleStreamEvent(ev: TaskEventEnvelope) {
     const { task_id, payload } = ev;
 
+    if (payload.kind === 'task_title_changed') {
+      tasks = tasks.map((task) => task.task_id === task_id
+        ? { ...task, title: payload.title, updated_at: ev.timestamp }
+        : task);
+      return;
+    }
+
     if (payload.kind === 'task_status_changed') {
       tasks = tasks.map((t) =>
         t.task_id === task_id
@@ -318,6 +325,12 @@
     }
 
     if (task_id !== activeTaskId) return;
+
+    if (payload.kind === 'thinking_delta') {
+      const idx = items.findIndex((m) => m.id === payload.message_id);
+      if (idx >= 0) items[idx] = { ...items[idx], thinking: (items[idx].thinking ?? '') + payload.delta };
+      return;
+    }
 
     if (payload.kind === 'text_delta') {
       const idx = items.findIndex((m) => m.id === payload.message_id);

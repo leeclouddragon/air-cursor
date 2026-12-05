@@ -407,7 +407,7 @@ impl SessionPool {
         }
         let seq = self.db.next_seq(id)?;
         let db = self.db.clone();
-        let (user, snapshot) = tokio::task::spawn_blocking(move || {
+        let ((user, title), snapshot) = tokio::task::spawn_blocking(move || {
             let snapshot = match ShadowGitCheckpointer::create_checkpoint(
                 &task.project_dir,
                 &task.task_id,
@@ -427,6 +427,9 @@ impl SessionPool {
         })
         .await
         .map_err(|e| e.to_string())??;
+        if let Some(title) = title {
+            driver.title_changed(title);
+        }
         let request = driver.start(&user, snapshot);
         driver.flush().await?;
         if let Err(e) = driver.write(request).await {
@@ -434,6 +437,20 @@ impl SessionPool {
             return Err(e);
         }
         Ok(user)
+    }
+    pub async fn rename_task(&self, id: &str, title: String) -> Result<TaskSummary> {
+        let slot = self.slots.lock().unwrap().get(id).cloned();
+        let Some(slot) = slot else {
+            return self.db.rename_task(id, title);
+        };
+        let live = slot.live.lock().await;
+        let task = self.db.rename_task(id, title)?;
+        if let Some(worker) = live.as_ref() {
+            let mut driver = worker.driver.lock().await;
+            driver.title_changed(task.title.clone());
+            driver.flush().await?;
+        }
+        Ok(task)
     }
     pub async fn respond_approval(&self, id: &str, approval: &str, allow: bool) -> Result<()> {
         let slot = self.slot(id);

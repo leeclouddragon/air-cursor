@@ -24,6 +24,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "macros"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 memchr = "2.7"
+unicode-segmentation = "1"
 libc = "0.2"
 
 # Memory & binary-size first release profile

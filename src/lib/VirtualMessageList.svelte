@@ -417,9 +417,9 @@
                     {#if filesOpen && item.turn_summary.changed_files.length > 0}
                       <div class="file-list mono">
                         {#each item.turn_summary.changed_files as file}
-                          <div class="file-row" title={file}>
+                          <div class="file-row" title={file.path}>
                             <span class="file-mark">M</span>
-                            <span class="file-path">{file}</span>
+                            <span class="file-path">{file.path}</span>
                           </div>
                         {/each}
                       </div>

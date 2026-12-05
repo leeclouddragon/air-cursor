@@ -6,12 +6,16 @@ async fn two_codex_turns_reuse_pid_and_persist_approval_text_and_exact_log() {
     let db = StorageEngine::open(&tmp.path().join("state.sqlite3")).unwrap();
     let (tx, mut events) = mpsc::channel(128);
     let pool = SessionPool::new(tx, db.clone());
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    assert!(std::process::Command::new("git")
+        .current_dir(&project)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
     let task = db
-        .create_task(
-            tmp.path().to_string_lossy().into_owned(),
-            CliType::Codex,
-            None,
-        )
+        .create_task(project.to_string_lossy().into_owned(), CliType::Codex, None)
         .unwrap();
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", r#"
@@ -25,9 +29,13 @@ for turn in 1 2; do
     read -r prompt
     case "$prompt" in *turn/start*) ;; *) exit 1 ;; esac
     echo '{"id":3,"result":{"turn":{"id":"turn","status":"inProgress"}}}'
+    echo '{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"thread","itemId":"r","summaryIndex":0,"delta":"检查"}}'
+    echo '{"method":"item/reasoning/textDelta","params":{"threadId":"thread","itemId":"r","delta":"not a public summary"}}'
+    echo '{"method":"item/completed","params":{"threadId":"thread","item":{"type":"reasoning","id":"r","summary":["检查项目","核对结果"]}}}'
     echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread","itemId":"m","delta":"中文"}}'
     echo '{"method":"item/commandExecution/requestApproval","id":71,"params":{"threadId":"thread","itemId":"t","command":"echo hi","reason":"test"}}'
     read -r approval
+    echo "$turn" >> edited.txt
     case "$approval" in *accept*) ;; *) exit 2 ;; esac
     printf '%s\n' '{"method":"item/commandExecution/outputDelta","params":{"threadId":"thread","itemId":"t","delta":"one\ntwo\nthree\nfour\n"}}'
     printf '%s\n' '{"method":"item/completed","params":{"threadId":"thread","item":{"type":"commandExecution","id":"t","command":"echo hi","status":"completed","aggregatedOutput":"one\ntwo\nthree\nfour\n"}}}'
@@ -43,9 +51,13 @@ read -r _
         pool.send_turn(&task.task_id, "test".into(), None)
             .await
             .unwrap();
+        let mut thinking = String::new();
+        let mut new_title = None;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match events.recv().await.unwrap().payload {
+                    TaskStreamPayload::ThinkingDelta { delta, .. } => thinking.push_str(&delta),
+                    TaskStreamPayload::TaskTitleChanged { title } => new_title = Some(title),
                     TaskStreamPayload::ApprovalRequired { approval, .. } => pool
                         .respond_approval(&task.task_id, &approval.approval_id, true)
                         .await
@@ -66,11 +78,27 @@ read -r _
         assert_eq!(page.total_count, n * 2);
         let msg = page.items.last().unwrap();
         assert_eq!(msg.text, "中文");
+        assert_eq!(thinking, "检查项目\n\n核对结果");
+        assert_eq!(msg.thinking.as_deref(), Some(thinking.as_str()));
+        assert_eq!(new_title.as_deref(), (n == 1).then_some("test"));
         assert_eq!(
             msg.approval.as_ref().unwrap().resolved,
             ApprovalResolution::Allowed
         );
-        assert!(msg.turn_summary.is_some());
+        let summary = msg.turn_summary.as_ref().unwrap();
+        let [file] = summary.changed_files.as_slice() else {
+            panic!("unexpected diff")
+        };
+        assert_eq!(file.path, "edited.txt");
+        assert_eq!((file.additions, file.deletions), (Some(1), Some(0)));
+        let diff = ShadowGitCheckpointer::file_diff(
+            &task.project_dir,
+            &task.task_id,
+            summary.snapshot_id.as_ref().unwrap(),
+            &file.path,
+        )
+        .unwrap();
+        assert!(diff.contains(&format!("+{n}\n")));
         let tool = &msg.tools.as_ref().unwrap()[0];
         assert_eq!(tool.status, ToolRunStatus::Done);
         assert_eq!(tool.tail_lines, ["two", "three", "four"]);
@@ -101,7 +129,9 @@ set -eu
 read -r prompt
 echo '{"type":"system","subtype":"init","session_id":"abc"}'
 echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}}'
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"tool","name":"Bash"}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"first"}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"private"}}}'
+echo '{"type":"assistant","message":{"content":[{"type":"redacted_thinking","data":"hidden"},{"type":"thinking","thinking":"first check"},{"type":"text","text":"ok"},{"type":"tool_use","id":"tool","name":"Bash"}]}}'
 echo '{"type":"control_request","request_id":"p","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}'
 read -r approval
 case "$approval" in *deny*) ;; *) exit 1 ;; esac
@@ -134,6 +164,7 @@ read -r _
     let mut page = db.get_messages(&task.task_id, None, 80).unwrap();
     let msg = page.items.pop().unwrap();
     assert_eq!(msg.text, "ok");
+    assert_eq!(msg.thinking.as_deref(), Some("first check"));
     assert_eq!(msg.approval.unwrap().resolved, ApprovalResolution::Denied);
     let tool = msg.tools.unwrap().pop().unwrap();
     assert_eq!(tool.status, ToolRunStatus::Failed);

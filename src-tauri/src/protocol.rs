@@ -78,8 +78,45 @@ pub struct ApprovalRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    // Binary files and older history entries have no line counts.
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+impl ChangedFile {
+    pub fn without_counts(path: String) -> Self {
+        Self {
+            path,
+            additions: None,
+            deletions: None,
+        }
+    }
+}
+
+fn read_changed_files<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<ChangedFile>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        File(ChangedFile),
+        Legacy(String),
+    }
+    Ok(Vec::<Entry>::deserialize(d)?
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::File(file) => file,
+            Entry::Legacy(path) => ChangedFile::without_counts(path),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnSummaryCard {
-    pub changed_files: Vec<String>,
+    #[serde(deserialize_with = "read_changed_files")]
+    pub changed_files: Vec<ChangedFile>,
     pub plain_summary: String,
     pub snapshot_id: Option<String>,
     pub preview_url: Option<String>,
@@ -99,6 +136,8 @@ pub struct ChatItem {
     pub seq: u64,
     pub role: MessageRole,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +168,13 @@ pub struct SystemMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskStreamPayload {
+    TaskTitleChanged {
+        title: String,
+    },
+    ThinkingDelta {
+        message_id: String,
+        delta: String,
+    },
     TextDelta {
         message_id: String,
         delta: String,

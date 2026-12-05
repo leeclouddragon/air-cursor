@@ -46,6 +46,7 @@ pub(super) struct Rpc<'a> {
     pub thread_id: Text<'a>,
     #[serde(borrow)]
     pub item_id: Text<'a>,
+    pub summary_index: usize,
     #[serde(borrow)]
     pub delta: Text<'a>,
     pub item: Option<Item<'a>>,
@@ -84,6 +85,7 @@ pub(super) struct Item<'a> {
     pub command: Option<Text<'a>>,
     pub tool: Option<Text<'a>>,
     pub status: Option<Text<'a>>,
+    pub summary: Raw<'a>,
     pub aggregated_output: Option<Text<'a>>,
     #[serde(borrow)]
     pub changes: Vec<Change<'a>>,
@@ -115,6 +117,8 @@ pub(super) struct Choice<'a> {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct Block<'a> {
+    #[serde(borrow)]
+    pub thinking: Text<'a>,
     #[serde(borrow, rename = "type")]
     pub kind: Text<'a>,
     #[serde(borrow)]

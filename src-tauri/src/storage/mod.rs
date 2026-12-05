@@ -8,6 +8,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -62,8 +63,8 @@ pub struct StorageEngine {
 }
 
 const MESSAGE_PAGE_SQL:&str = "SELECT id,seq,role,text,created,attachments,approval,summary,
-            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=m.task AND msg=m.id) THEN (SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id) END
-            FROM messages m WHERE task=? AND seq<? ORDER BY seq DESC LIMIT ?";
+            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=?1) THEN (SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id) END, thinking
+            FROM messages m WHERE task=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3";
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -93,6 +94,23 @@ impl StorageEngine {
         std::fs::create_dir_all(dir).map_err(err)?;
         let mut db = Connection::open(path).map_err(err)?;
         db.execute_batch(SCHEMA).map_err(err)?;
+        let migration = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        if migration
+            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .map_err(err)?
+            == 0
+        {
+            migration
+                .execute_batch(
+                    "ALTER TABLE messages ADD COLUMN thinking TEXT;
+                ALTER TABLE tasks ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version=1;",
+                )
+                .map_err(err)?;
+        }
+        migration.commit().map_err(err)?;
         // A restarted app has no in-flight children.
         db.execute(
             "UPDATE tasks SET status=?1 WHERE status IN (?2,?3)",
@@ -180,25 +198,73 @@ impl StorageEngine {
     ) -> Result<TaskSummary> {
         let id = self.write(move |db| {
             let folder = Path::new(&dir).file_name().and_then(|s|s.to_str()).unwrap_or("project");
+            let auto_title = title.as_deref().is_none_or(|s|s.trim().is_empty());
             let title = title.map(|s|s.trim().to_owned()).filter(|s|!s.is_empty())
                 .unwrap_or_else(||format!("{folder} 任务"));
             // Preserve the public task-{hex} format. Its numeric suffix is the
             // stable exclusive cursor, including for tasks created in the same ms.
             db.query_row(
                 "WITH next(n) AS (SELECT max(?, coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)+1))
-                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated)
-                 SELECT n,printf('task-%x',n),?,?,?,?,? FROM next RETURNING id",
-                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms()],
+                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title)
+                 SELECT n,printf('task-%x',n),?,?,?,?,?,? FROM next RETURNING id",
+                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title],
                 |row|row.get::<_,String>(0),
             )
         })?;
         self.get_task(&id)
+    }
+    pub fn rename_task(&self, id: &str, title: String) -> Result<TaskSummary> {
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return Err("任务名不能为空".into());
+        }
+        let task = id.to_owned();
+        self.write(move |db|{
+            db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,now_ms(),task])?;
+            db.query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE id=?", [&task],task_row)
+        })
     }
     pub fn remove_task(&self, id: &str) -> Result<()> {
         let id = id.to_owned();
         self.write(move |db| db.execute("DELETE FROM tasks WHERE id=?", [id]).map(|_| ()))
     }
 
+    pub(crate) fn local_path(&self, path: &Path) -> Result<PathBuf> {
+        let expanded;
+        let path = if let Ok(rest) = path.strip_prefix("~") {
+            expanded = PathBuf::from(std::env::var_os("HOME").ok_or("missing HOME")?).join(rest);
+            &expanded
+        } else {
+            path
+        };
+        if !path.is_absolute() {
+            return Err("需要绝对路径".into());
+        }
+        let target = path.canonicalize().map_err(err)?;
+        let log_root = self
+            .logs
+            .parent()
+            .ok_or("invalid log root")?
+            .canonicalize()
+            .map_err(err)?
+            .join("logs");
+        if target.starts_with(log_root) {
+            return Ok(target);
+        }
+        let db = self.reader.lock().unwrap();
+        let mut query = db
+            .prepare_cached("SELECT DISTINCT dir FROM tasks")
+            .map_err(err)?;
+        let mut rows = query.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let dir = row.get_ref(0).map_err(err)?.as_str().map_err(err)?;
+            // SessionPool registers the canonical project directory on creation.
+            if Path::new(dir).is_absolute() && target.starts_with(dir) {
+                return Ok(target);
+            }
+        }
+        Err("路径不在任务项目或 AirCursor 日志目录内".into())
+    }
     pub fn get_messages(
         &self,
         task: &str,
@@ -231,6 +297,7 @@ impl StorageEngine {
                     })?,
                     text: r.get(3)?,
                     created_at: r.get(4)?,
+                    thinking: r.get(9)?,
                     attachments: r.get::<_, Option<String>>(5)?.map(decode).transpose()?,
                     approval: r.get::<_, Option<String>>(6)?.map(decode).transpose()?,
                     turn_summary: r.get::<_, Option<String>>(7)?.map(decode).transpose()?,
@@ -269,7 +336,7 @@ impl StorageEngine {
         text: String,
         attachments: Option<Vec<String>>,
         snapshot: bool,
-    ) -> Result<ChatItem> {
+    ) -> Result<(ChatItem, Option<String>)> {
         let task = task.to_owned();
         self.write(move |db|{
             let now=now_ms();
@@ -278,7 +345,13 @@ impl StorageEngine {
                 params![task,seq,id,json(&MessageRole::User)?,text,now,attachments.as_ref().map(json).transpose()?])?;
             db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,seq+1,format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now])?;
             db.execute("UPDATE tasks SET status=?,updated=?,rollback=rollback OR ? WHERE id=?",params![json(&TaskStatus::Running)?,now,snapshot,task])?;
-            Ok(ChatItem{id,seq,role:MessageRole::User,text,attachments,tools:None,approval:None,turn_summary:None,created_at:now})
+            let auto_title = if seq==1 && !text.trim().is_empty() {
+                let title:String=text.trim().graphemes(true).take(20)
+                    .map(|g| if g.chars().all(char::is_whitespace) {" "} else {g}).collect();
+                let updated=db.execute("UPDATE tasks SET title=?,auto_title=0 WHERE id=? AND auto_title=1",params![title,task])?;
+                (updated==1).then_some(title)
+            }else{None};
+            Ok((ChatItem{id,seq,role:MessageRole::User,text,thinking:None,attachments,tools:None,approval:None,turn_summary:None,created_at:now},auto_title))
         })
     }
 
@@ -297,6 +370,11 @@ impl StorageEngine {
                                 "UPDATE messages SET text=text || ? WHERE task=? AND id=?",
                             )?
                             .execute(params![delta, task, message_id])?;
+                        }
+                        TaskStreamPayload::TaskTitleChanged { .. } => {} // Committed by begin_turn or rename_task.
+                        TaskStreamPayload::ThinkingDelta { message_id, delta } => {
+                            db.prepare_cached("UPDATE messages SET thinking=coalesce(thinking,'') || ? WHERE task=? AND id=?")?
+                                .execute(params![delta, task, message_id])?;
                         }
                         TaskStreamPayload::ToolActivity { message_id, tool } => {
                             db.prepare_cached("INSERT INTO tools VALUES(?,?,?,?) ON CONFLICT(task,msg,id) DO UPDATE SET card=excluded.card")?.execute(params![task,message_id,tool.tool_id,json(tool)?])?;
@@ -417,6 +495,88 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_history_and_explicit_titles_survive_migration_and_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("INSERT INTO tasks (id,title,dir,cli,status,updated) VALUES ('old','chosen','/tmp',?,?,0)",
+            params![json(&CliType::Codex).unwrap(),json(&TaskStatus::Idle).unwrap()]).unwrap();
+        conn.execute("INSERT INTO messages (task,seq,id,role,created,summary) VALUES ('old',1,'m',?,0,?)",params![json(&MessageRole::Assistant).unwrap(),
+            r#"{"changed_files":["old.rs"],"plain_summary":"legacy","snapshot_id":"old","preview_url":null}"#]).unwrap();
+        drop(conn);
+        let db = StorageEngine::open(&path).unwrap();
+        let mut page = db.get_messages("old", None, 80).unwrap();
+        let msg = page.items.pop().unwrap();
+        assert!(msg.thinking.is_none());
+        let legacy = msg.turn_summary.unwrap().changed_files.pop().unwrap();
+        assert_eq!(legacy.path, "old.rs");
+        assert!(legacy.additions.is_none());
+        let task = db
+            .create_task("/tmp".into(), CliType::Codex, Some("   ".into()))
+            .unwrap();
+        let prefix = "👨‍👩‍👧‍👦".repeat(20);
+        let (_, title) = db
+            .begin_turn(&task.task_id, 1, format!("  {prefix}额外"), None, false)
+            .unwrap();
+        assert_eq!(title.as_deref(), Some(prefix.as_str()));
+        assert_eq!(db.get_task(&task.task_id).unwrap().title, prefix);
+        let renamed = db.rename_task(&task.task_id, "  manual  ".into()).unwrap();
+        assert_eq!(renamed.title, "manual");
+        db.begin_turn(&task.task_id, 3, "later".into(), None, false)
+            .unwrap();
+        let early = db
+            .create_task("/tmp".into(), CliType::Claude, None)
+            .unwrap();
+        db.rename_task(&early.task_id, "keep this".into()).unwrap();
+        db.begin_turn(&early.task_id, 1, "first".into(), None, false)
+            .unwrap();
+        let explicit = db
+            .create_task("/tmp".into(), CliType::Claude, Some("keep".into()))
+            .unwrap();
+        db.begin_turn(&explicit.task_id, 1, "first".into(), None, false)
+            .unwrap();
+        drop(db);
+        let db = StorageEngine::open(&path).unwrap();
+        assert_eq!(db.get_task(&task.task_id).unwrap().title, "manual");
+        assert_eq!(db.get_task(&early.task_id).unwrap().title, "keep this");
+        assert_eq!(db.get_task(&explicit.task_id).unwrap().title, "keep");
+        assert!(db.rename_task("old", "  ".into()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_paths_resolve_links_and_expire_when_task_closes() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = StorageEngine::open(&root.join("state.sqlite3")).unwrap();
+        let project = root.join("project");
+        let outside = root.join("project-other");
+        fs::create_dir(&project).unwrap();
+        fs::write(&outside, "outside").unwrap();
+        let log = db.logs.join("task/tool.log");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, "log").unwrap();
+        let task = db
+            .create_task(project.to_str().unwrap().into(), CliType::Claude, None)
+            .unwrap();
+        assert_eq!(db.local_path(&log).unwrap(), log);
+        assert_eq!(db.local_path(&project).unwrap(), project);
+        std::os::unix::fs::symlink(&outside, project.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, db.logs.join("link")).unwrap();
+        for denied in [
+            &outside,
+            &project.join("link"),
+            &db.logs.join("link"),
+            &project.join("../project-other"),
+        ] {
+            assert!(db.local_path(denied).is_err());
+        }
+        db.remove_task(&task.task_id).unwrap();
+        assert!(db.local_path(&project).is_err());
+    }
     #[test]
     fn task_cursor_is_stable_across_updates_and_deletes() {
         let tmp = tempfile::tempdir().unwrap();

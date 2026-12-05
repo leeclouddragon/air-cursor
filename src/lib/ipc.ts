@@ -48,6 +48,21 @@ export const ipc = {
     return mockEngine.createTask(project_dir, cli_type, title);
   },
 
+  async renameTask(task_id: string, title: string): Promise<TaskSummary> {
+    if (isTauriRuntime()) return tauriInvoke<TaskSummary>('rename_task', { task_id, title });
+    return mockEngine.renameTask(task_id, title);
+  },
+
+  async getFileDiff(task_id: string, snapshot_id: string, file_path: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error('查看本地 Git 差异需要桌面版');
+    return tauriInvoke<string>('get_file_diff', { task_id, snapshot_id, file_path });
+  },
+
+  async openLocalPath(path: string): Promise<void> {
+    if (!isTauriRuntime()) throw new Error('打开本地文件需要桌面版');
+    return tauriInvoke<void>('open_local_path', { path });
+  },
+
   async closeTask(task_id: string): Promise<void> {
     if (isTauriRuntime()) return tauriInvoke<void>('close_task', { task_id });
     return mockEngine.closeTask(task_id);

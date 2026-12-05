@@ -41,8 +41,14 @@ export interface ApprovalRequest {
   resolved: 'pending' | 'allowed' | 'denied';
 }
 
+export interface ChangedFile {
+  path: string;
+  additions: number | null;
+  deletions: number | null;
+}
+
 export interface TurnSummaryCard {
-  changed_files: string[];
+  changed_files: ChangedFile[];
   plain_summary: string;
   snapshot_id: string | null;
   preview_url: string | null;
@@ -53,6 +59,7 @@ export interface ChatItem {
   seq: number;
   role: 'user' | 'assistant' | 'system';
   text: string;
+  thinking?: string;
   attachments?: string[];
   tools?: ToolActivityCard[];
   approval?: ApprovalRequest;
@@ -75,6 +82,8 @@ export interface SystemMetrics {
 }
 
 export type TaskStreamPayload =
+  | { kind: 'task_title_changed'; title: string }
+  | { kind: 'thinking_delta'; message_id: string; delta: string }
   | {
       kind: 'text_delta';
       message_id: string;

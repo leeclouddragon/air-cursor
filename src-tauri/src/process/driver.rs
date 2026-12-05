@@ -1,7 +1,7 @@
 //! Per-session protocol state. One turn owns its log writers and approval queue.
 use super::wire::*;
 use crate::protocol::*;
-use crate::storage::{now_ms, StorageEngine};
+use crate::storage::{now_ms, ShadowGitCheckpointer, StorageEngine};
 use crate::stream::{coalesce_frame_batch, FixedTailSpiller};
 use serde_json::{json, value::RawValue, Value};
 use std::collections::{HashMap, VecDeque};
@@ -38,6 +38,9 @@ pub(super) struct Turn {
     changed: Vec<String>,
     last_text: String,
     streamed: HashMap<String, usize>,
+    // Only counts are held until the CLI sends its final blocks.
+    reasoning_parts: HashMap<(String, usize), usize>,
+    claude_thinking: usize,
     claude_partial: usize,
     tools: HashMap<String, Tool>,
     approvals: VecDeque<Pending>,
@@ -121,6 +124,9 @@ impl Driver {
             payload,
         });
     }
+    pub fn title_changed(&mut self, title: String) {
+        self.emit(TaskStreamPayload::TaskTitleChanged { title });
+    }
     fn status(&mut self, status: TaskStatus) {
         self.task.status = status;
         self.emit(TaskStreamPayload::TaskStatusChanged {
@@ -141,6 +147,29 @@ impl Driver {
         if events.is_empty() {
             return Ok(());
         }
+        let mut events = events;
+        for ev in &mut events {
+            if let TaskStreamPayload::TurnCompleted { summary, .. } = &mut ev.payload {
+                if let Some(before) = summary.snapshot_id.take() {
+                    let dir = self.task.project_dir.clone();
+                    let task = self.task.task_id.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        ShadowGitCheckpointer::finish_turn(&dir, &task, &before)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    match result {
+                        Ok((snapshot, files)) => {
+                            summary.snapshot_id = Some(snapshot);
+                            summary.changed_files = files;
+                        }
+                        Err(e) => {
+                            eprintln!("Could not capture turn diff for {}: {e}", self.task.task_id)
+                        }
+                    }
+                }
+            }
+        }
         let events = self.db.apply_events(events).await?;
         for ev in events {
             self.tx.send(ev).await.map_err(|_| "event channel closed")?;
@@ -157,6 +186,8 @@ impl Driver {
             changed: vec![],
             last_text: String::new(),
             streamed: HashMap::new(),
+            reasoning_parts: HashMap::new(),
+            claude_thinking: 0,
             claude_partial: 0,
             tools: HashMap::new(),
             approvals: VecDeque::new(),
@@ -176,7 +207,7 @@ impl Driver {
         }
         match self.kind {
             CliType::Codex => {
-                json!({"id":3,"method":"turn/start","params":{"threadId":self.session,"input":[{"type":"text","text":prompt}]}})
+                json!({"id":3,"method":"turn/start","params":{"threadId":self.session,"summary":"auto","input":[{"type":"text","text":prompt}]}})
             }
             CliType::Agy => {
                 json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":prompt}]}})
@@ -184,6 +215,14 @@ impl Driver {
             _ => {
                 json!({"type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":self.session})
             }
+        }
+    }
+    fn thinking(&mut self, delta: &str) {
+        if !delta.is_empty() {
+            self.emit(TaskStreamPayload::ThinkingDelta {
+                message_id: self.turn.as_ref().unwrap().message.clone(),
+                delta: delta.to_owned(),
+            });
         }
     }
     fn text(&mut self, text: &str) {
@@ -282,7 +321,11 @@ impl Driver {
             self.status(TaskStatus::Error);
         } else {
             let summary = TurnSummaryCard {
-                changed_files: turn.changed,
+                changed_files: turn
+                    .changed
+                    .into_iter()
+                    .map(ChangedFile::without_counts)
+                    .collect(),
                 plain_summary: if turn.last_text.trim().is_empty() {
                     "本轮已结束".into()
                 } else {
@@ -478,6 +521,24 @@ impl Driver {
             return self.acp(f);
         }
         match f.method.as_ref() {
+            "item/reasoning/summaryTextDelta" => {
+                let p: Rpc = parse(f.params)?;
+                if p.thread_id == self.session && !p.delta.is_empty() {
+                    let count = self
+                        .turn
+                        .as_mut()
+                        .unwrap()
+                        .reasoning_parts
+                        .entry((p.item_id.into_owned(), p.summary_index))
+                        .or_default();
+                    let new_part = *count == 0 && p.summary_index > 0;
+                    *count += p.delta.len();
+                    if new_part {
+                        self.thinking("\n\n");
+                    }
+                    self.thinking(&p.delta);
+                }
+            }
             "item/agentMessage/delta" => {
                 let p: Rpc = parse(f.params)?;
                 if p.thread_id != self.session {
@@ -511,6 +572,27 @@ impl Driver {
                 let Some(i) = p.item else { return Ok(()) };
                 let done = f.method == "item/completed";
                 match i.kind.as_ref() {
+                    "reasoning" if done => {
+                        if let Some(raw) = i.summary {
+                            for (index, part) in
+                                parse::<Vec<Text>>(Some(raw))?.into_iter().enumerate()
+                            {
+                                let sent = self
+                                    .turn
+                                    .as_mut()
+                                    .unwrap()
+                                    .reasoning_parts
+                                    .remove(&(i.id.to_string(), index))
+                                    .unwrap_or(0);
+                                if sent == 0 && index > 0 && !part.is_empty() {
+                                    self.thinking("\n\n");
+                                }
+                                if let Some(tail) = part.get(sent..) {
+                                    self.thinking(tail);
+                                }
+                            }
+                        }
+                    }
                     "agentMessage" if done => {
                         let sent = self
                             .turn
@@ -629,10 +711,20 @@ impl Driver {
                 let e: StreamEvent = parse(f.event)?;
                 if e.kind == "message_start" {
                     self.turn.as_mut().unwrap().claude_partial = 0;
+                    self.turn.as_mut().unwrap().claude_thinking = 0;
                 }
-                if let Some(delta) = e.delta.filter(|b| b.kind == "text_delta") {
-                    self.turn.as_mut().unwrap().claude_partial += delta.text.len();
-                    self.text(&delta.text);
+                if let Some(delta) = e.delta {
+                    match delta.kind.as_ref() {
+                        "text_delta" => {
+                            self.turn.as_mut().unwrap().claude_partial += delta.text.len();
+                            self.text(&delta.text);
+                        }
+                        "thinking_delta" => {
+                            self.turn.as_mut().unwrap().claude_thinking += delta.thinking.len();
+                            self.thinking(&delta.thinking);
+                        }
+                        _ => {}
+                    }
                 }
             }
             "user" | "assistant" => {
@@ -643,6 +735,14 @@ impl Driver {
                 let blocks: Vec<Block> = parse(msg.content)?;
                 for b in blocks {
                     match b.kind.as_ref() {
+                        "thinking" if f.kind == "assistant" => {
+                            let sent = &mut self.turn.as_mut().unwrap().claude_thinking;
+                            let skip = (*sent).min(b.thinking.len());
+                            *sent -= skip;
+                            if let Some(suffix) = b.thinking.get(skip..) {
+                                self.thinking(suffix);
+                            }
+                        }
                         "text" if f.kind == "assistant" => {
                             let sent = &mut self.turn.as_mut().unwrap().claude_partial;
                             let skip = (*sent).min(b.text.len());
@@ -687,6 +787,7 @@ impl Driver {
                 }
                 if f.kind == "assistant" {
                     self.turn.as_mut().unwrap().claude_partial = 0;
+                    self.turn.as_mut().unwrap().claude_thinking = 0;
                 }
             }
             "result" => {

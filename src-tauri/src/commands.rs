@@ -5,7 +5,7 @@ use tauri::State;
 
 use crate::process::SessionPool;
 use crate::protocol::{ChatItem, CliInfo, CliType, MessagePage, SystemMetrics, TaskSummary};
-use crate::storage::StorageEngine;
+use crate::storage::{ShadowGitCheckpointer, StorageEngine};
 use crate::telemetry::TelemetryCollector;
 
 pub struct AppState {
@@ -45,6 +45,40 @@ pub async fn create_task(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn close_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
     state.sessions.close_session(&task_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn rename_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    title: String,
+) -> Result<TaskSummary, String> {
+    state.sessions.rename_task(&task_id, title).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn open_local_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let target = state.storage.local_path(std::path::Path::new(&path))?;
+    // Open directories in Finder and files in the text editor, including when
+    // a project contains executable scripts or application bundles.
+    let mut open = tokio::process::Command::new("/usr/bin/open");
+    if target.is_dir() {
+        open.args(["-a", "Finder"]);
+    } else if target.is_file() {
+        open.arg("-t");
+    } else {
+        return Err("只支持普通文件与文件夹".into());
+    }
+    let result = open
+        .arg("--")
+        .arg(target)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+    }
+    Ok(())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -91,6 +125,21 @@ pub async fn rollback_last_turn(
     task_id: String,
 ) -> Result<TaskSummary, String> {
     state.sessions.rollback(&task_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_file_diff(
+    state: State<'_, AppState>,
+    task_id: String,
+    snapshot_id: String,
+    file_path: String,
+) -> Result<String, String> {
+    let task = state.storage.get_task(&task_id)?;
+    tokio::task::spawn_blocking(move || {
+        ShadowGitCheckpointer::file_diff(&task.project_dir, &task_id, &snapshot_id, &file_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]

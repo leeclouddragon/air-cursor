@@ -176,7 +176,7 @@ pub fn coalesce_frame_batch(mut raw: Vec<TaskEventEnvelope>) -> Vec<TaskEventEnv
             Payload::ToolActivity { message_id, tool } => {
                 keep[i] = seen.insert((&ev.task_id, message_id, &tool.tool_id));
             }
-            Payload::TextDelta { .. } => {}
+            Payload::TextDelta { .. } | Payload::ThinkingDelta { .. } => {}
             _ => seen.clear(),
         }
     }
@@ -185,20 +185,37 @@ pub fn coalesce_frame_batch(mut raw: Vec<TaskEventEnvelope>) -> Vec<TaskEventEnv
         if !keep {
             continue;
         }
-        if let Payload::TextDelta { message_id, delta } = &event.payload {
-            if let Some(last) = merged.last_mut() {
-                if let Payload::TextDelta {
-                    message_id: id,
-                    delta: text,
-                } = &mut last.payload
-                {
-                    if last.task_id == event.task_id && id == message_id {
-                        text.push_str(delta);
-                        last.seq = event.seq;
-                        last.timestamp = event.timestamp;
-                        continue;
-                    }
+        if let Some(last) = merged
+            .last_mut()
+            .filter(|last| last.task_id == event.task_id)
+        {
+            match (&mut last.payload, &event.payload) {
+                (
+                    Payload::TextDelta {
+                        message_id: a,
+                        delta: text,
+                    },
+                    Payload::TextDelta {
+                        message_id: b,
+                        delta,
+                    },
+                )
+                | (
+                    Payload::ThinkingDelta {
+                        message_id: a,
+                        delta: text,
+                    },
+                    Payload::ThinkingDelta {
+                        message_id: b,
+                        delta,
+                    },
+                ) if a == b => {
+                    text.push_str(delta);
+                    last.seq = event.seq;
+                    last.timestamp = event.timestamp;
+                    continue;
                 }
+                _ => {}
             }
         }
         merged.push(event);

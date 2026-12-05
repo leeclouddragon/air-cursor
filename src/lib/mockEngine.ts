@@ -48,6 +48,7 @@ const CLI_CATALOG: CliInfo[] = [
 const listeners = new Set<Listener>();
 let globalSeq = 100;
 
+const unnamedTasks = new Set<string>();
 const tasks = new Map<string, TaskSummary>();
 const messages = new Map<string, ChatItem[]>();
 const snapshots = new Map<string, ChatItem[][]>();
@@ -109,7 +110,7 @@ function seed() {
         },
       ],
       turn_summary: {
-        changed_files: ['src/components/PricingGrid.svelte', 'src/styles/tokens.css'],
+        changed_files: ['src/components/PricingGrid.svelte', 'src/styles/tokens.css'].map((path) => ({ path, additions: null, deletions: null })),
         plain_summary: '三档套餐改为等宽网格，小于 768px 自动单列排列；主按钮改为深蓝色。',
         snapshot_id: 'snap-01',
         preview_url: 'http://localhost:5173',
@@ -203,13 +204,26 @@ export const mockEngine = {
       preview_url: null,
       last_summary: null,
     };
+    if (!title?.trim()) unnamedTasks.add(id);
     tasks.set(id, summary);
     messages.set(id, []);
     return summary;
   },
 
+  async renameTask(task_id: string, title: string): Promise<TaskSummary> {
+    const task = tasks.get(task_id);
+    if (!task) throw new Error('Task not found');
+    if (!title.trim()) throw new Error('任务名不能为空');
+    unnamedTasks.delete(task_id);
+    task.title = title.trim();
+    task.updated_at = Date.now();
+    emit(task_id, { kind: 'task_title_changed', title: task.title });
+    return { ...task };
+  },
+
   async closeTask(task_id: string): Promise<void> {
     clearTimers(task_id);
+    unnamedTasks.delete(task_id);
     tasks.delete(task_id);
     messages.delete(task_id);
     snapshots.delete(task_id);
@@ -242,6 +256,17 @@ export const mockEngine = {
     const task = tasks.get(task_id);
     if (!task) throw new Error('Task not found');
     const list = messages.get(task_id) ?? [];
+
+    if (list.length === 0 && text.trim() && unnamedTasks.has(task_id)) {
+      const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.trim());
+      let title = '';
+      let count = 0;
+      for (const { segment } of segments) {
+        if (count++ === 20) break;
+        title += /^\s+$/u.test(segment) ? ' ' : segment;
+      }
+      await this.renameTask(task_id, title);
+    }
 
     // Save snapshot for 1-click rollback
     const historyStack = snapshots.get(task_id) ?? [];
@@ -332,7 +357,7 @@ export const mockEngine = {
         });
 
         const summary = {
-          changed_files: ['src/pages/MainView.svelte', 'src/styles/layout.css'],
+          changed_files: ['src/pages/MainView.svelte', 'src/styles/layout.css'].map((path) => ({ path, additions: null, deletions: null })),
           plain_summary: `已按“${text.slice(0, 28)}${text.length > 28 ? '…' : ''}”完成修改，页面预览已就绪。`,
           snapshot_id: `snap-${Date.now().toString(36)}`,
           preview_url: 'http://localhost:5173',
@@ -390,7 +415,7 @@ export const mockEngine = {
         const extra = '\n\n测试已通过：生成的样例 CSV 在 Excel 下中文显示正常。';
         target.text += extra;
         const summary = {
-          changed_files: ['src/exportCsv.ts', 'tests/export_csv.test.ts'],
+          changed_files: ['src/exportCsv.ts', 'tests/export_csv.test.ts'].map((path) => ({ path, additions: null, deletions: null })),
           plain_summary: '补齐 UTF-8 BOM 头并通过导出测试，Excel 打开不再乱码。',
           snapshot_id: 'snap-csv-ok',
           preview_url: null,
