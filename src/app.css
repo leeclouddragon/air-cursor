@@ -60,29 +60,29 @@
   --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     monospace;
 
-  --fs-xs: 11px;
-  --lh-xs: 14px;
-  --ls-xs: 0.07px;
+  --fs-xs: 12px;
+  --lh-xs: 16px;
+  --ls-xs: 0.02px;
 
-  --fs-sm: 12px;
-  --lh-sm: 16px;
+  --fs-sm: 13px;
+  --lh-sm: 18px;
   --ls-sm: 0px;
 
-  --fs-base: 13px;
-  --lh-base: 18px;
-  --ls-base: -0.08px;
+  --fs-base: 14px;
+  --lh-base: 20px;
+  --ls-base: -0.06px;
 
-  --fs-lg: 14px;
-  --lh-lg: 22px;
-  --ls-lg: -0.15px;
+  --fs-lg: 15px;
+  --lh-lg: 23px;
+  --ls-lg: -0.1px;
 
-  --fs-transcript: 15px;
-  --lh-transcript: 24px;
-  --ls-transcript: -0.12px;
+  --fs-transcript: 16px;
+  --lh-transcript: 26px;
+  --ls-transcript: -0.1px;
 
-  --fs-xl: 17px;
-  --lh-xl: 21px;
-  --ls-xl: -0.2px;
+  --fs-xl: 19px;
+  --lh-xl: 25px;
+  --ls-xl: -0.25px;
 
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -154,8 +154,10 @@ body,
   font-size: var(--fs-base);
   line-height: var(--lh-base);
   letter-spacing: var(--ls-base);
-  font-optical-sizing: auto;
-  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: auto;
+}
+
+:root[data-theme='dark'] body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

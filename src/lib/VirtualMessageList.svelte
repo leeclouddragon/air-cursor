@@ -57,6 +57,9 @@
   const measuredHeights = new Map<string, number>();
   const elementToId = new WeakMap<Element, string>();
   let resizeObserver: ResizeObserver | null = null;
+  let viewportObserver: ResizeObserver | null = null;
+  let pendingHeightRaf: number | null = null;
+  let pendingScrollRaf: number | null = null;
 
   onMount(() => {
     resizeObserver = new ResizeObserver((entries) => {
@@ -72,21 +75,34 @@
           changed = true;
         }
       }
-      if (changed) {
-        heightVersion++;
-        if (stickToBottom && viewportEl) {
-          viewportEl.scrollTop = viewportEl.scrollHeight;
-        }
+      if (changed && pendingHeightRaf === null) {
+        pendingHeightRaf = window.requestAnimationFrame(() => {
+          pendingHeightRaf = null;
+          heightVersion++;
+          if (stickToBottom && viewportEl) {
+            viewportEl.scrollTop = viewportEl.scrollHeight;
+          }
+        });
       }
     });
 
     if (viewportEl) {
       viewportHeight = viewportEl.clientHeight || 640;
+      viewportObserver = new ResizeObserver((entries) => {
+        const h = entries[0]?.contentRect.height;
+        if (h && Math.abs(h - viewportHeight) > 1) {
+          viewportHeight = h;
+        }
+      });
+      viewportObserver.observe(viewportEl);
     }
   });
 
   onDestroy(() => {
     resizeObserver?.disconnect();
+    viewportObserver?.disconnect();
+    if (pendingHeightRaf !== null) window.cancelAnimationFrame(pendingHeightRaf);
+    if (pendingScrollRaf !== null) window.cancelAnimationFrame(pendingScrollRaf);
   });
 
   function measureRow(node: HTMLElement, id: string) {
@@ -180,14 +196,17 @@
 
   function handleScroll(e: Event) {
     const el = e.currentTarget as HTMLDivElement;
-    scrollTop = el.scrollTop;
-    viewportHeight = el.clientHeight;
-    const distanceToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
-    stickToBottom = distanceToBottom < 72;
+    if (pendingScrollRaf !== null) return;
+    pendingScrollRaf = window.requestAnimationFrame(() => {
+      pendingScrollRaf = null;
+      scrollTop = el.scrollTop;
+      const distanceToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
+      stickToBottom = distanceToBottom < 72;
 
-    if (el.scrollTop < 80 && hasOlder) {
-      onLoadOlder();
-    }
+      if (el.scrollTop < 80 && hasOlder) {
+        onLoadOlder();
+      }
+    });
   }
 
   function scrollToBottom() {

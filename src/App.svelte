@@ -206,11 +206,18 @@
     }
   }
 
+  let lastTextareaRows = 1;
+
   function autoResizeComposer() {
     if (!textareaEl) return;
-    textareaEl.style.height = 'auto';
-    const next = Math.min(168, Math.max(24, textareaEl.scrollHeight));
-    textareaEl.style.height = `${next}px`;
+    // Fast zero-reflow path for single-line typing (avoids WKWebView + macOS IME stalls)
+    const val = draftText;
+    const lineBreaks = val.split('\n').length;
+    const approxRows = Math.min(7, Math.max(lineBreaks, Math.ceil(val.length / 44)));
+    if (approxRows === 1 && lastTextareaRows === 1) return;
+    lastTextareaRows = approxRows;
+    const targetPx = Math.min(168, Math.max(24, approxRows * 24));
+    textareaEl.style.height = `${targetPx}px`;
   }
 
   function focusComposer() {
@@ -555,30 +562,50 @@
     if (activeTask?.status === 'running') return;
     clearError();
 
-    let targetTask = activeTask;
-    if (!targetTask) {
-      let dir = draftDir;
-      if (!dir) {
-        try {
-          dir = await ipc.pickDirectory();
-        } catch (err) {
-          showError(err, '无法打开目录选择器');
-          return;
-        }
-        if (!dir) return;
-        draftDir = dir;
-        if (!repos.includes(dir)) repos = [dir, ...repos];
-      }
-
-      const cliChoice =
-        clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
-        clis.find((c) => c.available)?.cli_type ??
-        selectedCli;
-
-      sending = true;
+    let dir = activeTask?.project_dir ?? draftDir;
+    if (!activeTask && !dir) {
       try {
+        dir = await ipc.pickDirectory();
+      } catch (err) {
+        showError(err, '无法打开目录选择器');
+        return;
+      }
+      if (!dir) return;
+      draftDir = dir;
+      if (!repos.includes(dir)) repos = [dir, ...repos];
+    }
+
+    const text = draftText.trim();
+    const attach = [...pendingAttachments];
+    draftText = '';
+    pendingAttachments = [];
+    lastTextareaRows = 1;
+    if (textareaEl) textareaEl.style.height = '24px';
+
+    // Optimistic UI on frame 0 so pressing Enter feels instant (0ms perceived lag)
+    const pendingId = crypto.randomUUID();
+    items = [
+      ...items,
+      {
+        id: pendingId,
+        seq: (items.at(-1)?.seq ?? 0) + 1,
+        role: 'user',
+        text,
+        attachments: attach.length ? attach : undefined,
+        created_at: Date.now(),
+      },
+    ];
+    sending = true;
+
+    let targetTask = activeTask;
+    try {
+      if (!targetTask) {
+        const cliChoice =
+          clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
+          clis.find((c) => c.available)?.cli_type ??
+          selectedCli;
         // Leave title undefined so backend auto_title names the chat from the first prompt
-        const created = await ipc.createTask(dir, cliChoice);
+        const created = await ipc.createTask(dir!, cliChoice);
         tasks = [created, ...tasks];
         activeTaskId = created.task_id;
         targetTask = created;
@@ -591,51 +618,15 @@
         } catch {
           // ignore
         }
-        await refreshMetrics();
-      } catch (err) {
-        sending = false;
-        showError(err, `启动 ${cliLabel(cliChoice)} 失败`);
-        return;
+        void refreshMetrics();
       }
-    }
 
-    const text = draftText.trim();
-    const attach = [...pendingAttachments];
-    draftText = '';
-    pendingAttachments = [];
-    if (textareaEl) textareaEl.style.height = '24px';
-
-    const taskId = targetTask.task_id;
-    sending = true;
-    try {
+      const taskId = targetTask.task_id;
       if (ipc.isTauri) {
-        const pendingId = crypto.randomUUID();
-        items = [
-          ...items,
-          {
-            id: pendingId,
-            seq: (items.at(-1)?.seq ?? 0) + 1,
-            role: 'user',
-            text,
-            attachments: attach.length ? attach : undefined,
-            created_at: Date.now(),
-          },
-        ];
-        try {
-          const saved = await ipc.sendMessage(taskId, text, attach);
-          if (activeTaskId === taskId) {
-            items = items.map((item) => (item.id === pendingId ? saved : item));
-            totalCount++;
-          }
-        } catch (error) {
-          if (activeTaskId === taskId) {
-            items = items.filter((item) => item.id !== pendingId);
-            if (!draftText) {
-              draftText = text;
-              pendingAttachments = attach;
-            }
-          }
-          showError(error, '发送消息失败');
+        const saved = await ipc.sendMessage(taskId, text, attach);
+        if (activeTaskId === taskId) {
+          items = items.map((item) => (item.id === pendingId ? saved : item));
+          totalCount++;
         }
         return;
       }
@@ -646,6 +637,7 @@
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (error) {
+      items = items.filter((item) => item.id !== pendingId);
       if (!draftText) {
         draftText = text;
         pendingAttachments = attach;
@@ -1402,16 +1394,13 @@
     color: var(--text-primary);
   }
 
-  /* Subtle bottom fade above sidebar footer matching Cursor 3.33 screenshot */
   .sidebar-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 4px 10px 18px;
+    padding: 4px 10px 14px;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
   }
 
   .search-wrap input {
@@ -1434,7 +1423,7 @@
 
   .nav-row {
     width: 100%;
-    height: 30px;
+    height: 33px;
     padding: 0 9px;
     border-radius: var(--radius-md);
     display: flex;
@@ -1509,7 +1498,7 @@
   .task-row,
   .repo-row {
     width: 100%;
-    height: 30px;
+    height: 33px;
     padding: 0 9px;
     border-radius: var(--radius-md);
     display: flex;
@@ -1742,8 +1731,8 @@
   }
 
   .active-tab-pill {
-    height: 30px;
-    padding: 0 11px;
+    height: 32px;
+    padding: 0 12px;
     border-radius: 9px;
     background: var(--bg-pill-tab);
     color: var(--text-primary);
@@ -1920,10 +1909,10 @@
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-pill);
     box-shadow: var(--composer-shadow);
-    padding: 6px 7px 6px 8px;
+    padding: 8px 8px 8px 10px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
   }
 
   .pill-box:focus-within {
