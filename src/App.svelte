@@ -1,5 +1,6 @@
 <script lang="ts">
-  // 模块定位：1:1 复刻 Cursor 3.33 极简 macOS 客户端外壳（原生 Overlay 红绿灯、无框画布、胶囊输入框）× Codex 对话流。
+  // 模块定位：Cursor 3.33 (molten) 像素级外壳 × Codex 对话流。
+  // 核心交互流：点仓库/New Chat 秒进零开销草稿态（可自由切仓库与 CLI 引擎），真正发第一条消息时才拉起 CLI 并自动命名。
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
@@ -16,6 +17,7 @@
   const THEME_STORAGE_KEY = 'aircursor-theme-v2';
   const SIDEBAR_STORAGE_KEY = 'aircursor-sidebar-collapsed';
   const LAST_TASK_STORAGE_KEY = 'aircursor-last-task';
+  const LAST_CLI_STORAGE_KEY = 'aircursor-last-cli';
 
   type Theme = 'light' | 'dark';
 
@@ -31,6 +33,7 @@
   let repos = $state<string[]>([]);
   let tasks = $state<TaskSummary[]>([]);
   let activeTaskId = $state<string | null>(null);
+  let draftDir = $state<string | null>(null);
   let selectedCli = $state<CliType>('codex');
   let items = $state<ChatItem[]>([]);
   let nextCursor = $state<number | null>(null);
@@ -48,10 +51,13 @@
     swap_used_mb: 0,
   });
 
-  let creatingRepo = $state<string | null>(null);
+  let sending = $state(false);
   let errorNotice = $state<string | null>(null);
   let draftText = $state('');
   let pendingAttachments = $state<string[]>([]);
+
+  let renamingTaskId = $state<string | null>(null);
+  let renameDraft = $state('');
 
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
@@ -67,6 +73,8 @@
   const activeTask = $derived(
     tasks.find((t) => t.task_id === activeTaskId) ?? null
   );
+
+  const currentDir = $derived(activeTask?.project_dir ?? draftDir);
 
   const waitingTasks = $derived(
     tasks.filter((t) => t.status === 'waiting_approval')
@@ -95,13 +103,16 @@
     return repos.filter((r) => folderName(r).toLowerCase().includes(q));
   });
 
-  const activeCliInfo = $derived.by(() => {
-    const target = activeTask?.cli_type ?? selectedCli;
-    return clis.find((c) => c.cli_type === target) ?? null;
-  });
+  const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
+
+  const activeCliInfo = $derived(
+    clis.find((c) => c.cli_type === currentCliType) ?? null
+  );
 
   const canGoBack = $derived(navIndex > 0);
-  const canGoForward = $derived(navIndex >= 0 && navIndex < navHistory.length - 1);
+  const canGoForward = $derived(
+    navIndex >= 0 && navIndex < navHistory.length - 1
+  );
 
   $effect(() => {
     document.documentElement.dataset.theme = theme;
@@ -115,6 +126,14 @@
   $effect(() => {
     try {
       localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  });
+
+  $effect(() => {
+    try {
+      localStorage.setItem(LAST_CLI_STORAGE_KEY, selectedCli);
     } catch {
       // ignore
     }
@@ -194,11 +213,19 @@
     textareaEl.style.height = `${next}px`;
   }
 
+  function focusComposer() {
+    window.requestAnimationFrame(() => textareaEl?.focus());
+  }
+
   onMount(async () => {
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme === 'light' || savedTheme === 'dark') theme = savedTheme;
       sidebarCollapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+      const savedCli = localStorage.getItem(LAST_CLI_STORAGE_KEY) as CliType | null;
+      if (savedCli === 'codex' || savedCli === 'claude' || savedCli === 'agy') {
+        selectedCli = savedCli;
+      }
     } catch {
       // ignore
     }
@@ -216,8 +243,10 @@
       metrics = initialMetrics;
       repos = workspaceRepos;
 
-      const firstAvailable = detectedClis.find((c) => c.available);
-      if (firstAvailable) selectedCli = firstAvailable.cli_type;
+      if (!detectedClis.some((c) => c.cli_type === selectedCli && c.available)) {
+        const firstAvailable = detectedClis.find((c) => c.available);
+        if (firstAvailable) selectedCli = firstAvailable.cli_type;
+      }
 
       if (initialTasks.length > 0) {
         let targetId = initialTasks[0].task_id;
@@ -230,6 +259,8 @@
           // ignore
         }
         await selectTask(targetId);
+      } else if (workspaceRepos.length > 0) {
+        draftDir = workspaceRepos[0];
       }
 
       unlistenEvents = await ipc.onTaskEventsBatch(enqueueStreamBatch);
@@ -272,7 +303,20 @@
     }
   }
 
+  function startDraft(dir: string | null, cli?: CliType) {
+    clearError();
+    if (cli) selectedCli = cli;
+    activeTaskId = null;
+    draftDir = dir ?? currentDir ?? repos[0] ?? null;
+    items = [];
+    nextCursor = null;
+    totalCount = 0;
+    showSummaryDrawer = false;
+    focusComposer();
+  }
+
   async function selectTask(taskId: string, pushHistory = true) {
+    clearError();
     activeTaskId = taskId;
     showSummaryDrawer = false;
     if (pushHistory && navHistory[navIndex] !== taskId) {
@@ -342,9 +386,11 @@
     const { task_id, payload } = ev;
 
     if (payload.kind === 'task_title_changed') {
-      tasks = tasks.map((task) => task.task_id === task_id
-        ? { ...task, title: payload.title, updated_at: ev.timestamp }
-        : task);
+      tasks = tasks.map((task) =>
+        task.task_id === task_id
+          ? { ...task, title: payload.title, updated_at: ev.timestamp }
+          : task
+      );
       return;
     }
 
@@ -460,59 +506,27 @@
     }
   }
 
-  async function openTaskInDir(dir: string, forceNew = false) {
-    if (creatingRepo) return;
-    clearError();
-
-    if (!forceNew) {
-      const existing = tasks.find((t) => t.project_dir === dir);
-      if (existing) {
-        await selectTask(existing.task_id);
-        return;
-      }
-    }
-
-    const cliChoice =
-      clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
-      clis.find((c) => c.available)?.cli_type ??
-      selectedCli;
-
-    creatingRepo = dir;
-    try {
-      const created = await ipc.createTask(dir, cliChoice, folderName(dir));
-      tasks = [created, ...tasks];
-      if (!repos.includes(dir)) {
-        repos = [dir, ...repos];
-      }
-      await selectTask(created.task_id);
-      await refreshMetrics();
-      window.requestAnimationFrame(() => textareaEl?.focus());
-    } catch (err) {
-      showError(err, `无法在 ${folderName(dir)} 启动任务`);
-    } finally {
-      creatingRepo = null;
-    }
-  }
-
-  async function handlePickAndOpen(forceNew = true) {
+  async function handlePickFolder() {
     clearError();
     try {
       const chosen = await ipc.pickDirectory();
       if (chosen) {
-        await openTaskInDir(chosen, forceNew);
+        if (!repos.includes(chosen)) {
+          repos = [chosen, ...repos];
+        }
+        startDraft(chosen);
       }
     } catch (err) {
       showError(err, '无法打开目录选择器');
     }
   }
 
-  async function handleNewChat() {
-    if (activeTask) {
-      await openTaskInDir(activeTask.project_dir, true);
-    } else if (repos.length > 0) {
-      await handlePickAndOpen(true);
-    } else {
-      await handlePickAndOpen(true);
+  function handleSelectCli(cliType: CliType) {
+    showCliMenu = false;
+    selectedCli = cliType;
+    // In an active chat, switching engine starts a clean draft in the same folder with that engine
+    if (activeTask && activeTask.cli_type !== cliType) {
+      startDraft(activeTask.project_dir, cliType);
     }
   }
 
@@ -521,13 +535,13 @@
     clearError();
     try {
       await ipc.closeTask(taskId);
+      const closed = tasks.find((t) => t.task_id === taskId);
       tasks = tasks.filter((t) => t.task_id !== taskId);
       if (activeTaskId === taskId) {
         if (tasks.length > 0) {
           await selectTask(tasks[0].task_id);
         } else {
-          activeTaskId = null;
-          items = [];
+          startDraft(closed?.project_dir ?? repos[0] ?? null);
         }
       }
       await refreshMetrics();
@@ -537,59 +551,108 @@
   }
 
   async function handleSend() {
-    if (!draftText.trim()) return;
-    if (!activeTask) {
-      await handlePickAndOpen(true);
-      if (!activeTask) return;
-    }
+    if (sending || !draftText.trim()) return;
+    if (activeTask?.status === 'running') return;
     clearError();
+
+    let targetTask = activeTask;
+    if (!targetTask) {
+      let dir = draftDir;
+      if (!dir) {
+        try {
+          dir = await ipc.pickDirectory();
+        } catch (err) {
+          showError(err, '无法打开目录选择器');
+          return;
+        }
+        if (!dir) return;
+        draftDir = dir;
+        if (!repos.includes(dir)) repos = [dir, ...repos];
+      }
+
+      const cliChoice =
+        clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
+        clis.find((c) => c.available)?.cli_type ??
+        selectedCli;
+
+      sending = true;
+      try {
+        // Leave title undefined so backend auto_title names the chat from the first prompt
+        const created = await ipc.createTask(dir, cliChoice);
+        tasks = [created, ...tasks];
+        activeTaskId = created.task_id;
+        targetTask = created;
+        if (navHistory[navIndex] !== created.task_id) {
+          navHistory = [...navHistory.slice(0, navIndex + 1), created.task_id];
+          navIndex = navHistory.length - 1;
+        }
+        try {
+          localStorage.setItem(LAST_TASK_STORAGE_KEY, created.task_id);
+        } catch {
+          // ignore
+        }
+        await refreshMetrics();
+      } catch (err) {
+        sending = false;
+        showError(err, `启动 ${cliLabel(cliChoice)} 失败`);
+        return;
+      }
+    }
+
     const text = draftText.trim();
     const attach = [...pendingAttachments];
     draftText = '';
     pendingAttachments = [];
     if (textareaEl) textareaEl.style.height = '24px';
 
-    const taskId = activeTask.task_id;
-    if (ipc.isTauri) {
-      const pendingId = crypto.randomUUID();
-      items = [
-        ...items,
-        {
-          id: pendingId,
-          seq: (items.at(-1)?.seq ?? 0) + 1,
-          role: 'user',
-          text,
-          attachments: attach.length ? attach : undefined,
-          created_at: Date.now(),
-        },
-      ];
-      try {
-        const saved = await ipc.sendMessage(taskId, text, attach);
-        if (activeTaskId === taskId) {
-          items = items.map((item) => (item.id === pendingId ? saved : item));
-          totalCount++;
-        }
-      } catch (error) {
-        if (activeTaskId === taskId) {
-          items = items.filter((item) => item.id !== pendingId);
-          if (!draftText) {
-            draftText = text;
-            pendingAttachments = attach;
-          }
-        }
-        showError(error, '发送消息失败');
-      }
-      return;
-    }
-
+    const taskId = targetTask.task_id;
+    sending = true;
     try {
+      if (ipc.isTauri) {
+        const pendingId = crypto.randomUUID();
+        items = [
+          ...items,
+          {
+            id: pendingId,
+            seq: (items.at(-1)?.seq ?? 0) + 1,
+            role: 'user',
+            text,
+            attachments: attach.length ? attach : undefined,
+            created_at: Date.now(),
+          },
+        ];
+        try {
+          const saved = await ipc.sendMessage(taskId, text, attach);
+          if (activeTaskId === taskId) {
+            items = items.map((item) => (item.id === pendingId ? saved : item));
+            totalCount++;
+          }
+        } catch (error) {
+          if (activeTaskId === taskId) {
+            items = items.filter((item) => item.id !== pendingId);
+            if (!draftText) {
+              draftText = text;
+              pendingAttachments = attach;
+            }
+          }
+          showError(error, '发送消息失败');
+        }
+        return;
+      }
+
       await ipc.sendMessage(taskId, text, attach);
-      const page = await ipc.getMessages(activeTask.task_id, null, 80);
+      const page = await ipc.getMessages(taskId, null, 80);
       items = page.items;
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (error) {
+      if (!draftText) {
+        draftText = text;
+        pendingAttachments = attach;
+      }
       showError(error, '发送消息失败');
+    } finally {
+      sending = false;
     }
   }
 
@@ -668,9 +731,6 @@
     return ipc.getFileDiff(activeTask.task_id, snapshotId, filePath);
   }
 
-  let renamingTaskId = $state<string | null>(null);
-  let renameDraft = $state('');
-
   function startRename(e: MouseEvent, task: TaskSummary) {
     e.stopPropagation();
     renamingTaskId = task.task_id;
@@ -731,13 +791,12 @@
     const looksLikeFile = /\.[a-zA-Z0-9]{1,8}$/.test(
       first.split('/').pop() || ''
     );
-    if (!activeTask && !looksLikeFile) {
-      openTaskInDir(first, true);
+    if (!looksLikeFile && !activeTask) {
+      if (!repos.includes(first)) repos = [first, ...repos];
+      startDraft(first);
       return;
     }
-    if (activeTask) {
-      pendingAttachments = [...pendingAttachments, ...paths];
-    }
+    pendingAttachments = [...pendingAttachments, ...paths];
   }
 
   function handleQuickPrompt(prompt: string) {
@@ -753,7 +812,7 @@
     const key = e.key.toLowerCase();
     if (key === 'n' && !e.shiftKey) {
       e.preventDefault();
-      handleNewChat();
+      startDraft(currentDir);
       return;
     }
     if (key === 'b' && !e.shiftKey) {
@@ -795,7 +854,6 @@
   <!-- Cursor 3.33 Seamless macOS Sidebar -->
   {#if !sidebarCollapsed}
     <aside class="sidebar">
-      <!-- Overlay Titlebar Chrome: leaves space on left for macOS traffic lights -->
       <header class="sidebar-chrome" data-tauri-drag-region>
         <div class="chrome-left">
           <button
@@ -848,7 +906,6 @@
         </div>
       </header>
 
-      <!-- Scrollable Sidebar Content -->
       <div class="sidebar-scroll">
         {#if showSearch}
           <div class="search-wrap">
@@ -861,9 +918,11 @@
           </div>
         {/if}
 
-        <!-- Top Borderless Nav Actions (exact Cursor 3.33 style) -->
         <nav class="nav-actions">
-          <button class="nav-row" onclick={handleNewChat}>
+          <button
+            class="nav-row {!activeTask && draftDir ? 'is-draft' : ''}"
+            onclick={() => startDraft(currentDir)}
+          >
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
               <path d="M13.5 2.5L2.5 6.8l4.5 1.8 1.8 4.5 4.7-10.6z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
             </svg>
@@ -881,7 +940,6 @@
           {/if}
         </nav>
 
-        <!-- Active Tasks / Projects Section -->
         {#if filteredTasks.length > 0}
           <section class="side-section">
             <div class="section-head">
@@ -893,7 +951,9 @@
                   class="task-row {task.task_id === activeTaskId ? 'active' : ''}"
                   role="button"
                   tabindex="0"
+                  title={`${task.title} · ${folderName(task.project_dir)} (${cliLabel(task.cli_type)}) — 双击重命名`}
                   onclick={() => selectTask(task.task_id)}
+                  ondblclick={(e) => startRename(e, task)}
                   onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
                 >
                   <span class="task-icon" aria-hidden="true">
@@ -922,13 +982,7 @@
                       }}
                     />
                   {:else}
-                    <span
-                      class="row-label"
-                      title="双击重命名任务"
-                      ondblclick={(e) => startRename(e, task)}
-                    >
-                      {task.title}
-                    </span>
+                    <span class="row-label">{task.title}</span>
                   {/if}
                   <span class="row-time">{formatRelTime(task.updated_at)}</span>
                   <button
@@ -945,7 +999,6 @@
           </section>
         {/if}
 
-        <!-- Repositories Section (matches Cursor 3.33 screenshot 1:1) -->
         <section class="side-section">
           <div class="section-head">
             <span>Repositories</span>
@@ -953,7 +1006,7 @@
               class="section-add"
               title="选择本地项目文件夹"
               aria-label="添加文件夹"
-              onclick={() => handlePickAndOpen(false)}
+              onclick={handlePickFolder}
             >
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
                 <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
@@ -964,24 +1017,20 @@
           <div class="section-list">
             {#each filteredRepos as repo (repo)}
               <button
-                class="repo-row {activeTask?.project_dir === repo ? 'is-current' : ''}"
-                title={repo}
-                disabled={creatingRepo === repo}
-                onclick={() => openTaskInDir(repo, false)}
+                class="repo-row {!activeTask && draftDir === repo ? 'active' : activeTask?.project_dir === repo ? 'is-current' : ''}"
+                title={`在 ${repo} 开始新对话`}
+                onclick={() => startDraft(repo)}
               >
                 <svg class="folder-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
                   <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
                 </svg>
-                <span class="row-label">
-                  {creatingRepo === repo ? `${folderName(repo)}…` : folderName(repo)}
-                </span>
+                <span class="row-label">{folderName(repo)}</span>
               </button>
             {/each}
           </div>
         </section>
       </div>
 
-      <!-- Borderless Cursor 3.33 Sidebar Footer -->
       <footer class="sidebar-footer">
         {#if showMetricsPopover}
           <div class="metrics-popover mono">
@@ -1037,7 +1086,6 @@
 
   <!-- Borderless Seamless Main Pane -->
   <main class="main-pane">
-    <!-- Seamless Overlay Topbar (NO bottom border!) -->
     <header class="main-chrome {sidebarCollapsed ? 'with-lights' : ''}" data-tauri-drag-region>
       <div class="main-chrome-left">
         {#if sidebarCollapsed}
@@ -1054,12 +1102,14 @@
           </button>
         {/if}
 
-        {#if activeTask}
+        {#if activeTask || draftDir}
           <div class="active-tab-pill">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
               <path d="M4.5 12V8.5M8 12V4M11.5 12V6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
             </svg>
-            <span class="tab-pill-title">{activeTask.title}</span>
+            <span class="tab-pill-title">
+              {activeTask ? activeTask.title : folderName(draftDir!)}
+            </span>
           </div>
         {/if}
       </div>
@@ -1124,15 +1174,15 @@
       </div>
     {/if}
 
-    {#if activeTask}
+    {#if activeTask || draftDir}
       <VirtualMessageList
         {items}
         hasOlder={nextCursor !== null}
-        taskTitle={activeTask.title}
-        projectDir={activeTask.project_dir}
-        createdAt={activeTask.updated_at}
-        isRunning={activeTask.status === 'running'}
-        canRollback={activeTask.can_rollback}
+        taskTitle={activeTask ? activeTask.title : folderName(draftDir!)}
+        projectDir={currentDir ?? ''}
+        createdAt={activeTask?.updated_at ?? Date.now()}
+        isRunning={sending || activeTask?.status === 'running'}
+        canRollback={activeTask?.can_rollback ?? false}
         onLoadOlder={loadOlderMessages}
         onApprove={handleApproval}
         onOpenPreview={handleOpenPreview}
@@ -1143,7 +1193,6 @@
         onMountedCountChange={(n) => (mountedDomRows = n)}
       />
     {:else}
-      <!-- Empty Welcome Canvas matching Cursor 3.33 -->
       <div class="empty-stage">
         <div class="empty-inner">
           <div class="empty-glyph" aria-hidden="true">
@@ -1155,7 +1204,7 @@
           <p class="empty-desc">
             从左侧 Repositories 点一个项目开始，或直接选择任意本地文件夹。
           </p>
-          <button class="btn-pick-folder" onclick={() => handlePickAndOpen(false)}>
+          <button class="btn-pick-folder" onclick={handlePickFolder}>
             选择项目文件夹…
           </button>
         </div>
@@ -1195,7 +1244,7 @@
           />
           <button
             class="pill-plus"
-            title="附图或选择文件（也支持 Cmd+V 粘贴截图）"
+            title="附图或选择文件（支持 Cmd+V 粘贴截图）"
             aria-label="添加附件"
             onclick={() => fileInputEl?.click()}
           >
@@ -1211,21 +1260,24 @@
             oninput={autoResizeComposer}
             onpaste={handlePaste}
             onkeydown={handleKeydown}
-            placeholder={activeTask ? '交代要做什么…' : '先从左侧点一个项目，或输入内容后选目录…'}
+            placeholder={currentDir
+              ? `在 ${folderName(currentDir)} 中交代要做什么…`
+              : '先选一个项目文件夹，或直接输入开始…'}
           ></textarea>
 
           <div class="pill-right">
-            <!-- Inline borderless CLI engine selector -->
             <div class="cli-select-wrap">
               <button
                 class="cli-select-btn"
-                title="选择新建任务使用的底层 CLI 引擎"
+                title={activeTask
+                  ? '切换引擎将在同一项目开启新对话'
+                  : '选择底层 CLI 引擎'}
                 onclick={(e) => {
                   e.stopPropagation();
                   showCliMenu = !showCliMenu;
                 }}
               >
-                <span>{activeCliInfo ? activeCliInfo.label : cliLabel(selectedCli)}</span>
+                <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
                 <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
                   <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
@@ -1241,12 +1293,9 @@
                 >
                   {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
                     <button
-                      class="cli-menu-item {(activeTask?.cli_type ?? selectedCli) === c.cli_type ? 'selected' : ''}"
+                      class="cli-menu-item {currentCliType === c.cli_type ? 'selected' : ''}"
                       disabled={!c.available}
-                      onclick={() => {
-                        selectedCli = c.cli_type;
-                        showCliMenu = false;
-                      }}
+                      onclick={() => handleSelectCli(c.cli_type)}
                     >
                       <span>{c.label}</span>
                       <span class="mono cli-mb">
@@ -1272,9 +1321,9 @@
             {:else}
               <button
                 class="pill-send"
-                title="发送 (Enter)"
+                title={sending ? '正在启动…' : '发送 (Enter)'}
                 aria-label="发送"
-                disabled={!draftText.trim()}
+                disabled={sending || !draftText.trim()}
                 onclick={handleSend}
               >
                 <svg viewBox="0 0 14 14" width="13" height="13" fill="none">
@@ -1285,13 +1334,16 @@
           </div>
         </div>
 
-        <!-- Subtle footer caption row beneath the pill (like Cursor 3.33) -->
         <div class="composer-foot">
-          <span class="foot-left mono">
-            {activeTask ? folderName(activeTask.project_dir) : 'Local'} · {activeCliInfo ? activeCliInfo.label : cliLabel(selectedCli)}
-          </span>
+          <button
+            class="foot-dir mono"
+            title="点击切换项目文件夹"
+            onclick={handlePickFolder}
+          >
+            {currentDir ? folderName(currentDir) : '选择项目文件夹'} ⌄
+          </button>
           <span class="foot-right mono" title="真实物理内存 · 对比 Codex 桌面端">
-            {Math.round(metrics.total_mb)} MB · 省 {savedPercent}%
+            {sending ? '启动中…' : `${Math.round(metrics.total_mb)} MB · 省 ${savedPercent}%`}
           </span>
         </div>
       </div>
@@ -1307,7 +1359,6 @@
     background: var(--bg-canvas);
   }
 
-  /* Sidebar: Cursor 3.33 #EBEBEB / #141414 */
   .sidebar {
     width: 248px;
     flex-shrink: 0;
@@ -1351,13 +1402,16 @@
     color: var(--text-primary);
   }
 
+  /* Subtle bottom fade above sidebar footer matching Cursor 3.33 screenshot */
   .sidebar-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 4px 10px 10px;
+    padding: 4px 10px 18px;
     display: flex;
     flex-direction: column;
     gap: 14px;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
   }
 
   .search-wrap input {
@@ -1367,7 +1421,8 @@
     border: 1px solid var(--border-strong);
     background: var(--bg-composer);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
     outline: none;
   }
 
@@ -1379,19 +1434,26 @@
 
   .nav-row {
     width: 100%;
-    height: 31px;
+    height: 30px;
     padding: 0 9px;
     border-radius: var(--radius-md);
     display: flex;
     align-items: center;
     gap: 9px;
     color: var(--text-primary);
-    font-size: 13px;
-    font-weight: 450;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
+    letter-spacing: var(--ls-base);
+    font-weight: 400;
   }
 
   .nav-row:hover {
     background: var(--bg-surface-hover);
+  }
+
+  .nav-row.is-draft {
+    background: var(--bg-surface-hover);
+    font-weight: 500;
   }
 
   .nav-row svg {
@@ -1407,16 +1469,18 @@
   .side-section {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
 
   .section-head {
-    height: 24px;
+    height: 22px;
     padding: 0 9px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
+    letter-spacing: var(--ls-xs);
     font-weight: 500;
     color: var(--text-muted);
   }
@@ -1445,13 +1509,16 @@
   .task-row,
   .repo-row {
     width: 100%;
-    height: 31px;
+    height: 30px;
     padding: 0 9px;
     border-radius: var(--radius-md);
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
+    letter-spacing: var(--ls-base);
+    font-weight: 400;
     color: var(--text-primary);
     cursor: pointer;
     position: relative;
@@ -1472,8 +1539,10 @@
     color: var(--text-primary);
   }
 
-  .task-row.active {
+  .task-row.active,
+  .repo-row.active {
     background: var(--bg-active);
+    color: var(--text-primary);
     font-weight: 500;
   }
 
@@ -1504,12 +1573,13 @@
     border: 1px solid var(--border-focus);
     background: var(--bg-composer);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: var(--fs-base);
     outline: none;
   }
 
   .row-time {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
     color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -1559,7 +1629,6 @@
     background: var(--red);
   }
 
-  /* Sidebar Footer: borderless like Cursor 3.33 */
   .sidebar-footer {
     height: 44px;
     padding: 0 10px 6px 12px;
@@ -1577,7 +1646,8 @@
     padding: 4px 7px 4px 4px;
     border-radius: var(--radius-md);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
   }
 
   .footer-profile:hover {
@@ -1602,7 +1672,7 @@
   }
 
   .profile-mem {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
@@ -1619,7 +1689,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-secondary);
     z-index: 30;
   }
@@ -1641,7 +1711,6 @@
     color: var(--green);
   }
 
-  /* Main Pane */
   .main-pane {
     flex: 1;
     min-width: 0;
@@ -1650,7 +1719,6 @@
     background: var(--bg-canvas);
   }
 
-  /* Seamless Borderless Main Chrome */
   .main-chrome {
     height: var(--chrome-height);
     padding: 0 14px 0 12px;
@@ -1682,9 +1750,11 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 13px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
+    letter-spacing: var(--ls-base);
     font-weight: 500;
-    max-width: 320px;
+    max-width: 340px;
   }
 
   .active-tab-pill svg {
@@ -1709,7 +1779,7 @@
     height: 26px;
     padding: 0 9px;
     border-radius: var(--radius-sm);
-    font-size: 12.5px;
+    font-size: var(--fs-base);
     color: var(--text-secondary);
   }
 
@@ -1731,7 +1801,7 @@
     background: var(--bg-error);
     border: 1px solid var(--red-border);
     color: var(--red);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1754,11 +1824,10 @@
     padding: 8px 12px;
     border-radius: var(--radius-md);
     background: var(--bg-surface);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--text-secondary);
   }
 
-  /* Empty Welcome Stage */
   .empty-stage {
     flex: 1;
     display: flex;
@@ -1781,15 +1850,16 @@
   }
 
   .empty-h1 {
-    font-size: 18px;
+    font-size: var(--fs-xl);
+    line-height: var(--lh-xl);
     font-weight: 600;
     color: var(--text-primary);
   }
 
   .empty-desc {
-    font-size: 13px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
     color: var(--text-muted);
-    line-height: 1.55;
   }
 
   .btn-pick-folder {
@@ -1798,7 +1868,7 @@
     border-radius: 999px;
     background: var(--send-bg);
     color: var(--send-fg);
-    font-size: 13px;
+    font-size: var(--fs-base);
     font-weight: 500;
   }
 
@@ -1806,7 +1876,6 @@
     background: var(--send-hover);
   }
 
-  /* Cursor 3.33 Floating Pill Composer */
   .composer-dock {
     padding: 6px 28px 14px;
     flex-shrink: 0;
@@ -1837,7 +1906,7 @@
     background: var(--bg-surface);
     border: 1px solid var(--border);
     color: var(--text-secondary);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
 
   .att-remove {
@@ -1888,8 +1957,9 @@
     outline: none;
     background: transparent;
     color: var(--text-primary);
-    font-size: 14px;
+    font-size: var(--fs-lg);
     line-height: 24px;
+    letter-spacing: var(--ls-lg);
     padding: 0 2px;
   }
 
@@ -1915,7 +1985,9 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
+    letter-spacing: var(--ls-sm);
     color: var(--text-secondary);
   }
 
@@ -1928,7 +2000,7 @@
     position: absolute;
     right: 0;
     bottom: 34px;
-    min-width: 170px;
+    min-width: 174px;
     padding: 4px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);
@@ -1948,7 +2020,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--text-primary);
     text-align: left;
   }
@@ -1963,7 +2035,7 @@
   }
 
   .cli-mb {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
@@ -1993,17 +2065,26 @@
   }
 
   .composer-foot {
-    padding: 0 10px;
+    padding: 0 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11px;
+  }
+
+  .foot-dir {
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
-  .foot-left,
+  .foot-dir:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
   .foot-right {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 </style>

@@ -223,10 +223,12 @@
   .md {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     color: var(--text-primary);
-    font-size: 14px;
-    line-height: 1.62;
+    font-size: var(--fs-transcript);
+    line-height: var(--lh-transcript);
+    letter-spacing: var(--ls-transcript);
+    font-weight: 400;
   }
 
   .md-p {
@@ -237,22 +239,22 @@
   .md-h {
     font-weight: 600;
     color: var(--text-primary);
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
     margin-top: 6px;
   }
 
   .md-h1 {
-    font-size: 1.32em;
+    font-size: 1.28em;
     line-height: 1.35;
   }
 
   .md-h2 {
-    font-size: 1.18em;
+    font-size: 1.14em;
     line-height: 1.4;
   }
 
   .md-h3 {
-    font-size: 1.06em;
+    font-size: 1.04em;
     line-height: 1.45;
   }
 
@@ -260,7 +262,7 @@
     padding-left: 20px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
 
   .md-quote {
@@ -276,7 +278,7 @@
     background: var(--bg-inline-code);
     border: 1px solid var(--border);
     color: var(--text-primary);
-    font-size: 12.5px;
+    font-size: 13px;
   }
 
   .md-code-wrap {

@@ -308,8 +308,15 @@ impl SessionPool {
                     "--permission-prompt-tool",
                     "stdio",
                 ]);
-                if let Some(id) = &previous {
-                    cmd.args(["--resume", id]);
+                let has_messages = self
+                    .db
+                    .get_messages(&task.task_id, None, 1)
+                    .map(|p| !p.items.is_empty())
+                    .unwrap_or(false);
+                if has_messages {
+                    if let Some(id) = &previous {
+                        cmd.args(["--resume", id]);
+                    }
                 }
             }
             CliType::Agy => {

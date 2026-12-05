@@ -1,8 +1,8 @@
-/* AirCursor × Cursor 3.33 Pixel-Faithful Design Tokens (Light default + Dark toggle)
- * Performance redlines preserved:
- * 1. ZERO backdrop-filter / blur (saves WKWebView GPU Metal textures)
- * 2. ZERO idle infinite CSS animations (0% idle CPU/GPU)
- * 3. Native macOS Overlay titlebar + borderless editorial canvas
+/* AirCursor × Cursor 3.33 (molten) Exact Typography & Theme Tokens
+ * Extracted directly from /Applications/Cursor.app molten boot CSS:
+ * - Font ramp: xs 11/14, sm 12/16, base 13/18 (-0.08px), lg 14/22 (-0.15px), transcript 15/24, xl 17/21
+ * - Font stack: "SF Pro", -apple-system, BlinkMacSystemFont, "PingFang SC"
+ * - Zero backdrop-filter, zero idle animations, crisp native macOS Overlay chrome
  */
 
 :root,
@@ -11,11 +11,11 @@
   --bg-sidebar: #ebebeb;
   --bg-canvas: #fafafa;
   --bg-composer: #ffffff;
-  --bg-pill-tab: rgba(0, 0, 0, 0.065);
-  --bg-surface: rgba(0, 0, 0, 0.035);
-  --bg-surface-hover: rgba(0, 0, 0, 0.055);
-  --bg-active: rgba(0, 0, 0, 0.085);
-  --bg-btn-subtle: rgba(0, 0, 0, 0.065);
+  --bg-pill-tab: rgba(0, 0, 0, 0.06);
+  --bg-surface: rgba(0, 0, 0, 0.032);
+  --bg-surface-hover: rgba(0, 0, 0, 0.052);
+  --bg-active: rgba(0, 0, 0, 0.082);
+  --bg-btn-subtle: rgba(0, 0, 0, 0.06);
   --bg-user-bubble: #efefef;
   --bg-code: #f3f3f3;
   --bg-inline-code: rgba(0, 0, 0, 0.055);
@@ -23,16 +23,16 @@
   --bg-summary: rgba(22, 163, 74, 0.065);
   --bg-error: rgba(220, 38, 38, 0.075);
 
-  --border: rgba(0, 0, 0, 0.07);
+  --border: rgba(0, 0, 0, 0.068);
   --border-strong: rgba(0, 0, 0, 0.11);
   --border-focus: rgba(0, 0, 0, 0.22);
   --rail: rgba(0, 0, 0, 0.11);
   --composer-shadow: 0 1px 2px rgba(0, 0, 0, 0.035);
 
-  --text-primary: #1e1e1e;
-  --text-secondary: #5c5c5c;
-  --text-muted: #8a8a8a;
-  --text-faint: #adadad;
+  --text-primary: #1a1a1a;
+  --text-secondary: rgba(26, 26, 26, 0.72);
+  --text-muted: rgba(26, 26, 26, 0.52);
+  --text-faint: rgba(26, 26, 26, 0.36);
 
   --accent: #1680f3;
   --accent-hover: #0b6dd6;
@@ -53,14 +53,41 @@
 
   --chrome-height: 44px;
   --stream-max-width: 680px;
+
+  /* Exact Cursor 3.33 molten typography scale */
+  --font-sans: 'SF Pro', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Helvetica Neue', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+
+  --fs-xs: 11px;
+  --lh-xs: 14px;
+  --ls-xs: 0.07px;
+
+  --fs-sm: 12px;
+  --lh-sm: 16px;
+  --ls-sm: 0px;
+
+  --fs-base: 13px;
+  --lh-base: 18px;
+  --ls-base: -0.08px;
+
+  --fs-lg: 14px;
+  --lh-lg: 22px;
+  --ls-lg: -0.15px;
+
+  --fs-transcript: 15px;
+  --lh-transcript: 24px;
+  --ls-transcript: -0.12px;
+
+  --fs-xl: 17px;
+  --lh-xl: 21px;
+  --ls-xl: -0.2px;
+
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-pill: 24px;
-
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
-    'Helvetica Neue', system-ui, sans-serif;
-  --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
 }
 
 :root[data-theme='dark'] {
@@ -86,14 +113,14 @@
   --rail: rgba(255, 255, 255, 0.12);
   --composer-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 
-  --text-primary: #f2f2f2;
-  --text-secondary: #a8a8a8;
-  --text-muted: #787878;
-  --text-faint: #555555;
+  --text-primary: #f5f5f5;
+  --text-secondary: rgba(245, 245, 245, 0.74);
+  --text-muted: rgba(245, 245, 245, 0.56);
+  --text-faint: rgba(245, 245, 245, 0.36);
 
   --accent: #288afc;
   --accent-hover: #479bff;
-  --send-bg: #f2f2f2;
+  --send-bg: #f5f5f5;
   --send-fg: #141414;
   --send-hover: #ffffff;
 
@@ -124,9 +151,13 @@ body,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13.5px;
-  line-height: 1.55;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  letter-spacing: var(--ls-base);
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 button,
@@ -135,6 +166,7 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+  letter-spacing: inherit;
 }
 
 button {
@@ -175,7 +207,8 @@ button:disabled {
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  letter-spacing: 0px;
 }
 
 ::-webkit-scrollbar {

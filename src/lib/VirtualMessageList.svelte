@@ -628,14 +628,16 @@
   }
 
   .hero-title {
-    font-size: 16.5px;
+    font-size: var(--fs-xl);
+    line-height: var(--lh-xl);
     font-weight: 600;
-    letter-spacing: -0.015em;
+    letter-spacing: var(--ls-xl);
     color: var(--text-primary);
   }
 
   .hero-sub {
-    font-size: 12px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
     color: var(--text-muted);
   }
 
@@ -664,7 +666,9 @@
   }
 
   .divider-date {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
+    letter-spacing: var(--ls-xs);
     color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -676,7 +680,7 @@
   }
 
   .btn-older {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     padding: 4px 12px;
     border-radius: 999px;
     background: var(--bg-surface);
@@ -688,13 +692,15 @@
     color: var(--text-primary);
   }
 
-  /* Welcome prose matching Cursor 3.33 clean editorial layout */
+  /* Welcome prose matching exact Cursor 3.33 molten transcript scale (15px / 24px) */
   .welcome-prose {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    font-size: 14.5px;
-    line-height: 1.65;
+    font-size: var(--fs-transcript);
+    line-height: var(--lh-transcript);
+    letter-spacing: var(--ls-transcript);
+    font-weight: 400;
     color: var(--text-primary);
   }
 
@@ -713,12 +719,14 @@
   }
 
   .quick-link {
-    padding: 5px 11px;
+    padding: 5px 12px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
     background: var(--bg-composer);
     color: var(--text-secondary);
-    font-size: 12.5px;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
+    letter-spacing: var(--ls-base);
   }
 
   .quick-link:hover {
@@ -748,8 +756,9 @@
   .user-text {
     white-space: pre-wrap;
     word-break: break-word;
-    font-size: 14px;
-    line-height: 1.58;
+    font-size: var(--fs-lg);
+    line-height: var(--lh-lg);
+    letter-spacing: var(--ls-lg);
   }
 
   .attach-list {
