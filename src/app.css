@@ -1,0 +1,112 @@
+/* AirCursor Performance-First Stylesheet
+ * Rules:
+ * 1. ZERO backdrop-filter / blur (saves WKWebView GPU Metal textures)
+ * 2. ZERO heavy box-shadow or idle infinite CSS animations (0% idle CPU/GPU)
+ * 3. Crisp flat borders, system font stack, strict layout containment
+ */
+
+:root {
+  --bg-root: #0d0f12;
+  --bg-sidebar: #12151a;
+  --bg-surface: #171b22;
+  --bg-surface-hover: #1e232c;
+  --bg-user: #1b2838;
+  --bg-approval: #261e12;
+  --border: #252b36;
+  --border-strong: #343d4d;
+  --text-primary: #e6eaf0;
+  --text-secondary: #9aa4b2;
+  --text-muted: #697386;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --green: #22c55e;
+  --amber: #f59e0b;
+  --red: #ef4444;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg-root);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+
+button:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-allow {
+  background: #15803d;
+  border-color: #16a34a;
+  color: #fff;
+  font-weight: 500;
+}
+
+.btn-allow:hover:not(:disabled) {
+  background: #16a34a;
+}
+
+.btn-danger {
+  background: #7f1d1d;
+  border-color: #dc2626;
+  color: #fecaca;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}

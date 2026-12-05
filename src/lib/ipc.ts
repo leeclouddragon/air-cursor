@@ -1,0 +1,126 @@
+import type {
+  ChatItem,
+  CliInfo,
+  CliType,
+  MessagePage,
+  SystemMetrics,
+  TaskEventEnvelope,
+  TaskSummary,
+} from './types';
+import { mockEngine } from './mockEngine';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(cmd, args);
+}
+
+export const ipc = {
+  isTauri: isTauriRuntime(),
+
+  async detectClis(): Promise<CliInfo[]> {
+    if (isTauriRuntime()) return tauriInvoke<CliInfo[]>('detect_clis');
+    return mockEngine.detectClis();
+  },
+
+  async listTasks(): Promise<TaskSummary[]> {
+    if (isTauriRuntime()) return tauriInvoke<TaskSummary[]>('list_tasks');
+    return mockEngine.listTasks();
+  },
+
+  async createTask(
+    project_dir: string,
+    cli_type: CliType,
+    title?: string
+  ): Promise<TaskSummary> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<TaskSummary>('create_task', {
+        project_dir,
+        cli_type,
+        title: title ?? null,
+      });
+    }
+    return mockEngine.createTask(project_dir, cli_type, title);
+  },
+
+  async closeTask(task_id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke<void>('close_task', { task_id });
+    return mockEngine.closeTask(task_id);
+  },
+
+  async getMessages(
+    task_id: string,
+    cursor: number | null = null,
+    limit = 80
+  ): Promise<MessagePage> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<MessagePage>('get_messages', { task_id, cursor, limit });
+    }
+    return mockEngine.getMessages(task_id, cursor, limit);
+  },
+
+  async sendMessage(
+    task_id: string,
+    text: string,
+    attachments?: string[]
+  ): Promise<ChatItem> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<ChatItem>('send_message', {
+        task_id,
+        text,
+        attachments: attachments ?? null,
+      });
+    }
+    return mockEngine.sendMessage(task_id, text, attachments);
+  },
+
+  async respondApproval(
+    task_id: string,
+    approval_id: string,
+    allow: boolean
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<void>('respond_approval', { task_id, approval_id, allow });
+    }
+    return mockEngine.respondApproval(task_id, approval_id, allow);
+  },
+
+  async stopTask(task_id: string): Promise<void> {
+    if (isTauriRuntime()) return tauriInvoke<void>('stop_task', { task_id });
+    return mockEngine.stopTask(task_id);
+  },
+
+  async rollbackLastTurn(task_id: string): Promise<TaskSummary> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<TaskSummary>('rollback_last_turn', { task_id });
+    }
+    return mockEngine.rollbackLastTurn(task_id);
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<void>('open_external_url', { url });
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  },
+
+  async getMetrics(): Promise<SystemMetrics> {
+    if (isTauriRuntime()) return tauriInvoke<SystemMetrics>('get_metrics');
+    return mockEngine.getMetrics();
+  },
+
+  async onTaskEvent(handler: (ev: TaskEventEnvelope) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen<TaskEventEnvelope>('task:event', (e) => handler(e.payload));
+    }
+    return mockEngine.subscribe(handler);
+  },
+
+  injectBenchmarkMessages(task_id: string, count = 2000): number {
+    return mockEngine.injectStressMessages(task_id, count);
+  },
+};

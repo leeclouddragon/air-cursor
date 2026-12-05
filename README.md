@@ -1,0 +1,52 @@
+# AirCursor
+
+> **专为 MacBook Air 打造的极轻本地多 Agent 控制台（比传统重型桌面端省 90%+ 内存）**
+>
+> *Independent open-source project, not affiliated with Grok Build or Anysphere.*
+
+## 为什么要做 AirCursor？
+
+当用户不再手写代码、只负责提需求和验收结果时，重型 Electron / IDE 桌面端依然在后台拉起整套浏览器渲染进程、GPU 进程和 LSP 语言服务。
+
+我们在 Apple Silicon macOS 上按活动监视器真实物理内存口径（`phys_footprint`）实测：
+
+| 形态 | 进程数 | 真实物理内存 (`MEM`) | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity 桌面端** | 19 | **1,726 MB** | 渲染器+GPU 占 950 MB，LSP 占 493 MB |
+| **Codex / ChatGPT 桌面端** | 21 | **1,503 MB** | 底层 `.codex` 仅占 177 MB，88% 是壳子开销 |
+| **Cursor 关闭窗口后残留** | 11 | **1,571 MB** | 10 个 `agent-cli` 孤儿进程未释放 |
+| **Claude Code CLI** | 1 | **103 MB** | 纯 CLI 常驻 |
+| **Agy CLI** | 1 | **76 MB** | 比桌面端省 22 倍 |
+| **`codex app-server`** | 4 | **40.4 MB** | JSON-RPC 协议模式，比桌面端省 37 倍 |
+| **`codex` CLI** | 1 | **10.0 MB** | 纯 Rust CLI |
+
+**AirCursor 的设计目标很简单**：砍掉代码编辑器、LSP 和一切视觉特效开销，只做一层百兆以内的极薄原生/Tauri 壳子，直接驱动本机的 `codex`、`claude`、`agy` 等 CLI：
+
+$$\text{AirCursor 总内存} = \text{极薄窗口壳 (~90 MB)} + \text{当前打开的活跃 CLI 进程（关任务立毁，0 孤儿残留）}$$
+
+## 核心特性
+
+- **性能压倒一切**：Svelte 5 无虚拟 DOM 编译 + 手写极简扁平 CSS（0 `backdrop-filter` 毛玻璃、0 空闲动画、空闲 0% CPU/GPU）+ 动态高度虚拟滚动（哪怕单对话 5,000 条消息，真实挂载 DOM 始终锁在 ~20 个以内）。
+- **不写代码的工作流**：
+  - 左栏管理多个项目任务与底层 CLI 引擎，关闭任务立即清理对应进程组；
+  - 工具执行过程折叠为 3 行摘要，大段日志直接流式落盘到 `~/.air-cursor/logs/`，绝不撑爆前端内存；
+  - 清晰的权限确认（允许 / 拒绝）、人话改动总结、一键调用系统浏览器打开预览（绝不内嵌多余吃内存的浏览器）、每轮自动静默 Git 快照支持**一键退回上一版**。
+- **左下角实时内存监控**：实时展示 `壳 + 活跃 CLI` 物理内存足迹与挂载 DOM 节点数。
+
+## 目录与分工结构
+
+- [`src/`](./src)：极轻 Svelte 5 前端层（内置离线 Mock 与 `+2000 条` 虚拟列表压测器，可独立运行联调）
+- [`src/lib/types.ts`](./src/lib/types.ts) & [`src/lib/ipc.ts`](./src/lib/ipc.ts)：前后端统一 IPC 契约与自动环境切换
+- [`CODEX_HANDOFF.md`](./CODEX_HANDOFF.md)：给 Rust 层（`src-tauri/`）的完整接口契约、进程组清理规范与性能红线
+
+## 本地开发
+
+```bash
+bun install
+bun run dev      # 启动极轻前端与内置压测模拟器 (http://localhost:1420)
+bun run build    # 构建生产静态包
+```
+
+## License
+
+MIT

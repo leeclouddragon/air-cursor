@@ -1,0 +1,115 @@
+// Shared IPC Contract between Svelte 5 Frontend (src/) and Rust Tauri Core (src-tauri/)
+// Keep 1:1 with serde structs in CODEX_HANDOFF.md.
+
+export type CliType = 'codex' | 'claude' | 'agy' | 'grok_build';
+
+export type TaskStatus = 'running' | 'waiting_approval' | 'idle' | 'error';
+
+export interface CliInfo {
+  cli_type: CliType;
+  label: string;
+  binary_path: string | null;
+  version: string | null;
+  available: boolean;
+  baseline_cli_mb: number; // Reference single-CLI footprint in MB
+}
+
+export interface TaskSummary {
+  task_id: string;
+  title: string;
+  project_dir: string;
+  cli_type: CliType;
+  status: TaskStatus;
+  updated_at: number; // unix epoch ms
+  can_rollback: boolean;
+  preview_url: string | null;
+  last_summary: string | null;
+}
+
+export interface ToolActivityCard {
+  tool_id: string;
+  action_label: string;
+  status: 'running' | 'done' | 'failed';
+  tail_lines: string[]; // Strictly capped at <= 3 lines in memory
+  log_file_path: string | null;
+}
+
+export interface ApprovalRequest {
+  approval_id: string;
+  command: string;
+  reason: string;
+  resolved: 'pending' | 'allowed' | 'denied';
+}
+
+export interface TurnSummaryCard {
+  changed_files: string[];
+  plain_summary: string;
+  snapshot_id: string | null;
+  preview_url: string | null;
+}
+
+export interface ChatItem {
+  id: string;
+  seq: number;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  attachments?: string[];
+  tools?: ToolActivityCard[];
+  approval?: ApprovalRequest;
+  turn_summary?: TurnSummaryCard;
+  created_at: number;
+}
+
+export interface MessagePage {
+  items: ChatItem[];
+  next_cursor: number | null;
+  total_count: number;
+}
+
+export interface SystemMetrics {
+  app_mb: number; // Tauri Main + WKWebView phys_footprint in MB
+  cli_mb: number; // Sum of active child CLI processes phys_footprint in MB
+  total_mb: number; // app_mb + cli_mb
+  active_clis: number;
+  swap_used_mb: number;
+}
+
+export type TaskStreamPayload =
+  | {
+      kind: 'text_delta';
+      message_id: string;
+      delta: string;
+    }
+  | {
+      kind: 'tool_activity';
+      message_id: string;
+      tool: ToolActivityCard;
+    }
+  | {
+      kind: 'approval_required';
+      message_id: string;
+      approval: ApprovalRequest;
+    }
+  | {
+      kind: 'turn_completed';
+      message_id: string;
+      summary: TurnSummaryCard;
+    }
+  | {
+      kind: 'task_status_changed';
+      status: TaskStatus;
+      can_rollback?: boolean;
+      preview_url?: string | null;
+    }
+  | {
+      kind: 'error';
+      message_id: string;
+      error: string;
+    };
+
+export interface TaskEventEnvelope {
+  task_id: string;
+  seq: number;
+  timestamp: number;
+  payload: TaskStreamPayload;
+}
