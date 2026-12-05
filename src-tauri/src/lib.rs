@@ -50,6 +50,7 @@ pub fn run() {
             commands::stop_task,
             commands::rollback_last_turn,
             commands::open_external_url,
+            commands::save_clipboard_attachment,
             commands::get_metrics,
         ])
         .build(tauri::generate_context!())

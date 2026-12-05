@@ -1,6 +1,7 @@
 <script lang="ts">
   // 模块定位：动态高度虚拟滚动消息流。无论历史消息几千条，页面真实挂载的 DOM 节点始终锁在 ~20 个以内。
   import { onDestroy, onMount, tick } from 'svelte';
+  import LiteMarkdown from './LiteMarkdown.svelte';
   import type { ChatItem } from './types';
 
   interface Props {
@@ -223,7 +224,11 @@
           {/if}
 
           {#if item.text}
-            <div class="msg-body">{item.text}</div>
+            {#if item.role === 'assistant'}
+              <LiteMarkdown text={item.text} />
+            {:else}
+              <div class="msg-body">{item.text}</div>
+            {/if}
           {/if}
 
           {#if item.approval}

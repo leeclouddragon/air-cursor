@@ -14,12 +14,13 @@ impl TelemetryCollector {
         };
 
         const MIB: f64 = 1048576.0;
+        let round1 = |b: u64| ((b as f64 / MIB) * 10.0).round() / 10.0;
         SystemMetrics {
-            app_mb: app as f64 / MIB,
-            cli_mb: cli as f64 / MIB,
-            total_mb: (app + cli) as f64 / MIB,
+            app_mb: round1(app),
+            cli_mb: round1(cli),
+            total_mb: round1(app + cli),
             active_clis: cli_root_pids.len(),
-            swap_used_mb: swap as f64 / MIB,
+            swap_used_mb: round1(swap),
         }
     }
 }
@@ -44,9 +45,9 @@ mod darwin {
         if root == 0 || root > i32::MAX as u32 {
             return 0;
         }
-        // Only the pending DFS frontier occupies the stack. Darwin's PID namespace
-        // contains at most 99999 processes. Avoid clearing the unused slots.
-        let mut buffer = MaybeUninit::<[i32; 100000]>::uninit();
+        // Keep DFS frontier at 4096 PIDs (16 KB stack) so macOS 512 KB GCD/worker threads never overflow.
+        const MAX_FRONTIER: usize = 4096;
+        let mut buffer = MaybeUninit::<[i32; MAX_FRONTIER]>::uninit();
         let stack = buffer.as_mut_ptr().cast::<i32>();
         unsafe {
             stack.write(root as i32);
@@ -60,7 +61,10 @@ mod darwin {
                 continue;
             }
             bytes += footprint(pid);
-            let free = 100000 - count;
+            let free = MAX_FRONTIER - count;
+            if free == 0 {
+                continue;
+            }
             // libproc returns the number of PIDs, not the number of bytes.
             let n = unsafe {
                 libc::proc_listchildpids(

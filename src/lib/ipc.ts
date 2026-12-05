@@ -109,6 +109,31 @@ export const ipc = {
     window.open(url, '_blank', 'noopener,noreferrer');
   },
 
+  async saveClipboardAttachment(
+    file_name: string,
+    bytes: Uint8Array
+  ): Promise<string> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<string>('save_clipboard_attachment', {
+        file_name,
+        bytes: Array.from(bytes),
+      });
+    }
+    return `~/.air-cursor/attachments/${Date.now()}-${file_name || 'paste.png'}`;
+  },
+
+  async onFileDrop(handler: (paths: string[]) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen<{ paths?: string[] }>('tauri://drag-drop', (e) => {
+        if (e.payload?.paths && e.payload.paths.length > 0) {
+          handler(e.payload.paths);
+        }
+      });
+    }
+    return () => {};
+  },
+
   async getMetrics(): Promise<SystemMetrics> {
     if (isTauriRuntime()) return tauriInvoke<SystemMetrics>('get_metrics');
     return mockEngine.getMetrics();

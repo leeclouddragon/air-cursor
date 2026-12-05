@@ -111,6 +111,11 @@ impl StorageEngine {
         reader
             .execute_batch("PRAGMA mmap_size=67108864; PRAGMA temp_store=MEMORY;")
             .map_err(err)?;
+        // Warm the WAL -shm read-mark once on open so the user's first page read never pays cold WAL recovery.
+        let _: Option<i64> = reader
+            .query_row("SELECT seq FROM tasks LIMIT 1", [], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
         reader.prepare_cached(MESSAGE_PAGE_SQL).map_err(err)?;
         let (tx, rx) = mpsc::sync_channel::<WriteJob>(512);
         thread::Builder::new()

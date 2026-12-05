@@ -106,6 +106,32 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn save_clipboard_attachment(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("attachment exceeds 25 MiB limit".into());
+    }
+    let home = std::env::var_os("HOME").ok_or("missing HOME")?;
+    let dir = std::path::PathBuf::from(home)
+        .join(".air-cursor")
+        .join("attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let safe_name: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts = crate::storage::now_ms();
+    let target = dir.join(format!("{ts}-{}", if safe_name.is_empty() { "paste.png" } else { &safe_name }));
+    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn get_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
     let app_pid = std::process::id();
     let cli_pids = state.sessions.active_cli_pids();

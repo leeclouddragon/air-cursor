@@ -41,11 +41,23 @@
   let pendingAttachments = $state<string[]>([]);
 
   let unlistenEvents: (() => void) | null = null;
+  let unlistenDrop: (() => void) | null = null;
   let metricsTimer: number | null = null;
+  let queuedEvents: TaskEventEnvelope[] = [];
+  let rafHandle: number | null = null;
 
   const activeTask = $derived(
     tasks.find((t) => t.task_id === activeTaskId) ?? null
   );
+
+  const waitingTasks = $derived(
+    tasks.filter((t) => t.status === 'waiting_approval')
+  );
+
+  $effect(() => {
+    const n = waitingTasks.length;
+    document.title = n > 0 ? `(${n} 待确认) AirCursor` : 'AirCursor';
+  });
 
   const savedPercent = $derived(
     Math.max(
@@ -71,7 +83,9 @@
       await selectTask(initialTasks[0].task_id);
     }
 
-    unlistenEvents = await ipc.onTaskEventsBatch(handleStreamBatch);
+    unlistenEvents = await ipc.onTaskEventsBatch(enqueueStreamBatch);
+    unlistenDrop = await ipc.onFileDrop(handleNativeFileDrop);
+    window.addEventListener('keydown', handleGlobalShortcuts);
 
     // Low-frequency 5s telemetry check (<= 0.1% CPU)
     metricsTimer = window.setInterval(async () => {
@@ -81,6 +95,9 @@
 
   onDestroy(() => {
     unlistenEvents?.();
+    unlistenDrop?.();
+    window.removeEventListener('keydown', handleGlobalShortcuts);
+    if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
     if (metricsTimer !== null) window.clearInterval(metricsTimer);
   });
 
@@ -105,9 +122,18 @@
     totalCount = page.total_count;
   }
 
-  function handleStreamBatch(batch: TaskEventEnvelope[]) {
-    for (const ev of batch) {
-      handleStreamEvent(ev);
+  // Align UI state mutations strictly with display VSync (requestAnimationFrame)
+  function enqueueStreamBatch(batch: TaskEventEnvelope[]) {
+    queuedEvents.push(...batch);
+    if (rafHandle === null) {
+      rafHandle = window.requestAnimationFrame(() => {
+        rafHandle = null;
+        const snapshot = queuedEvents;
+        queuedEvents = [];
+        for (const ev of snapshot) {
+          handleStreamEvent(ev);
+        }
+      });
     }
   }
 
@@ -302,14 +328,69 @@
     totalCount = page.total_count;
   }
 
-  function handlePaste(e: ClipboardEvent) {
+  let fileInputEl: HTMLInputElement | undefined = $state();
+
+  async function handleFilePick(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = input.files;
+    if (!files || files.length === 0) return;
+    for (const f of Array.from(files)) {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const savedPath = await ipc.saveClipboardAttachment(f.name, buf);
+      pendingAttachments = [...pendingAttachments, savedPath];
+    }
+    input.value = '';
+  }
+
+  async function handlePaste(e: ClipboardEvent) {
     const files = e.clipboardData?.files;
     if (files && files.length > 0) {
+      e.preventDefault();
       for (const f of Array.from(files)) {
-        pendingAttachments = [
-          ...pendingAttachments,
-          f.name || `粘贴截图-${Date.now().toString().slice(-4)}.png`,
-        ];
+        const buf = new Uint8Array(await f.arrayBuffer());
+        const savedPath = await ipc.saveClipboardAttachment(
+          f.name || 'paste.png',
+          buf
+        );
+        pendingAttachments = [...pendingAttachments, savedPath];
+      }
+    }
+  }
+
+  function handleNativeFileDrop(paths: string[]) {
+    if (paths.length === 0) return;
+    // If creating a new task (or no task open yet), treat single non-extension path as project folder
+    const first = paths[0];
+    const looksLikeFile = /\.[a-zA-Z0-9]{1,8}$/.test(first.split('/').pop() || '');
+    if ((showNewTaskForm || !activeTask) && !looksLikeFile) {
+      newDir = first;
+      showNewTaskForm = true;
+      return;
+    }
+    if (activeTask) {
+      pendingAttachments = [...pendingAttachments, ...paths];
+    }
+  }
+
+  function handleGlobalShortcuts(e: KeyboardEvent) {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    if (e.key.toLowerCase() === 'n' && !e.shiftKey) {
+      e.preventDefault();
+      showNewTaskForm = !showNewTaskForm;
+      return;
+    }
+    if (e.key.toLowerCase() === 'z' && e.shiftKey) {
+      if (activeTask?.can_rollback && activeTask.status !== 'running') {
+        e.preventDefault();
+        handleRollback();
+      }
+      return;
+    }
+    if (/^[1-9]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      if (idx < tasks.length) {
+        e.preventDefault();
+        selectTask(tasks[idx].task_id);
       }
     }
   }
@@ -345,11 +426,22 @@
       </div>
       <button
         class="btn-primary btn-new"
+        title="新建任务 (Cmd+N，也可直接把项目文件夹拖进来)"
         onclick={() => (showNewTaskForm = !showNewTaskForm)}
       >
         {showNewTaskForm ? '取消' : '+ 新任务'}
       </button>
     </div>
+
+    {#if waitingTasks.length > 0}
+      <button
+        class="waiting-alert"
+        onclick={() => selectTask(waitingTasks[0].task_id)}
+      >
+        <span>● {waitingTasks.length} 个任务正等你点允许</span>
+        <span class="mono">切过去 →</span>
+      </button>
+    {/if}
 
     {#if showNewTaskForm}
       <div class="new-task-panel">
@@ -522,13 +614,16 @@
           ></textarea>
 
           <div class="composer-btns">
+            <input
+              type="file"
+              multiple
+              hidden
+              bind:this={fileInputEl}
+              onchange={handleFilePick}
+            />
             <button
-              title="模拟附加截图/文件路径"
-              onclick={() =>
-                (pendingAttachments = [
-                  ...pendingAttachments,
-                  `screenshot-${pendingAttachments.length + 1}.png`,
-                ])}
+              title="选择本地截图或文件（也支持直接拖入窗口或 Cmd+V 粘贴截图）"
+              onclick={() => fileInputEl?.click()}
             >
               + 附图
             </button>
@@ -604,6 +699,20 @@
   .btn-new {
     padding: 4px 9px;
     font-size: 12px;
+  }
+
+  .waiting-alert {
+    margin: 8px 8px 0;
+    padding: 6px 9px;
+    border-radius: 6px;
+    border: 1px solid #92400e;
+    background: var(--bg-approval);
+    color: #fbbf24;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 500;
   }
 
   .new-task-panel {
