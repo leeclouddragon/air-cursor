@@ -173,15 +173,7 @@ pub async fn pick_directory() -> Result<Option<String>, String> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_default_dir() -> String {
-    let Some(home) = std::env::var_os("HOME") else {
-        return ".".into();
-    };
-    let home = std::path::PathBuf::from(home);
-    for candidate in ["codebase", "Projects", "Desktop"] {
-        let p = home.join(candidate);
-        if p.is_dir() {
-            return p.to_string_lossy().into_owned();
-        }
-    }
-    home.to_string_lossy().into_owned()
+    // Do not prefill parent workspace folders like ~/codebase (which may contain dozens of repos).
+    // Prompt the user to pick a concrete project directory explicitly.
+    String::new()
 }

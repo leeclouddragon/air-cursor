@@ -408,8 +408,20 @@ impl SessionPool {
         let seq = self.db.next_seq(id)?;
         let db = self.db.clone();
         let (user, snapshot) = tokio::task::spawn_blocking(move || {
-            let snapshot =
-                ShadowGitCheckpointer::create_checkpoint(&task.project_dir, &task.task_id, seq)?;
+            let snapshot = match ShadowGitCheckpointer::create_checkpoint(
+                &task.project_dir,
+                &task.task_id,
+                seq,
+            ) {
+                Ok(snap) => snap,
+                Err(err) => {
+                    eprintln!(
+                        "checkpoint skipped for {} ({}): {err}",
+                        task.task_id, task.project_dir
+                    );
+                    None
+                }
+            };
             let user = db.begin_turn(&task.task_id, seq, text, attachments, snapshot.is_some())?;
             Ok::<_, String>((user, snapshot))
         })
