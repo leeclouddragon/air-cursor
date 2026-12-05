@@ -139,6 +139,16 @@ export const ipc = {
     return mockEngine.getMetrics();
   },
 
+  async pickDirectory(): Promise<string | null> {
+    if (isTauriRuntime()) return tauriInvoke<string | null>('pick_directory');
+    return '~/Projects/demo-app';
+  },
+
+  async getDefaultDir(): Promise<string> {
+    if (isTauriRuntime()) return tauriInvoke<string>('get_default_dir');
+    return '~/Projects/landing-v2';
+  },
+
   // Supports both 60Hz frame-coalesced batches ("task:events_batch") and single events
   async onTaskEventsBatch(
     handler: (batch: TaskEventEnvelope[]) => void

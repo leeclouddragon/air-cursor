@@ -170,6 +170,25 @@ const CLIS: &[(CliType, &str, &str, f64)] = &[
     (CliType::Agy, "agy", "Agy CLI", 76.0),
     (CliType::GrokBuild, "grok", "Grok Build CLI", 120.0),
 ];
+fn enriched_path() -> std::ffi::OsString {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        entries.push(h.join(".local/bin"));
+        entries.push(h.join(".bun/bin"));
+        entries.push(h.join(".cargo/bin"));
+    }
+    entries.push(PathBuf::from("/opt/homebrew/bin"));
+    entries.push(PathBuf::from("/usr/local/bin"));
+    for p in std::env::split_paths(&current) {
+        if !entries.contains(&p) {
+            entries.push(p);
+        }
+    }
+    std::env::join_paths(entries).unwrap_or(current)
+}
+
 fn binary(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let local = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
@@ -317,6 +336,7 @@ impl SessionPool {
             .open(dir.join(".stderr.log"))
             .map_err(|e| e.to_string())?;
         cmd.current_dir(&task.project_dir)
+            .env("PATH", enriched_path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr);

@@ -223,8 +223,10 @@
   .md {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 10px;
     color: var(--text-primary);
+    font-size: 14px;
+    line-height: 1.62;
   }
 
   .md-p {
@@ -234,78 +236,87 @@
 
   .md-h {
     font-weight: 600;
-    color: #fff;
-    margin-top: 2px;
+    color: var(--text-primary);
+    letter-spacing: -0.01em;
+    margin-top: 6px;
   }
 
   .md-h1 {
-    font-size: 15px;
+    font-size: 1.32em;
+    line-height: 1.35;
   }
 
   .md-h2 {
-    font-size: 14px;
+    font-size: 1.18em;
+    line-height: 1.4;
   }
 
   .md-h3 {
-    font-size: 13.5px;
+    font-size: 1.06em;
+    line-height: 1.45;
   }
 
   .md-list {
     padding-left: 20px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 5px;
   }
 
   .md-quote {
     border-left: 2px solid var(--border-strong);
-    padding-left: 9px;
+    padding: 2px 0 2px 12px;
     color: var(--text-secondary);
     white-space: pre-wrap;
   }
 
   .md-inline-code {
-    padding: 1px 5px;
+    padding: 1.5px 5px;
     border-radius: 4px;
-    background: var(--bg-root);
+    background: var(--bg-inline-code);
     border: 1px solid var(--border);
-    color: #93c5fd;
+    color: var(--text-primary);
+    font-size: 12.5px;
   }
 
   .md-code-wrap {
     border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg-root);
+    border-radius: var(--radius-lg);
+    background: var(--bg-code);
     overflow: hidden;
+    margin: 2px 0;
   }
 
   .md-code-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 4px 8px;
+    padding: 5px 10px;
     border-bottom: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .btn-copy {
     border: none;
     background: transparent;
-    padding: 1px 6px;
+    padding: 2px 7px;
+    border-radius: 4px;
     font-size: 11px;
-    color: var(--text-secondary);
+    color: var(--text-muted);
   }
 
   .btn-copy:hover {
-    color: #fff;
-    background: var(--bg-surface);
+    color: var(--text-primary);
+    background: var(--bg-surface-hover);
   }
 
   .md-pre {
-    padding: 8px 10px;
+    padding: 10px 12px;
     overflow-x: auto;
     white-space: pre;
-    color: #dbeafe;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    line-height: 1.55;
   }
 </style>

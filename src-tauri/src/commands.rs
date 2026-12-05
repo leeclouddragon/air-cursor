@@ -137,3 +137,51 @@ pub fn get_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> 
     let cli_pids = state.sessions.active_cli_pids();
     Ok(TelemetryCollector::sample(app_pid, &cli_pids))
 }
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_directory() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose folder with prompt \"选择项目文件夹\")",
+            ])
+            .output()
+            .await
+            .map_err(|e| format!("无法打开目录选择器：{e}"))?;
+        if !output.status.success() {
+            // User cancelled dialog (-128) or dismissed
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let trimmed = if raw.len() > 1 {
+            raw.trim_end_matches('/').to_string()
+        } else {
+            raw
+        };
+        Ok(Some(trimmed))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn get_default_dir() -> String {
+    let Some(home) = std::env::var_os("HOME") else {
+        return ".".into();
+    };
+    let home = std::path::PathBuf::from(home);
+    for candidate in ["codebase", "Projects", "Desktop"] {
+        let p = home.join(candidate);
+        if p.is_dir() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    home.to_string_lossy().into_owned()
+}

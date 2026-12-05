@@ -1,30 +1,114 @@
-/* AirCursor Performance-First Stylesheet
- * Rules:
+/* AirCursor × Cursor 3.33 Glass Design Tokens (Dark & Light)
+ * Performance redlines preserved:
  * 1. ZERO backdrop-filter / blur (saves WKWebView GPU Metal textures)
  * 2. ZERO heavy box-shadow or idle infinite CSS animations (0% idle CPU/GPU)
- * 3. Crisp flat borders, system font stack, strict layout containment
+ * 3. Neutral carbon palette extracted from Cursor 3.33.23 official themes
  */
 
-:root {
-  --bg-root: #0d0f12;
-  --bg-sidebar: #12151a;
-  --bg-surface: #171b22;
-  --bg-surface-hover: #1e232c;
-  --bg-user: #1b2838;
-  --bg-approval: #261e12;
-  --border: #252b36;
-  --border-strong: #343d4d;
-  --text-primary: #e6eaf0;
-  --text-secondary: #9aa4b2;
-  --text-muted: #697386;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --green: #22c55e;
-  --amber: #f59e0b;
-  --red: #ef4444;
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-sidebar: #141414;
+  --bg-canvas: #191919;
+  --bg-elevated: #202020;
+  --bg-surface: rgba(245, 245, 245, 0.045);
+  --bg-surface-hover: rgba(245, 245, 245, 0.08);
+  --bg-active: rgba(245, 245, 245, 0.09);
+  --bg-user-bubble: #252525;
+  --bg-code: #141414;
+  --bg-inline-code: rgba(245, 245, 245, 0.08);
+  --bg-approval: rgba(246, 159, 22, 0.09);
+  --bg-summary: rgba(115, 214, 151, 0.07);
+  --bg-error: rgba(255, 127, 122, 0.11);
+
+  --border: rgba(245, 245, 245, 0.08);
+  --border-strong: rgba(245, 245, 245, 0.14);
+  --border-focus: rgba(245, 245, 245, 0.24);
+  --rail: rgba(245, 245, 245, 0.13);
+
+  --text-primary: #f5f5f5;
+  --text-secondary: rgba(245, 245, 245, 0.74);
+  --text-muted: rgba(245, 245, 245, 0.5);
+  --text-faint: rgba(245, 245, 245, 0.36);
+
+  --accent: #1372da;
+  --accent-hover: #288afc;
+  --accent-soft: rgba(19, 114, 218, 0.18);
+  --send-bg: #f5f5f5;
+  --send-fg: #141414;
+  --send-hover: #ffffff;
+
+  --green: #73d697;
+  --green-border: rgba(115, 214, 151, 0.28);
+  --green-solid: #1f883d;
+  --green-solid-hover: #2ea043;
+  --amber: #f69f16;
+  --amber-border: rgba(246, 159, 22, 0.34);
+  --red: #ff7f7a;
+  --red-border: rgba(255, 127, 122, 0.34);
+  --red-solid: #b91c1c;
+  --red-solid-hover: #dc2626;
+  --blue: #8fbfff;
+  --purple: #ad90ff;
+  --cyan: #80d1c1;
+
+  --chrome-height: 40px;
+  --stream-max-width: 840px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
-    system-ui, sans-serif;
+    'Helvetica Neue', system-ui, sans-serif;
   --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, monospace;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-sidebar: #f7f7f7;
+  --bg-canvas: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-surface: rgba(28, 28, 28, 0.035);
+  --bg-surface-hover: rgba(28, 28, 28, 0.06);
+  --bg-active: rgba(28, 28, 28, 0.08);
+  --bg-user-bubble: #f2f2f2;
+  --bg-code: #f6f6f6;
+  --bg-inline-code: rgba(28, 28, 28, 0.06);
+  --bg-approval: rgba(217, 119, 6, 0.08);
+  --bg-summary: rgba(22, 163, 74, 0.07);
+  --bg-error: rgba(220, 38, 38, 0.07);
+
+  --border: rgba(28, 28, 28, 0.085);
+  --border-strong: rgba(28, 28, 28, 0.14);
+  --border-focus: rgba(28, 28, 28, 0.25);
+  --rail: rgba(28, 28, 28, 0.12);
+
+  --text-primary: #1c1c1c;
+  --text-secondary: rgba(28, 28, 28, 0.72);
+  --text-muted: rgba(28, 28, 28, 0.5);
+  --text-faint: rgba(28, 28, 28, 0.36);
+
+  --accent: #1680f3;
+  --accent-hover: #0b6dd6;
+  --accent-soft: rgba(22, 128, 243, 0.11);
+  --send-bg: #1c1c1c;
+  --send-fg: #ffffff;
+  --send-hover: #000000;
+
+  --green: #16803c;
+  --green-border: rgba(22, 128, 60, 0.25);
+  --green-solid: #16803c;
+  --green-solid-hover: #15803d;
+  --amber: #b45309;
+  --amber-border: rgba(180, 83, 9, 0.28);
+  --red: #c92a2a;
+  --red-border: rgba(201, 42, 42, 0.28);
+  --red-solid: #c92a2a;
+  --red-solid-hover: #b91c1c;
+  --blue: #1680f3;
+  --purple: #6d28d9;
+  --cyan: #0f766e;
 }
 
 * {
@@ -39,11 +123,11 @@ body,
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--bg-root);
+  background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -58,55 +142,100 @@ textarea {
 button {
   cursor: pointer;
   border: 1px solid var(--border);
-  background: var(--bg-surface);
-  border-radius: 6px;
-  padding: 5px 10px;
+  background: transparent;
+  border-radius: var(--radius-md);
+  padding: 4px 10px;
+  color: var(--text-secondary);
 }
 
 button:hover:not(:disabled) {
   background: var(--bg-surface-hover);
+  color: var(--text-primary);
   border-color: var(--border-strong);
 }
 
 button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 1px solid var(--border-focus);
+  outline-offset: -1px;
 }
 
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: #ffffff;
   font-weight: 500;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+  color: #ffffff;
+}
+
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: transparent;
 }
 
 .btn-allow {
-  background: #15803d;
-  border-color: #16a34a;
-  color: #fff;
+  background: var(--green-solid);
+  border-color: var(--green-solid);
+  color: #ffffff;
   font-weight: 500;
 }
 
 .btn-allow:hover:not(:disabled) {
-  background: #16a34a;
+  background: var(--green-solid-hover);
+  border-color: var(--green-solid-hover);
+  color: #ffffff;
 }
 
 .btn-danger {
-  background: #7f1d1d;
-  border-color: #dc2626;
-  color: #fecaca;
+  background: var(--bg-error);
+  border-color: var(--red-border);
+  color: var(--red);
+  font-weight: 500;
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #991b1b;
+  background: var(--red-solid);
+  border-color: var(--red-solid);
+  color: #ffffff;
 }
 
 .mono {
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+/* Crisp thin native-style scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-focus);
 }
