@@ -291,7 +291,16 @@ impl SessionPool {
         let name = CLIS.iter().find(|c| c.0 == task.cli_type).unwrap().1;
         let mut cmd =
             Command::new(binary(name).ok_or_else(|| format!("{name} executable not found"))?);
-        let previous = self.db.session_id(&task.task_id)?;
+        let has_messages = self
+            .db
+            .get_messages(&task.task_id, None, 1)
+            .map(|p| !p.items.is_empty())
+            .unwrap_or(false);
+        let previous = if has_messages {
+            self.db.session_id(&task.task_id)?
+        } else {
+            None
+        };
         match task.cli_type {
             CliType::Codex => {
                 cmd.arg("app-server");
@@ -308,15 +317,8 @@ impl SessionPool {
                     "--permission-prompt-tool",
                     "stdio",
                 ]);
-                let has_messages = self
-                    .db
-                    .get_messages(&task.task_id, None, 1)
-                    .map(|p| !p.items.is_empty())
-                    .unwrap_or(false);
-                if has_messages {
-                    if let Some(id) = &previous {
-                        cmd.args(["--resume", id]);
-                    }
+                if let Some(id) = &previous {
+                    cmd.args(["--resume", id]);
                 }
             }
             CliType::Agy => {

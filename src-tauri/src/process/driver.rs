@@ -470,6 +470,18 @@ impl Driver {
         }
         if f.method.is_empty() {
             if let Some(error) = f.error {
+                // If resuming an old Codex/Agy thread fails (e.g. rollout file pruned or never flushed),
+                // self-heal once by starting a fresh thread instead of bricking the task.
+                if f.id.map(RawValue::get) == Some("2") && !self.session.is_empty() {
+                    self.session.clear();
+                    let fallback = if self.kind == CliType::Codex {
+                        json!({"id":2,"method":"thread/start","params":{"cwd":self.task.project_dir}})
+                    } else {
+                        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":self.task.project_dir,"mcpServers":[]}})
+                    };
+                    self.replies.push(fallback);
+                    return Ok(());
+                }
                 return Err(parse::<Failure>(Some(error))?.message.into_owned());
             }
             match f.id.map(RawValue::get) {
