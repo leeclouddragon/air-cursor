@@ -1,6 +1,6 @@
 <script lang="ts">
-  // 模块定位：Cursor 3.33 (molten) 像素级外壳 × Codex 对话流。
-  // 核心交互流：点仓库/New Chat 秒进零开销草稿态（可自由切仓库与 CLI 引擎），真正发第一条消息时才拉起 CLI 并自动命名。
+  // 模块定位：AirCursor 主界面——Cursor 3.33 级克制视觉 × 极轻多 CLI（Codex / Claude / Agy）并发调度台。
+  // 核心工作流：选目录与 CLI → 提需求 → 审权限 → 人话验收 & 浏览器预览 → 一键退回；关任务即毁进程。
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
@@ -33,19 +33,14 @@
   let theme = $state<Theme>('light');
   let uiZoom = $state(1);
   let sidebarCollapsed = $state(false);
-  let showSearch = $state(false);
-  let searchQuery = $state('');
+  let showReposSection = $state(true);
+  let showAllRepos = $state(false);
   let showPalette = $state(false);
   let paletteQuery = $state('');
   let paletteIndex = $state(0);
   let showMetricsPopover = $state(false);
-  let showInspector = $state(false);
   let showMoreMenu = $state(false);
   let showCliMenu = $state(false);
-  let inspectorSelectedPath = $state<string | null>(null);
-  let inspectorDiffText = $state<string | null>(null);
-  let inspectorDiffLoading = $state(false);
-  let inspectorDiffError = $state<string | null>(null);
 
   let clis = $state<CliInfo[]>([]);
   let repos = $state<string[]>([]);
@@ -76,16 +71,13 @@
 
   let renamingTaskId = $state<string | null>(null);
   let renameDraft = $state('');
-  let expandedRepos = $state<Record<string, boolean>>({});
   let unreadTaskIds = $state<Record<string, boolean>>({});
-  let onlyActiveRepos = $state(false);
-  let inspectorTab = $state<'changes' | 'summary'>('changes');
 
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
-  let searchInputEl: HTMLInputElement | undefined = $state();
   let paletteInputEl: HTMLInputElement | undefined = $state();
   let slashIndex = $state(0);
+  let lastTextareaRows = 1;
 
   let unlistenEvents: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
@@ -97,13 +89,6 @@
   const activeTask = $derived(
     tasks.find((t) => t.task_id === activeTaskId) ?? null
   );
-
-  const latestTurnSummary = $derived.by(() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].turn_summary) return items[i].turn_summary!;
-    }
-    return null;
-  });
 
   const currentDir = $derived(activeTask?.project_dir ?? draftDir);
 
@@ -118,86 +103,19 @@
     )
   );
 
-  // Unified Cursor/Codex Agent Sidebar Tree: threads live nested under their repository
-  const repoTree = $derived.by(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const byDir = new Map<string, TaskSummary[]>();
-
-    for (const r of repos) {
-      if (!byDir.has(r)) byDir.set(r, []);
-    }
-    for (const t of tasks) {
-      const list = byDir.get(t.project_dir);
-      if (list) list.push(t);
-      else byDir.set(t.project_dir, [t]);
-    }
-    if (draftDir && !byDir.has(draftDir)) {
-      byDir.set(draftDir, []);
-    }
-
-    const nodes = Array.from(byDir.entries())
-      .map(([dir, list]) => {
-        const sortedThreads = [...list].sort((a, b) => b.updated_at - a.updated_at);
-        const name = folderName(dir);
-        const matchingThreads = q
-          ? sortedThreads.filter(
-              (t) =>
-                t.title.toLowerCase().includes(q) ||
-                name.toLowerCase().includes(q)
-            )
-          : sortedThreads;
-        const nameMatches = !q || name.toLowerCase().includes(q);
-        const hasDraft = !activeTask && draftDir === dir;
-        const hasRunning = sortedThreads.some((t) => t.status === 'running');
-        const hasWaiting = sortedThreads.some((t) => t.status === 'waiting_approval');
-        const hasUnread = sortedThreads.some((t) => unreadTaskIds[t.task_id]);
-        const latestTs = sortedThreads[0]?.updated_at ?? 0;
-
-        return {
-          dir,
-          name,
-          threads: matchingThreads,
-          totalThreads: sortedThreads.length,
-          nameMatches,
-          hasDraft,
-          hasRunning,
-          hasWaiting,
-          hasUnread,
-          latestTs,
-        };
-      })
-      .filter((n) => {
-        if (onlyActiveRepos && n.totalThreads === 0 && !n.hasDraft) return false;
-        return n.nameMatches || n.threads.length > 0 || n.hasDraft;
-      });
-
-    // Keep active/existing thread repos cleanly at top, stable alphabetical order below
-    nodes.sort((a, b) => {
-      const aActive = a.totalThreads > 0 || a.hasDraft ? 1 : 0;
-      const bActive = b.totalThreads > 0 || b.hasDraft ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      if (a.latestTs !== b.latestTs) return b.latestTs - a.latestTs;
-      return a.name.localeCompare(b.name);
+  const sortedTasks = $derived.by(() => {
+    // Waiting-approval & running tasks stay effortless to spot while preserving recency
+    return [...tasks].sort((a, b) => {
+      const rank = (s: TaskSummary['status']) =>
+        s === 'waiting_approval' ? 0 : s === 'running' ? 1 : 2;
+      const ra = rank(a.status);
+      const rb = rank(b.status);
+      if (ra !== rb) return ra - rb;
+      return b.updated_at - a.updated_at;
     });
-
-    return nodes;
   });
 
-  function isRepoExpanded(dir: string, totalThreads: number, hasDraft: boolean): boolean {
-    if (dir in expandedRepos) return expandedRepos[dir];
-    return totalThreads > 0 || hasDraft;
-  }
-
-  function handleRepoClick(dir: string, totalThreads: number, hasDraft: boolean) {
-    // Exact Cursor 3.33 behavior: clicking a repo expands/collapses it in-place without hijacking your active chat
-    expandedRepos[dir] = !isRepoExpanded(dir, totalThreads, hasDraft);
-  }
-
-  function handleNewThreadInRepo(e: MouseEvent, dir: string) {
-    e.stopPropagation();
-    expandedRepos[dir] = true;
-    startDraft(dir);
-  }
+  const visibleRepos = $derived(showAllRepos ? repos : repos.slice(0, 6));
 
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
 
@@ -210,20 +128,20 @@
     navIndex >= 0 && navIndex < navHistory.length - 1
   );
 
-  const isMultiline = $derived(
-    draftText.includes('\n') || draftText.length > 44
-  );
-
   const slashCommands = $derived.by(() => {
     const trimmed = draftText.trimStart();
-    if (!trimmed.startsWith('/') || trimmed.includes('\n') || trimmed.includes(' ')) {
+    if (
+      !trimmed.startsWith('/') ||
+      trimmed.includes('\n') ||
+      trimmed.includes(' ')
+    ) {
       return [];
     }
     const q = trimmed.slice(1).toLowerCase();
     const all = [
       {
         cmd: '/new',
-        desc: '在当前项目开启新对话',
+        desc: '在当前项目新建任务',
         run: () => {
           draftText = '';
           startDraft(currentDir);
@@ -231,7 +149,7 @@
       },
       {
         cmd: '/rollback',
-        desc: '退回上一版 Git 快照',
+        desc: '退回上一版快照',
         run: () => {
           draftText = '';
           handleRollback();
@@ -247,7 +165,7 @@
       },
       {
         cmd: '/theme',
-        desc: theme === 'light' ? '切换到 Cursor Dark 深色主题' : '切换到 Cursor Light 浅色主题',
+        desc: theme === 'light' ? '切换到深色主题' : '切换到浅色主题',
         run: () => {
           draftText = '';
           toggleTheme();
@@ -270,33 +188,33 @@
     const list: PaletteItem[] = [
       {
         id: 'act-new',
-        group: '快捷操作',
-        label: 'New Chat — 新建对话',
+        group: '操作',
+        label: '新建 Agent 任务',
         meta: '⌘N',
         run: () => startDraft(currentDir),
       },
       {
         id: 'act-folder',
-        group: '快捷操作',
+        group: '操作',
         label: '选择本地项目文件夹…',
         run: () => handlePickFolder(),
       },
       {
         id: 'act-theme',
-        group: '快捷操作',
-        label: theme === 'light' ? '切换到 Cursor Dark 深色' : '切换到 Cursor Light 浅色',
+        group: '操作',
+        label: theme === 'light' ? '切换到深色主题' : '切换到浅色主题',
         run: () => toggleTheme(),
       },
       {
         id: 'act-zoom-in',
-        group: '快捷操作',
+        group: '操作',
         label: `放大界面字体 (当前 ${Math.round(uiZoom * 100)}%)`,
         meta: '⌘+',
         run: () => adjustZoom(0.05),
       },
       {
         id: 'act-zoom-out',
-        group: '快捷操作',
+        group: '操作',
         label: '缩小界面字体',
         meta: '⌘-',
         run: () => adjustZoom(-0.05),
@@ -305,10 +223,10 @@
 
     for (const t of tasks) {
       list.push({
-        id: `chat-${t.task_id}`,
-        group: 'Chats',
+        id: `task-${t.task_id}`,
+        group: '活跃任务',
         label: t.title,
-        meta: `${folderName(t.project_dir)} · ${cliLabel(t.cli_type)}`,
+        meta: `${cliShort(t.cli_type)} · ${folderName(t.project_dir)}`,
         run: () => selectTask(t.task_id),
       });
     }
@@ -316,7 +234,7 @@
     for (const r of repos) {
       list.push({
         id: `repo-${r}`,
-        group: 'Repositories',
+        group: '本地项目',
         label: folderName(r),
         meta: r.replace(/^\/Users\/[^/]+/, '~'),
         run: () => startDraft(r),
@@ -402,7 +320,7 @@
 
   function formatRelTime(ts: number): string {
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diffSec < 60) return 'now';
+    if (diffSec < 60) return '刚刚';
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
     if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
     return `${Math.floor(diffSec / 86400)}d`;
@@ -416,6 +334,19 @@
         return 'Claude Code';
       case 'agy':
         return 'Agy CLI';
+      default:
+        return type;
+    }
+  }
+
+  function cliShort(type: CliType): string {
+    switch (type) {
+      case 'codex':
+        return 'Codex';
+      case 'claude':
+        return 'Claude';
+      case 'agy':
+        return 'Agy';
       default:
         return type;
     }
@@ -446,23 +377,11 @@
     item.run();
   }
 
-  function toggleSearch() {
-    showSearch = !showSearch;
-    if (showSearch) {
-      window.requestAnimationFrame(() => searchInputEl?.focus());
-    } else {
-      searchQuery = '';
-    }
-  }
-
-  let lastTextareaRows = 1;
-
   function autoResizeComposer() {
     if (!textareaEl) return;
-    // Fast zero-reflow path for single-line typing (avoids WKWebView + macOS IME stalls)
     const val = draftText;
     const lineBreaks = val.split('\n').length;
-    const approxRows = Math.min(7, Math.max(lineBreaks, Math.ceil(val.length / 44)));
+    const approxRows = Math.min(7, Math.max(lineBreaks, Math.ceil(val.length / 46)));
     if (approxRows === 1 && lastTextareaRows === 1) return;
     lastTextareaRows = approxRows;
     const targetPx = Math.min(168, Math.max(24, approxRows * 24));
@@ -557,55 +476,6 @@
     if (showMetricsPopover) showMetricsPopover = false;
   }
 
-  function diffLineClass(line: string): string {
-    if (
-      line.startsWith('+++') ||
-      line.startsWith('---') ||
-      line.startsWith('@@') ||
-      line.startsWith('diff ')
-    ) {
-      return 'dl-hunk';
-    }
-    if (line.startsWith('+')) return 'dl-add';
-    if (line.startsWith('-')) return 'dl-del';
-    return '';
-  }
-
-  async function selectInspectorFile(filePath: string) {
-    inspectorSelectedPath = filePath;
-    inspectorDiffText = null;
-    inspectorDiffError = null;
-    const snap = latestTurnSummary?.snapshot_id;
-    if (!snap || !activeTask) {
-      inspectorDiffError = '当前改动无关联 Git 快照（或处于模拟模式）';
-      return;
-    }
-    inspectorDiffLoading = true;
-    try {
-      const text = await ipc.getFileDiff(activeTask.task_id, snap, filePath);
-      inspectorDiffText = text || '（无文本差异）';
-    } catch (err) {
-      inspectorDiffError =
-        typeof err === 'string'
-          ? err
-          : err instanceof Error
-            ? err.message
-            : '读取差异失败';
-    } finally {
-      inspectorDiffLoading = false;
-    }
-  }
-
-  function toggleInspector() {
-    showInspector = !showInspector;
-    if (showInspector) {
-      const first = latestTurnSummary?.changed_files[0]?.path ?? null;
-      if (first && first !== inspectorSelectedPath) {
-        void selectInspectorFile(first);
-      }
-    }
-  }
-
   async function refreshMetrics() {
     try {
       metrics = await ipc.getMetrics();
@@ -620,13 +490,9 @@
     const targetDir = dir ?? currentDir ?? repos[0] ?? null;
     activeTaskId = null;
     draftDir = targetDir;
-    if (targetDir) expandedRepos[targetDir] = true;
     items = [];
     nextCursor = null;
     totalCount = 0;
-    inspectorSelectedPath = null;
-    inspectorDiffText = null;
-    inspectorDiffError = null;
     focusComposer();
   }
 
@@ -638,11 +504,6 @@
       delete nextUnread[taskId];
       unreadTaskIds = nextUnread;
     }
-    const found = tasks.find((t) => t.task_id === taskId);
-    if (found) expandedRepos[found.project_dir] = true;
-    inspectorSelectedPath = null;
-    inspectorDiffText = null;
-    inspectorDiffError = null;
     if (pushHistory && navHistory[navIndex] !== taskId) {
       navHistory = [...navHistory.slice(0, navIndex + 1), taskId];
       navIndex = navHistory.length - 1;
@@ -853,7 +714,6 @@
   function handleSelectCli(cliType: CliType) {
     showCliMenu = false;
     selectedCli = cliType;
-    // In an active chat, switching engine starts a clean draft in the same folder with that engine
     if (activeTask && activeTask.cli_type !== cliType) {
       startDraft(activeTask.project_dir, cliType);
     }
@@ -904,7 +764,7 @@
     lastTextareaRows = 1;
     if (textareaEl) textareaEl.style.height = '24px';
 
-    // Optimistic UI on frame 0 so pressing Enter feels instant (0ms perceived lag)
+    // Optimistic message on frame 0
     const pendingId = crypto.randomUUID();
     items = [
       ...items,
@@ -926,7 +786,6 @@
           clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
           clis.find((c) => c.available)?.cli_type ??
           selectedCli;
-        // Leave title undefined so backend auto_title names the chat from the first prompt
         const created = await ipc.createTask(dir!, cliChoice);
         tasks = [created, ...tasks];
         activeTaskId = created.task_id;
@@ -1128,10 +987,10 @@
         closePalette();
         return;
       }
-      if (showCliMenu) {
-        showCliMenu = false;
-        return;
-      }
+      if (showCliMenu) showCliMenu = false;
+      if (showMoreMenu) showMoreMenu = false;
+      if (showMetricsPopover) showMetricsPopover = false;
+      return;
     }
     if (!(e.metaKey || e.ctrlKey)) return;
     const key = e.key.toLowerCase();
@@ -1175,9 +1034,9 @@
     }
     if (/^[1-9]$/.test(e.key)) {
       const idx = Number(e.key) - 1;
-      if (idx < tasks.length) {
+      if (idx < sortedTasks.length) {
         e.preventDefault();
-        selectTask(tasks[idx].task_id);
+        selectTask(sortedTasks[idx].task_id);
       }
     }
   }
@@ -1209,7 +1068,7 @@
 </script>
 
 <div class="shell">
-  <!-- Cursor 3.33 Seamless macOS Sidebar -->
+  <!-- Left Sidebar: Agents-First Multi-CLI Console with Cursor 3.33 Aesthetic -->
   {#if !sidebarCollapsed}
     <aside class="sidebar">
       <header class="sidebar-chrome" data-tauri-drag-region>
@@ -1226,8 +1085,8 @@
             </svg>
           </button>
           <button
-            class="chrome-btn {showPalette || showSearch ? 'is-on' : ''}"
-            title="快速搜索与命令面板 (⌘K)"
+            class="chrome-btn {showPalette ? 'is-on' : ''}"
+            title="搜索任务、项目与命令 (⌘K)"
             aria-label="搜索"
             onclick={openPalette}
           >
@@ -1265,47 +1124,133 @@
       </header>
 
       <div class="sidebar-scroll">
-        {#if showSearch}
-          <div class="search-wrap">
-            <input
-              bind:this={searchInputEl}
-              type="text"
-              bind:value={searchQuery}
-              placeholder="搜索任务或项目…"
-            />
-          </div>
-        {/if}
-
+        <!-- Primary Action + Waiting Approval Alert -->
         <nav class="nav-actions">
           <button
-            class="nav-row {!activeTask && draftDir ? 'is-draft' : ''}"
+            class="nav-row {!activeTask && draftDir ? 'is-active-draft' : ''}"
             onclick={() => startDraft(currentDir)}
           >
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
               <path d="M13.5 2.5L2.5 6.8l4.5 1.8 1.8 4.5 4.7-10.6z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
             </svg>
-            <span>New Chat</span>
+            <span>新建任务</span>
+            <span class="nav-kbd mono">⌘N</span>
           </button>
 
           {#if waitingTasks.length > 0}
             <button
-              class="nav-row nav-waiting"
+              class="waiting-banner"
               onclick={() => selectTask(waitingTasks[0].task_id)}
             >
-              <span class="dot dot-waiting"></span>
-              <span>待确认 ({waitingTasks.length})</span>
+              <span class="waiting-left">
+                <span class="dot dot-waiting"></span>
+                <span>{waitingTasks.length} 个任务等你点允许</span>
+              </span>
+              <span class="mono">→</span>
             </button>
           {/if}
         </nav>
 
-        <!-- Unified Cursor/Codex Repository -> Agent Thread Tree -->
+        <!-- Section 1: Active Multi-CLI Agents (Core AirCursor Identity!) -->
         <section class="side-section">
           <div class="section-head">
-            <span>Repositories</span>
+            <span>活跃 Agent{tasks.length > 0 ? ` · ${tasks.length}` : ''}</span>
+          </div>
+
+          <div class="agent-list">
+            {#if !activeTask && draftDir}
+              <div class="agent-card active is-draft-card">
+                <div class="agent-row-1">
+                  <span class="dot dot-draft"></span>
+                  <span class="row-label">新任务（草稿）</span>
+                  <span class="cli-tag mono cli-{selectedCli}">{cliShort(selectedCli)}</span>
+                </div>
+                <div class="agent-row-2 mono">{folderName(draftDir)}</div>
+              </div>
+            {/if}
+
+            {#if sortedTasks.length === 0 && activeTask}
+              <div class="side-muted">暂无运行中的任务</div>
+            {:else}
+              {#each sortedTasks as task (task.task_id)}
+                <div
+                  class="agent-card {task.task_id === activeTaskId ? 'active' : ''}"
+                  role="button"
+                  tabindex="0"
+                  title={`${task.title} · ${cliLabel(task.cli_type)} · ${task.project_dir}（双击改名）`}
+                  onclick={() => selectTask(task.task_id)}
+                  ondblclick={(e) => startRename(e, task)}
+                  onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                >
+                  <div class="agent-row-1">
+                    {#if task.status === 'running'}
+                      <span class="dot dot-running" title="运行中"></span>
+                    {:else if task.status === 'waiting_approval'}
+                      <span class="dot dot-waiting" title="等你确认权限"></span>
+                    {:else if task.status === 'error'}
+                      <span class="dot dot-error" title="出错"></span>
+                    {:else if unreadTaskIds[task.task_id]}
+                      <span class="dot dot-unread" title="后台已完成"></span>
+                    {:else}
+                      <span class="dot dot-idle" title="就绪"></span>
+                    {/if}
+
+                    {#if renamingTaskId === task.task_id}
+                      <input
+                        class="row-rename"
+                        type="text"
+                        bind:value={renameDraft}
+                        onclick={(e) => e.stopPropagation()}
+                        onblur={() => commitRename(task.task_id)}
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter') commitRename(task.task_id);
+                          if (e.key === 'Escape') renamingTaskId = null;
+                        }}
+                      />
+                    {:else}
+                      <span class="row-label">{task.title}</span>
+                    {/if}
+
+                    {#if task.status === 'waiting_approval'}
+                      <span class="row-wait">待确认</span>
+                    {:else}
+                      <span class="row-time">{formatRelTime(task.updated_at)}</span>
+                    {/if}
+
+                    <button
+                      class="row-close"
+                      title="关闭任务并立即销毁对应 CLI 进程"
+                      aria-label="关闭任务"
+                      onclick={(e) => handleCloseTask(e, task.task_id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <div class="agent-row-2">
+                    <span class="cli-tag mono cli-{task.cli_type}">{cliShort(task.cli_type)}</span>
+                    <span class="agent-dir mono">{folderName(task.project_dir)}</span>
+                  </div>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        </section>
+
+        <!-- Section 2: Quick-Launch Local Projects (Compact & Secondary) -->
+        <section class="side-section">
+          <div class="section-head">
+            <button
+              class="section-toggle"
+              onclick={() => (showReposSection = !showReposSection)}
+            >
+              <span>本地项目</span>
+              <span class="section-chev">{showReposSection ? '▾' : '▸'}</span>
+            </button>
             <button
               class="section-add"
-              title="添加本地项目文件夹"
-              aria-label="添加文件夹"
+              title="选择本地项目文件夹"
+              aria-label="选择本地项目文件夹"
               onclick={handlePickFolder}
             >
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1315,199 +1260,99 @@
             </button>
           </div>
 
-          <div class="repo-tree">
-            {#each repoTree as repo (repo.dir)}
-              {@const expanded = isRepoExpanded(repo.dir, repo.totalThreads, repo.hasDraft)}
-              <div class="repo-group">
-                <div
-                  class="repo-row {repo.hasDraft && !expanded ? 'active' : ''}"
-                  role="button"
-                  tabindex="0"
-                  title={repo.totalThreads > 0
-                    ? `${repo.dir}（点击展开/收起 ${repo.totalThreads} 个对话）`
-                    : `${repo.dir}（点击开始新对话）`}
-                  onclick={() => handleRepoClick(repo.dir, repo.totalThreads, repo.hasDraft)}
-                  onkeydown={(e) =>
-                    e.key === 'Enter' &&
-                    handleRepoClick(repo.dir, repo.totalThreads, repo.hasDraft)}
+          {#if showReposSection}
+            <div class="repo-list">
+              {#each visibleRepos as repo (repo)}
+                <button
+                  class="repo-row"
+                  title={`在 ${repo} 新建任务`}
+                  onclick={() => startDraft(repo)}
                 >
-                  <span class="repo-icon-slot" aria-hidden="true">
-                    <svg class="icon-folder {repo.totalThreads > 0 || repo.hasDraft ? 'swap-on-hover' : ''}" viewBox="0 0 16 16" width="14" height="14" fill="none">
-                      <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                    </svg>
-                    {#if repo.totalThreads > 0 || repo.hasDraft}
-                      <svg class="icon-chevron" viewBox="0 0 14 14" width="12" height="12" fill="none">
-                        {#if expanded}
-                          <path d="M3.5 5.25L7 8.75l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-                        {:else}
-                          <path d="M5.25 3.5L8.75 7l-3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-                        {/if}
-                      </svg>
-                    {/if}
-                  </span>
+                  <svg class="repo-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                    <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                  </svg>
+                  <span class="row-label">{folderName(repo)}</span>
+                  <span class="repo-plus">+</span>
+                </button>
+              {/each}
 
-                  <span class="row-label">{repo.name}</span>
-
-                  {#if !expanded}
-                    {#if repo.hasWaiting}
-                      <span class="dot dot-waiting repo-badge" title="有任务等你确认"></span>
-                    {:else if repo.hasRunning}
-                      <span class="dot dot-running repo-badge" title="后台 Agent 运行中"></span>
-                    {:else if repo.hasUnread}
-                      <span class="dot dot-unread repo-badge" title="后台 Agent 已完成"></span>
-                    {:else if repo.totalThreads > 0}
-                      <span class="repo-count mono">{repo.totalThreads}</span>
-                    {/if}
-                  {/if}
-
-                  <button
-                    class="repo-new-btn"
-                    title={`在 ${repo.name} 中新建对话`}
-                    aria-label={`在 ${repo.name} 中新建对话`}
-                    onclick={(e) => handleNewThreadInRepo(e, repo.dir)}
-                  >
-                    <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
-                      <path d="M7 2.8v8.4M2.8 7h8.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                    </svg>
-                  </button>
-                </div>
-
-                {#if expanded}
-                  <div class="thread-children">
-                    {#if repo.threads.length === 0 && !repo.hasDraft}
-                      <button
-                        class="repo-empty-hint"
-                        title={`点击在 ${repo.name} 中开始新对话`}
-                        onclick={() => startDraft(repo.dir)}
-                      >
-                        暂无对话
-                      </button>
-                    {/if}
-
-                    {#if repo.hasDraft}
-                      <div class="thread-row active is-draft-row">
-                        <span class="thread-status" aria-hidden="true">
-                          <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
-                            <path d="M11.5 2.5L2.5 6l3.8 1.5L7.8 11.3l3.7-8.8z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-                          </svg>
-                        </span>
-                        <span class="row-label">New thread</span>
-                        <span class="row-time mono">{cliLabel(selectedCli).split(' ')[0]}</span>
-                      </div>
-                    {/if}
-
-                    {#each repo.threads as task (task.task_id)}
-                      <div
-                        class="thread-row {task.task_id === activeTaskId ? 'active' : ''}"
-                        role="button"
-                        tabindex="0"
-                        title={`${task.title} (${cliLabel(task.cli_type)}) — 双击重命名`}
-                        onclick={() => selectTask(task.task_id)}
-                        ondblclick={(e) => startRename(e, task)}
-                        onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
-                      >
-                        <span class="thread-status" aria-hidden="true">
-                          {#if task.status === 'running'}
-                            <span class="dot dot-running"></span>
-                          {:else if task.status === 'waiting_approval'}
-                            <span class="dot dot-waiting"></span>
-                          {:else if task.status === 'error'}
-                            <span class="dot dot-error"></span>
-                          {:else if unreadTaskIds[task.task_id]}
-                            <span class="dot dot-unread"></span>
-                          {:else}
-                            <span class="dot dot-idle"></span>
-                          {/if}
-                        </span>
-
-                        {#if renamingTaskId === task.task_id}
-                          <input
-                            class="row-rename"
-                            type="text"
-                            bind:value={renameDraft}
-                            onclick={(e) => e.stopPropagation()}
-                            onblur={() => commitRename(task.task_id)}
-                            onkeydown={(e) => {
-                              if (e.key === 'Enter') commitRename(task.task_id);
-                              if (e.key === 'Escape') renamingTaskId = null;
-                            }}
-                          />
-                        {:else}
-                          <span class="row-label">{task.title}</span>
-                        {/if}
-
-                        {#if task.status === 'waiting_approval'}
-                          <span class="row-badge-wait">待确认</span>
-                        {:else}
-                          <span class="row-time">{formatRelTime(task.updated_at)}</span>
-                        {/if}
-
-                        <button
-                          class="row-close"
-                          title="关闭并销毁该 CLI 进程"
-                          aria-label="关闭对话"
-                          onclick={(e) => handleCloseTask(e, task.task_id)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
+              {#if repos.length > 6}
+                <button
+                  class="repo-more"
+                  onclick={() => (showAllRepos = !showAllRepos)}
+                >
+                  {showAllRepos ? '收起' : `还有 ${repos.length - 6} 个目录…`}
+                </button>
+              {/if}
+            </div>
+          {/if}
         </section>
       </div>
 
+      <!-- Honest, Ultra-Clean AirCursor Memory Footer -->
       <footer class="sidebar-footer">
+        {#if showMetricsPopover}
+          <div
+            class="metrics-popover mono"
+            role="dialog"
+            tabindex="-1"
+            onclick={(e) => e.stopPropagation()}
+            onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
+          >
+            <div class="mp-row mp-head">
+              <span>实时物理内存</span>
+              <span class="mp-green">{metrics.total_mb} MB</span>
+            </div>
+            <div class="mp-row">
+              <span>壳 / CLI({metrics.active_clis})</span>
+              <span>{metrics.app_mb}M + {metrics.cli_mb}M</span>
+            </div>
+            <div class="mp-row">
+              <span>对比 Codex 1503M</span>
+              <span class="mp-green">省 {savedPercent}%</span>
+            </div>
+            <div class="mp-row">
+              <span>挂载 DOM 行</span>
+              <span>{mountedDomRows} / {totalCount || items.length}</span>
+            </div>
+          </div>
+        {/if}
+
         <button
-          class="footer-profile"
-          title={`真实物理内存 ${metrics.total_mb} MB（对比 Codex 桌面端省 ${savedPercent}%）`}
+          class="mem-status"
+          title="点击查看实时物理内存与 DOM 节点详情（关掉任务立降内存）"
           onclick={(e) => {
             e.stopPropagation();
             showMetricsPopover = !showMetricsPopover;
           }}
         >
-          <span class="avatar-dot">A</span>
-          <span class="profile-name">AirCursor</span>
+          <span class="dot dot-unread"></span>
+          <span class="mem-num mono">{Math.round(metrics.total_mb)} MB</span>
+          <span class="mem-saved mono">省 {savedPercent}%</span>
         </button>
 
-        <div class="footer-right-btns">
-          <button
-            class="chrome-btn {onlyActiveRepos ? 'is-filter-on' : ''}"
-            title={onlyActiveRepos ? '显示全部仓库' : '仅显示有对话的仓库'}
-            aria-label="筛选仓库"
-            onclick={() => (onlyActiveRepos = !onlyActiveRepos)}
-          >
+        <button
+          class="chrome-btn"
+          title={theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}
+          aria-label="切换明暗主题"
+          onclick={toggleTheme}
+        >
+          {#if theme === 'light'}
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
             </svg>
-          </button>
-
-          <button
-            class="chrome-btn"
-            title={theme === 'light' ? '切换到 Cursor Dark 深色' : '切换到 Cursor Light 浅色'}
-            aria-label="切换明暗主题"
-            onclick={toggleTheme}
-          >
-            {#if theme === 'light'}
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-              </svg>
-            {:else}
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
-                <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-              </svg>
-            {/if}
-          </button>
-        </div>
+          {:else}
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+              <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
+              <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+          {/if}
+        </button>
       </footer>
     </aside>
   {/if}
 
-  <!-- Borderless Seamless Main Pane -->
+  <!-- Main Pane: Clean Result-Oriented Console (#F7F7F7) -->
   <main class="main-pane">
     <header class="main-chrome {sidebarCollapsed ? 'with-lights' : ''}" data-tauri-drag-region>
       <div class="main-chrome-left">
@@ -1527,9 +1372,7 @@
 
         {#if activeTask || draftDir}
           <div class="active-tab-pill">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
-              <path d="M4.5 12V8.5M8 12V4M11.5 12V6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-            </svg>
+            <span class="cli-dot cli-dot-{currentCliType}"></span>
             <span class="tab-pill-title">
               {activeTask ? activeTask.title : folderName(draftDir!)}
             </span>
@@ -1537,17 +1380,29 @@
         {/if}
       </div>
 
+      <!-- Only Real Result-Oriented Controls: Rollback, Preview, Overflow -->
       <div class="main-chrome-right">
-        {#if activeTask?.preview_url}
+        {#if activeTask}
           <button
-            class="text-action"
-            title="在系统浏览器打开预览"
-            onclick={() =>
-              activeTask?.preview_url &&
-              handleOpenPreview(activeTask.preview_url)}
+            class="top-btn"
+            title="一键退回上一版快照 (⌘⇧Z)"
+            disabled={!activeTask.can_rollback || activeTask.status === 'running'}
+            onclick={handleRollback}
           >
-            Preview
+            退回上一版
           </button>
+
+          {#if activeTask.preview_url}
+            <button
+              class="top-btn top-btn-preview"
+              title="在系统浏览器打开预览"
+              onclick={() =>
+                activeTask?.preview_url &&
+                handleOpenPreview(activeTask.preview_url)}
+            >
+              打开预览 ↗
+            </button>
+          {/if}
         {/if}
 
         <div class="more-wrap">
@@ -1577,24 +1432,13 @@
             >
               <button
                 class="more-item"
-                disabled={!activeTask?.can_rollback || activeTask?.status === 'running'}
-                onclick={() => {
-                  showMoreMenu = false;
-                  handleRollback();
-                }}
-              >
-                <span>退回上一版快照</span>
-                <span class="mono more-kbd">⌘⇧Z</span>
-              </button>
-              <button
-                class="more-item"
                 disabled={!currentDir}
                 onclick={() => {
                   showMoreMenu = false;
                   if (currentDir) handleOpenLocalPath(currentDir);
                 }}
               >
-                <span>在 Finder 打开目录</span>
+                <span>在 Finder 打开项目目录</span>
               </button>
               <button
                 class="more-item"
@@ -1610,50 +1454,34 @@
                 class="more-item"
                 onclick={() => {
                   showMoreMenu = false;
+                  adjustZoom(0.05);
+                }}
+              >
+                <span>放大字号</span>
+                <span class="mono more-kbd">⌘+</span>
+              </button>
+              <button
+                class="more-item"
+                onclick={() => {
+                  showMoreMenu = false;
+                  adjustZoom(-0.05);
+                }}
+              >
+                <span>缩小字号</span>
+                <span class="mono more-kbd">⌘-</span>
+              </button>
+              <button
+                class="more-item"
+                onclick={() => {
+                  showMoreMenu = false;
                   toggleTheme();
                 }}
               >
-                <span>{theme === 'light' ? '切换深色主题' : '切换浅色主题'}</span>
+                <span>{theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}</span>
               </button>
             </div>
           {/if}
         </div>
-
-        {#if !showInspector}
-          <button
-            class="chrome-btn"
-            title={latestTurnSummary
-              ? `查看本轮改动 (${latestTurnSummary.changed_files.length} 个文件)`
-              : '查看改动与 Diff'}
-            aria-label="改动与 Diff"
-            onclick={() => {
-              inspectorTab = 'changes';
-              toggleInspector();
-            }}
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <circle cx="4.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
-              <circle cx="11.5" cy="3.8" r="1.4" stroke="currentColor" stroke-width="1.25" />
-              <circle cx="4.5" cy="12.2" r="1.4" stroke="currentColor" stroke-width="1.25" />
-              <path d="M4.5 5.2v5.6M11.5 5.2c0 2.5-2.5 3-7 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-            </svg>
-            {#if latestTurnSummary && latestTurnSummary.changed_files.length > 0}
-              <span class="chrome-dot"></span>
-            {/if}
-          </button>
-
-          <button
-            class="chrome-btn"
-            title="打开右侧改动面板"
-            aria-label="打开右侧面板"
-            onclick={toggleInspector}
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
-              <path d="M10.2 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
-            </svg>
-          </button>
-        {/if}
       </div>
     </header>
 
@@ -1664,364 +1492,244 @@
       </div>
     {/if}
 
-    <div class="main-body">
-      <div class="chat-column">
-        {#if activeTask || draftDir}
-          <VirtualMessageList
-            {items}
-            hasOlder={nextCursor !== null}
-            taskTitle={activeTask ? activeTask.title : folderName(draftDir!)}
-            projectDir={currentDir ?? ''}
-            createdAt={activeTask?.updated_at ?? Date.now()}
-            isRunning={sending || activeTask?.status === 'running'}
-            canRollback={activeTask?.can_rollback ?? false}
-            onLoadOlder={loadOlderMessages}
-            onApprove={handleApproval}
-            onOpenPreview={handleOpenPreview}
-            onOpenLocalPath={handleOpenLocalPath}
-            onLoadFileDiff={handleLoadFileDiff}
-            onRollback={handleRollback}
-            onQuickPrompt={handleQuickPrompt}
-            onMountedCountChange={(n) => (mountedDomRows = n)}
-          />
-        {:else}
-          <div class="empty-stage">
-            <div class="empty-inner">
-              <div class="empty-glyph" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none">
-                  <path d="M7 18V12M12 18V6M17 18V10" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
-                </svg>
-              </div>
-              <h1 class="empty-h1">AirCursor</h1>
-              <p class="empty-desc">
-                从左侧 Repositories 点一个项目开始，或直接选择任意本地文件夹。
-              </p>
-              <button class="btn-pick-folder" onclick={handlePickFolder}>
-                选择项目文件夹…
-              </button>
-            </div>
-          </div>
-        {/if}
-
-        <!-- Iconic Cursor 3.33 Floating Pill Composer -->
-        <footer class="composer-dock">
-          <div class="composer-col">
-            {#if slashCommands.length > 0}
-              <div class="slash-menu" role="menu">
-                {#each slashCommands as item, idx}
-                  <button
-                    class="slash-item {idx === Math.min(slashIndex, slashCommands.length - 1) ? 'active' : ''}"
-                    onclick={() => item.run()}
-                  >
-                    <span class="slash-cmd mono">{item.cmd}</span>
-                    <span class="slash-desc">{item.desc}</span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
-
-            {#if pendingAttachments.length > 0}
-              <div class="attach-strip">
-                {#each pendingAttachments as att, idx}
-                  <span class="att-pill mono" title={att}>
-                    <span>{folderName(att)}</span>
-                    <button
-                      class="att-remove"
-                      aria-label="移除"
-                      onclick={() =>
-                        (pendingAttachments = pendingAttachments.filter(
-                          (_, i) => i !== idx
-                        ))}
-                    >
-                      ×
-                    </button>
-                  </span>
-                {/each}
-              </div>
-            {/if}
-
-            <!-- Cursor 3.33 2-row pure-white rounded composer card on #F7F7F7 canvas -->
-            <div class="pill-box">
-              <input
-                type="file"
-                multiple
-                hidden
-                bind:this={fileInputEl}
-                onchange={handleFilePick}
-              />
-
-              <textarea
-                bind:this={textareaEl}
-                rows="1"
-                bind:value={draftText}
-                oninput={autoResizeComposer}
-                onpaste={handlePaste}
-                onkeydown={handleKeydown}
-                placeholder={currentDir
-                  ? '交代要做什么，或输入 / 快捷命令…'
-                  : '先选一个项目文件夹，或直接输入开始…'}
-              ></textarea>
-
-              <div class="pill-toolbar">
-                <button
-                  class="pill-plus"
-                  title="附图或选择文件（支持 Cmd+V 粘贴截图）"
-                  aria-label="添加附件"
-                  onclick={() => fileInputEl?.click()}
-                >
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                    <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                  </svg>
-                </button>
-
-                <div class="pill-right">
-                <div class="cli-select-wrap">
-                  <button
-                    class="cli-select-btn"
-                    title={activeTask
-                      ? '切换引擎将在同一项目开启新对话'
-                      : '选择底层 CLI 引擎'}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      showCliMenu = !showCliMenu;
-                    }}
-                  >
-                    <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
-                    <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-                      <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-
-                  {#if showCliMenu}
-                    <div
-                      class="cli-menu"
-                      role="menu"
-                      tabindex="-1"
-                      onclick={(e) => e.stopPropagation()}
-                      onkeydown={(e) => e.key === 'Escape' && (showCliMenu = false)}
-                    >
-                      {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
-                        <button
-                          class="cli-menu-item {currentCliType === c.cli_type ? 'selected' : ''}"
-                          disabled={!c.available}
-                          onclick={() => handleSelectCli(c.cli_type)}
-                        >
-                          <span>{c.label}</span>
-                          <span class="mono cli-mb">
-                            {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
-                          </span>
-                        </button>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-
-                {#if activeTask?.status === 'running'}
-                  <button
-                    class="pill-send pill-stop"
-                    title="停止执行"
-                    aria-label="停止"
-                    onclick={handleStop}
-                  >
-                    <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
-                      <rect x="2.5" y="2.5" width="9" height="9" rx="1.6" />
-                    </svg>
-                  </button>
-                {:else}
-                  <button
-                    class="pill-send"
-                    title={sending ? '正在启动…' : '发送 (Enter)'}
-                    aria-label="发送"
-                    disabled={sending || !draftText.trim()}
-                    onclick={handleSend}
-                  >
-                    <svg viewBox="0 0 14 14" width="13" height="13" fill="none">
-                      <path d="M7 11.2V2.8M3.4 6.2L7 2.6l3.6 3.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                {/if}
-              </div>
-              </div>
-            </div>
-
-            <div class="composer-foot">
-              <button
-                class="foot-dir mono"
-                title="点击切换项目文件夹"
-                onclick={handlePickFolder}
-              >
-                {currentDir ? folderName(currentDir) : 'Local'} ⌄
-              </button>
-
-              <div class="ring-wrap">
-                {#if showMetricsPopover}
-                  <div
-                    class="metrics-popover mono"
-                    role="dialog"
-                    tabindex="-1"
-                    onclick={(e) => e.stopPropagation()}
-                    onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
-                  >
-                    <div class="mp-row mp-head">
-                      <span>物理内存</span>
-                      <span class="mp-green">{metrics.total_mb} MB</span>
-                    </div>
-                    <div class="mp-row">
-                      <span>壳 / CLI({metrics.active_clis})</span>
-                      <span>{metrics.app_mb}M + {metrics.cli_mb}M</span>
-                    </div>
-                    <div class="mp-row">
-                      <span>对比 Codex 桌面端</span>
-                      <span class="mp-green">省 {savedPercent}%</span>
-                    </div>
-                    <div class="mp-row">
-                      <span>挂载 DOM 行</span>
-                      <span>{mountedDomRows} / {totalCount || items.length}</span>
-                    </div>
-                  </div>
-                {/if}
-
-                <button
-                  class="mem-ring-btn"
-                  title={`真实物理内存 ${metrics.total_mb} MB · 省 ${savedPercent}%（点击看详情）`}
-                  aria-label="内存与性能监控"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    showMetricsPopover = !showMetricsPopover;
-                  }}
-                >
-                  {#if sending}
-                    <span class="foot-right mono">启动中…</span>
-                  {:else}
-                    <svg class="mem-ring" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-                      <circle cx="8" cy="8" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="1.5" />
-                      <circle
-                        cx="8"
-                        cy="8"
-                        r="5.5"
-                        fill="none"
-                        stroke="var(--text-muted)"
-                        stroke-width="1.5"
-                        stroke-dasharray="34.56"
-                        stroke-dashoffset={Math.max(4, 34.56 * (1 - Math.min(1, metrics.total_mb / CODEX_DESKTOP_BASELINE_MB)))}
-                        stroke-linecap="round"
-                        transform="rotate(-90 8 8)"
-                      />
-                    </svg>
-                  {/if}
-                </button>
-              </div>
-            </div>
-          </div>
-        </footer>
-      </div>
-    </div>
-  </main>
-
-  <!-- Full-Height Cursor 3.33 Right Pane (#FFFFFF) with its own Topbar Tabs -->
-  {#if showInspector}
-    <aside class="inspector-pane">
-      <header class="inspector-chrome" data-tauri-drag-region>
-        <div class="inspector-tabs">
-          <button
-            class="insp-tab {inspectorTab === 'changes' ? 'active' : ''}"
-            onclick={() => (inspectorTab = 'changes')}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <circle cx="4.5" cy="3.8" r="1.35" stroke="currentColor" stroke-width="1.25" />
-              <circle cx="11.5" cy="3.8" r="1.35" stroke="currentColor" stroke-width="1.25" />
-              <circle cx="4.5" cy="12.2" r="1.35" stroke="currentColor" stroke-width="1.25" />
-              <path d="M4.5 5.2v5.6M11.5 5.2c0 2.5-2.5 3-7 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-            </svg>
-            <span>Changes</span>
-          </button>
-          <button
-            class="insp-tab {inspectorTab === 'summary' ? 'active' : ''}"
-            onclick={() => (inspectorTab = 'summary')}
-          >
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path d="M3 4.5h10M3 8h7.5M3 11.5h5.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-            </svg>
-            <span>Summary</span>
-          </button>
-        </div>
-
-        <div class="inspector-actions">
-          {#if activeTask?.can_rollback && activeTask.status !== 'running'}
-            <button class="insp-btn" onclick={handleRollback}>退回</button>
-          {/if}
-          <button
-            class="chrome-btn is-on"
-            title="收起右侧面板"
-            aria-label="收起右侧面板"
-            onclick={() => (showInspector = false)}
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
-              <path d="M10.2 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
-            </svg>
-          </button>
-        </div>
-      </header>
-
-      <div class="inspector-subbar">
-        <span class="inspector-title">
-          {inspectorTab === 'changes'
-            ? `Changes${latestTurnSummary ? ` · ${latestTurnSummary.changed_files.length}` : ''}`
-            : 'Turn Summary'}
-        </span>
-      </div>
-
-      <div class="inspector-body">
-        {#if !latestTurnSummary}
-          <div class="inspector-empty">本轮还没有文件改动记录</div>
-        {:else if inspectorTab === 'summary'}
-          <div class="inspector-summary">
-            {latestTurnSummary.plain_summary || '本轮已完成。'}
-          </div>
-          {#if latestTurnSummary.preview_url}
-            <button
-              class="insp-open-preview"
-              onclick={() => handleOpenPreview(latestTurnSummary.preview_url!)}
-            >
-              在浏览器打开预览 ↗
+    {#if activeTask}
+      <VirtualMessageList
+        {items}
+        hasOlder={nextCursor !== null}
+        taskTitle={activeTask.title}
+        projectDir={activeTask.project_dir}
+        createdAt={activeTask.updated_at}
+        isRunning={sending || activeTask.status === 'running'}
+        canRollback={activeTask.can_rollback}
+        onLoadOlder={loadOlderMessages}
+        onApprove={handleApproval}
+        onOpenPreview={handleOpenPreview}
+        onOpenLocalPath={handleOpenLocalPath}
+        onLoadFileDiff={handleLoadFileDiff}
+        onRollback={handleRollback}
+        onQuickPrompt={handleQuickPrompt}
+        onMountedCountChange={(n) => (mountedDomRows = n)}
+      />
+    {:else}
+      <!-- First-Class Multi-CLI Draft Stage -->
+      <div class="draft-stage">
+        <div class="draft-inner">
+          <div class="draft-dir-row">
+            <button class="draft-dir-pill mono" onclick={handlePickFolder}>
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+              </svg>
+              <span>{draftDir ? folderName(draftDir) : '选择项目文件夹'}</span>
+              <span class="chev">⌄</span>
             </button>
-          {/if}
-        {:else}
-          <div class="inspector-files mono">
-            {#each latestTurnSummary.changed_files as file}
+          </div>
+
+          <h1 class="draft-title">今天想让 Agent 干什么？</h1>
+
+          <!-- Multi-CLI Engine Picker: First-Class AirCursor Control -->
+          <div class="cli-pills" role="radiogroup" aria-label="选择底层 CLI 引擎">
+            {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
               <button
-                class="insp-file-row {inspectorSelectedPath === file.path ? 'active' : ''}"
-                onclick={() => selectInspectorFile(file.path)}
+                class="cli-pill {selectedCli === c.cli_type ? 'selected' : ''}"
+                disabled={!c.available}
+                onclick={() => (selectedCli = c.cli_type)}
               >
-                <span class="insp-mark">M</span>
-                <span class="insp-path" title={file.path}>{file.path}</span>
-                {#if file.additions !== null || file.deletions !== null}
-                  <span class="insp-stats">
-                    {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
-                    {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
-                  </span>
-                {/if}
+                <span class="cli-dot cli-dot-{c.cli_type}"></span>
+                <span class="cli-pill-name">{c.label}</span>
+                <span class="cli-pill-mb mono">
+                  {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
+                </span>
               </button>
             {/each}
           </div>
 
-          {#if inspectorSelectedPath}
-            <div class="inspector-diff">
-              <div class="insp-diff-head mono">{inspectorSelectedPath}</div>
-              {#if inspectorDiffLoading}
-                <div class="inspector-empty">加载差异中…</div>
-              {:else if inspectorDiffError}
-                <div class="inspector-empty">{inspectorDiffError}</div>
-              {:else if inspectorDiffText}
-                <pre class="insp-diff-pre mono">{#each inspectorDiffText.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
+          <div class="draft-prompts">
+            <button
+              class="draft-chip"
+              onclick={() =>
+                handleQuickPrompt('先用人话告诉我这个项目现在有什么功能，顺便看看有没有明显问题')}
+            >
+              用人话梳理项目现状 ↗
+            </button>
+            <button
+              class="draft-chip"
+              onclick={() =>
+                handleQuickPrompt('检查项目有没有报错或跑不起来的地方，直接修好并验证')}
+            >
+              排查报错并直接修好 ↗
+            </button>
+            <button
+              class="draft-chip"
+              onclick={() =>
+                handleQuickPrompt('帮我启动本地开发预览，并把可以直接点开的网址发给我')}
+            >
+              启动本地预览发我链接 ↗
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    <!-- Cursor 3.33 Pure-White 2-Row Composer Card -->
+    <footer class="composer-dock">
+      <div class="composer-col">
+        {#if slashCommands.length > 0}
+          <div class="slash-menu" role="menu">
+            {#each slashCommands as item, idx}
+              <button
+                class="slash-item {idx === Math.min(slashIndex, slashCommands.length - 1) ? 'active' : ''}"
+                onclick={() => item.run()}
+              >
+                <span class="slash-cmd mono">{item.cmd}</span>
+                <span class="slash-desc">{item.desc}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if pendingAttachments.length > 0}
+          <div class="attach-strip">
+            {#each pendingAttachments as att, idx}
+              <span class="att-pill mono" title={att}>
+                <span>{folderName(att)}</span>
+                <button
+                  class="att-remove"
+                  aria-label="移除"
+                  onclick={() =>
+                    (pendingAttachments = pendingAttachments.filter(
+                      (_, i) => i !== idx
+                    ))}
+                >
+                  ×
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="pill-box">
+          <input
+            type="file"
+            multiple
+            hidden
+            bind:this={fileInputEl}
+            onchange={handleFilePick}
+          />
+
+          <textarea
+            bind:this={textareaEl}
+            rows="1"
+            bind:value={draftText}
+            oninput={autoResizeComposer}
+            onpaste={handlePaste}
+            onkeydown={handleKeydown}
+            placeholder={currentDir
+              ? '用人话交代要改什么（支持 Cmd+V 贴截图，输入 / 查看快捷命令）…'
+              : '先选一个项目文件夹，再交代要改什么…'}
+          ></textarea>
+
+          <div class="pill-toolbar">
+            <div class="pill-left">
+              <button
+                class="pill-plus"
+                title="附图或选择文件（也支持 Cmd+V 粘贴截图）"
+                aria-label="添加附件"
+                onclick={() => fileInputEl?.click()}
+              >
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
+
+              <button
+                class="dir-chip mono"
+                title={activeTask ? '在 Finder 中打开当前目录' : '切换项目文件夹'}
+                onclick={() =>
+                  activeTask
+                    ? handleOpenLocalPath(activeTask.project_dir)
+                    : handlePickFolder()}
+              >
+                {currentDir ? folderName(currentDir) : '选择目录'}
+                {#if !activeTask}<span class="chev">⌄</span>{/if}
+              </button>
+            </div>
+
+            <div class="pill-right">
+              <div class="cli-select-wrap">
+                <button
+                  class="cli-select-btn"
+                  title={activeTask
+                    ? '切换引擎将在同一项目新建任务'
+                    : '切换底层 CLI 引擎'}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    showCliMenu = !showCliMenu;
+                  }}
+                >
+                  <span class="cli-dot cli-dot-{currentCliType}"></span>
+                  <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
+                  <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                    <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+
+                {#if showCliMenu}
+                  <div
+                    class="cli-menu"
+                    role="menu"
+                    tabindex="-1"
+                    onclick={(e) => e.stopPropagation()}
+                    onkeydown={(e) => e.key === 'Escape' && (showCliMenu = false)}
+                  >
+                    {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
+                      <button
+                        class="cli-menu-item {currentCliType === c.cli_type ? 'selected' : ''}"
+                        disabled={!c.available}
+                        onclick={() => handleSelectCli(c.cli_type)}
+                      >
+                        <span class="cli-menu-left">
+                          <span class="cli-dot cli-dot-{c.cli_type}"></span>
+                          <span>{c.label}</span>
+                        </span>
+                        <span class="mono cli-mb">
+                          {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
+                        </span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
+              {#if activeTask?.status === 'running'}
+                <button
+                  class="pill-send pill-stop"
+                  title="停止执行"
+                  aria-label="停止"
+                  onclick={handleStop}
+                >
+                  <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
+                    <rect x="2.5" y="2.5" width="9" height="9" rx="1.6" />
+                  </svg>
+                </button>
+              {:else}
+                <button
+                  class="pill-send"
+                  title={sending ? '正在启动…' : '发送 (Enter)'}
+                  aria-label="发送"
+                  disabled={sending || !draftText.trim()}
+                  onclick={handleSend}
+                >
+                  <svg viewBox="0 0 14 14" width="13" height="13" fill="none">
+                    <path d="M7 11.2V2.8M3.4 6.2L7 2.6l3.6 3.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
               {/if}
             </div>
-          {/if}
-        {/if}
+          </div>
+        </div>
       </div>
-    </aside>
-  {/if}
+    </footer>
+  </main>
 
   {#if showPalette}
     <div
@@ -2057,7 +1765,7 @@
           type="text"
           bind:value={paletteQuery}
           oninput={() => (paletteIndex = 0)}
-          placeholder="搜索对话、项目仓库或操作…"
+          placeholder="搜索活跃任务、本地项目或快捷操作…"
         />
         <div class="palette-list">
           {#if paletteItems.length === 0}
@@ -2090,8 +1798,9 @@
     background: var(--bg-canvas);
   }
 
+  /* Sidebar: Cursor 3.33 #EFEFEF / #141414 */
   .sidebar {
-    width: 248px;
+    width: 256px;
     flex-shrink: 0;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
@@ -2142,22 +1851,10 @@
     gap: 14px;
   }
 
-  .search-wrap input {
-    width: 100%;
-    padding: 6px 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    color: var(--text-primary);
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
-    outline: none;
-  }
-
   .nav-actions {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 6px;
   }
 
   .nav-row {
@@ -2171,17 +1868,12 @@
     color: var(--text-primary);
     font-size: var(--fs-base);
     line-height: var(--lh-base);
-    letter-spacing: var(--ls-base);
-    font-weight: 400;
+    font-weight: 450;
   }
 
-  .nav-row:hover {
+  .nav-row:hover,
+  .nav-row.is-active-draft {
     background: var(--bg-surface-hover);
-  }
-
-  .nav-row.is-draft {
-    background: var(--bg-surface-hover);
-    font-weight: 500;
   }
 
   .nav-row svg {
@@ -2189,15 +1881,36 @@
     flex-shrink: 0;
   }
 
-  .nav-waiting {
+  .nav-kbd {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .waiting-banner {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--amber-border);
+    background: var(--bg-approval);
     color: var(--amber);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--fs-sm);
     font-weight: 500;
+  }
+
+  .waiting-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
   }
 
   .side-section {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
   }
 
   .section-head {
@@ -2211,6 +1924,24 @@
     letter-spacing: var(--ls-xs);
     font-weight: 500;
     color: var(--text-muted);
+  }
+
+  .section-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    padding: 0;
+  }
+
+  .section-toggle:hover {
+    color: var(--text-primary);
+  }
+
+  .section-chev {
+    font-size: 10px;
   }
 
   .section-add {
@@ -2228,193 +1959,80 @@
     color: var(--text-primary);
   }
 
-  .repo-tree {
+  /* Agent-First Task Cards */
+  .agent-list {
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
 
-  .repo-group {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .repo-row {
-    width: 100%;
-    height: 31px;
-    padding: 0 7px 0 8px;
-    border-radius: var(--radius-md);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
-    letter-spacing: var(--ls-base);
-    font-weight: 400;
-    color: var(--text-primary);
-    cursor: pointer;
-    position: relative;
-    text-align: left;
-  }
-
-  .repo-empty-hint {
-    padding: 4px 8px 6px;
-    text-align: left;
+  .side-muted {
+    padding: 8px 9px;
     font-size: var(--fs-sm);
-    color: var(--text-muted);
-    border-radius: var(--radius-sm);
-  }
-
-  .repo-empty-hint:hover {
-    color: var(--text-primary);
-    background: var(--bg-surface-hover);
-  }
-
-  .footer-right-btns {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .chrome-btn.is-filter-on {
-    color: var(--accent);
-  }
-
-  .repo-row:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .repo-row.active {
-    background: var(--bg-active);
-    color: var(--text-primary);
-  }
-
-  .repo-icon-slot {
-    width: 15px;
-    height: 15px;
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-muted);
-    flex-shrink: 0;
-  }
-
-  .icon-chevron {
-    display: none;
-  }
-
-  .repo-row:hover .icon-folder.swap-on-hover {
-    display: none;
-  }
-
-  .repo-row:hover .icon-chevron {
-    display: inline-block;
-    color: var(--text-primary);
-  }
-
-  .repo-count {
-    font-size: 11px;
     color: var(--text-faint);
-    padding-right: 2px;
   }
 
-  .repo-badge {
-    margin-right: 2px;
-  }
-
-  .repo-new-btn {
-    display: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-    color: var(--text-secondary);
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .repo-row:hover .repo-count,
-  .repo-row:hover .repo-badge {
-    display: none;
-  }
-
-  .repo-row:hover .repo-new-btn {
-    display: inline-flex;
-  }
-
-  .repo-new-btn:hover {
-    background: var(--bg-active);
-    color: var(--text-primary);
-  }
-
-  /* Indented nested Agent Threads under each Repository (pure Cursor whitespace) */
-  .thread-children {
-    margin-left: 14px;
-    padding-left: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    margin-bottom: 4px;
-  }
-
-  .thread-row {
-    width: 100%;
-    height: 31px;
-    padding: 0 7px 0 8px;
+  .agent-card {
+    padding: 7px 9px;
     border-radius: var(--radius-md);
     display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
-    font-weight: 400;
-    color: var(--text-secondary);
+    flex-direction: column;
+    gap: 3px;
     cursor: pointer;
     position: relative;
-    text-align: left;
   }
 
-  .thread-row:hover {
+  .agent-card:hover {
     background: var(--bg-surface-hover);
-    color: var(--text-primary);
   }
 
-  .thread-row.active {
+  .agent-card.active {
     background: var(--bg-active);
-    color: var(--text-primary);
-    font-weight: 500;
   }
 
-  .is-draft-row {
+  .is-draft-card .row-label {
     font-style: italic;
+    color: var(--text-secondary);
   }
 
-  .thread-status {
-    width: 13px;
-    height: 13px;
-    display: inline-flex;
+  .agent-row-1 {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    color: var(--text-muted);
-    flex-shrink: 0;
+    gap: 7px;
+    min-width: 0;
   }
 
-  .row-badge-wait {
+  .agent-row-2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 14px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .agent-dir {
     font-size: 11px;
-    font-weight: 500;
-    color: var(--amber);
-    flex-shrink: 0;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .row-label {
     flex: 1;
     min-width: 0;
+    font-size: var(--fs-base);
+    line-height: 19px;
+    font-weight: 450;
+    color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .agent-card.active .row-label {
+    font-weight: 500;
   }
 
   .row-rename {
@@ -2427,6 +2045,13 @@
     color: var(--text-primary);
     font-size: var(--fs-sm);
     outline: none;
+  }
+
+  .row-wait {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--amber);
+    flex-shrink: 0;
   }
 
   .row-time {
@@ -2448,18 +2073,108 @@
     flex-shrink: 0;
   }
 
-  .thread-row:hover .row-time,
-  .thread-row:hover .row-badge-wait {
+  .agent-card:hover .row-time,
+  .agent-card:hover .row-wait {
     display: none;
   }
 
-  .thread-row:hover .row-close {
+  .agent-card:hover .row-close {
     display: inline-flex;
   }
 
   .row-close:hover {
     background: var(--bg-error);
     color: var(--red);
+  }
+
+  /* CLI Identity Badges (Subtle, tasteful, unmistakable) */
+  .cli-tag {
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .cli-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .cli-dot-codex {
+    background: #10a37f;
+  }
+
+  .cli-dot-claude {
+    background: #d97757;
+  }
+
+  .cli-dot-agy {
+    background: #4285f4;
+  }
+
+  .cli-dot-grok_build {
+    background: var(--text-muted);
+  }
+
+  /* Quick-Launch Local Projects */
+  .repo-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .repo-row {
+    width: 100%;
+    height: 29px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
+    text-align: left;
+  }
+
+  .repo-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .repo-row .row-label {
+    font-size: var(--fs-sm);
+    font-weight: 400;
+    color: inherit;
+  }
+
+  .repo-icon {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .repo-plus {
+    opacity: 0;
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+
+  .repo-row:hover .repo-plus {
+    opacity: 1;
+  }
+
+  .repo-more {
+    padding: 4px 9px;
+    text-align: left;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .repo-more:hover {
+    color: var(--text-primary);
   }
 
   .dot {
@@ -2469,9 +2184,14 @@
     flex-shrink: 0;
   }
 
+  .dot-draft {
+    border: 1.5px solid var(--text-muted);
+    background: transparent;
+  }
+
   .dot-idle {
-    width: 5px;
-    height: 5px;
+    width: 6px;
+    height: 6px;
     background: var(--text-faint);
   }
 
@@ -2491,9 +2211,10 @@
     background: var(--red);
   }
 
+  /* Honest AirCursor Memory Footer */
   .sidebar-footer {
     height: 44px;
-    padding: 0 10px 6px 12px;
+    padding: 0 10px 6px 10px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2501,41 +2222,28 @@
     position: relative;
   }
 
-  .footer-profile {
+  .mem-status {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 4px 7px 4px 4px;
+    gap: 6px;
+    padding: 4px 8px;
     border-radius: var(--radius-md);
     color: var(--text-primary);
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
   }
 
-  .footer-profile:hover {
+  .mem-status:hover {
     background: var(--bg-surface-hover);
   }
 
-  .avatar-dot {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--send-bg);
-    color: var(--send-fg);
-    font-size: 11px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .profile-name {
+  .mem-num {
+    font-size: 12px;
     font-weight: 500;
+    color: var(--text-primary);
   }
 
-  .profile-mem {
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
+  .mem-saved {
+    font-size: 11.5px;
+    color: var(--green);
   }
 
   .metrics-popover {
@@ -2543,15 +2251,15 @@
     left: 10px;
     right: 10px;
     bottom: 48px;
-    padding: 9px 11px;
+    padding: 10px 12px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);
     background: var(--bg-composer);
-    box-shadow: var(--composer-shadow);
+    box-shadow: var(--float-shadow);
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: var(--fs-xs);
+    gap: 5px;
+    font-size: 11.5px;
     color: var(--text-secondary);
     z-index: 30;
   }
@@ -2565,7 +2273,7 @@
   .mp-head {
     color: var(--text-primary);
     font-weight: 600;
-    padding-bottom: 4px;
+    padding-bottom: 5px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -2573,6 +2281,7 @@
     color: var(--green);
   }
 
+  /* Main Pane */
   .main-pane {
     flex: 1;
     min-width: 0;
@@ -2605,25 +2314,18 @@
   }
 
   .active-tab-pill {
-    height: 32px;
-    padding: 0 12px;
+    height: 30px;
+    padding: 0 11px;
     border-radius: 9px;
     background: var(--bg-pill-tab);
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
-    letter-spacing: var(--ls-base);
+    font-size: var(--fs-sm);
     font-weight: 500;
     min-width: 0;
-    max-width: min(340px, 100%);
-  }
-
-  .active-tab-pill svg {
-    color: var(--text-muted);
-    flex-shrink: 0;
+    max-width: min(380px, 100%);
   }
 
   .tab-pill-title {
@@ -2639,23 +2341,70 @@
     flex-shrink: 0;
   }
 
-  .text-action {
-    height: 26px;
-    padding: 0 9px;
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-base);
+  .top-btn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-sm);
     color: var(--text-secondary);
   }
 
-  .text-action:hover:not(:disabled),
-  .text-action.is-on {
+  .top-btn:hover:not(:disabled) {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
-  .text-action-accent {
+  .top-btn-preview {
+    background: var(--bg-summary);
     color: var(--green);
     font-weight: 500;
+  }
+
+  .top-btn-preview:hover {
+    background: var(--green-solid);
+    color: #ffffff;
+  }
+
+  .more-wrap {
+    position: relative;
+  }
+
+  .more-menu {
+    position: absolute;
+    right: 0;
+    top: 32px;
+    min-width: 196px;
+    padding: 4px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-composer);
+    box-shadow: var(--float-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    z-index: 40;
+  }
+
+  .more-item {
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--fs-sm);
+    color: var(--text-primary);
+    text-align: left;
+  }
+
+  .more-item:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
+
+  .more-kbd {
+    font-size: 11px;
+    color: var(--text-muted);
   }
 
   .error-strip {
@@ -2678,75 +2427,116 @@
     font-size: 15px;
   }
 
-  .summary-strip {
-    padding: 0 28px 10px;
-  }
-
-  .summary-strip-inner {
-    max-width: var(--stream-max-width);
-    margin: 0 auto;
-    padding: 8px 12px;
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
-    font-size: var(--fs-sm);
-    color: var(--text-secondary);
-  }
-
-  .empty-stage {
+  /* First-Class Multi-CLI Draft Stage */
+  .draft-stage {
     flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px;
+    padding: 24px 28px;
   }
 
-  .empty-inner {
-    max-width: 380px;
-    text-align: center;
+  .draft-inner {
+    width: 100%;
+    max-width: 580px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    text-align: center;
+    gap: 16px;
   }
 
-  .empty-glyph {
-    color: var(--text-muted);
+  .draft-dir-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--bg-composer);
+    border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
   }
 
-  .empty-h1 {
-    font-size: var(--fs-xl);
-    line-height: var(--lh-xl);
+  .draft-dir-pill:hover {
+    color: var(--text-primary);
+    border-color: var(--border-focus);
+  }
+
+  .draft-title {
+    font-size: 22px;
+    line-height: 28px;
     font-weight: 600;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
   }
 
-  .empty-desc {
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
+  .cli-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .cli-pill {
+    padding: 7px 13px;
+    border-radius: 10px;
+    background: var(--bg-composer);
+    border: 1px solid var(--border-strong);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
+  }
+
+  .cli-pill:hover:not(:disabled) {
+    border-color: var(--border-focus);
+    color: var(--text-primary);
+  }
+
+  .cli-pill.selected {
+    border-color: var(--text-primary);
+    color: var(--text-primary);
+    font-weight: 500;
+    box-shadow: var(--composer-shadow);
+  }
+
+  .cli-pill-mb {
+    font-size: 11px;
     color: var(--text-muted);
   }
 
-  .btn-pick-folder {
-    margin-top: 6px;
-    padding: 7px 15px;
+  .draft-prompts {
+    margin-top: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .draft-chip {
+    padding: 6px 12px;
     border-radius: 999px;
-    background: var(--send-bg);
-    color: var(--send-fg);
-    font-size: var(--fs-base);
-    font-weight: 500;
+    background: var(--bg-composer);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: var(--fs-sm);
   }
 
-  .btn-pick-folder:hover {
-    background: var(--send-hover);
+  .draft-chip:hover {
+    border-color: var(--border-strong);
+    color: var(--text-primary);
   }
 
+  /* Pure-White 2-Row Composer Card */
   .composer-dock {
-    padding: 6px 28px 14px;
+    padding: 6px 28px 18px;
     flex-shrink: 0;
   }
 
   .composer-col {
-    max-width: var(--stream-max-width);
+    max-width: 720px;
     margin: 0 auto;
     width: 100%;
     display: flex;
@@ -2758,7 +2548,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 0 8px;
+    padding: 0 4px;
   }
 
   .att-pill {
@@ -2767,7 +2557,7 @@
     gap: 5px;
     padding: 2px 8px;
     border-radius: 999px;
-    background: var(--bg-surface);
+    background: var(--bg-composer);
     border: 1px solid var(--border);
     color: var(--text-secondary);
     font-size: var(--fs-xs);
@@ -2779,16 +2569,38 @@
     font-size: 13px;
   }
 
-  /* Cursor 3.33 calm 2-row pure-white rounded composer card */
   .pill-box {
     background: var(--bg-composer);
     border: 1px solid var(--border-strong);
     border-radius: 16px;
     box-shadow: var(--composer-shadow);
-    padding: 11px 10px 9px 12px;
+    padding: 12px 10px 9px 12px;
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .pill-box:focus-within {
+    border-color: var(--border-focus);
+  }
+
+  .pill-box textarea {
+    width: 100%;
+    height: 24px;
+    max-height: 168px;
+    resize: none;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--fs-lg);
+    line-height: 24px;
+    letter-spacing: var(--ls-lg);
+    padding: 0 2px;
+  }
+
+  .pill-box textarea::placeholder {
+    color: var(--text-faint);
   }
 
   .pill-toolbar {
@@ -2798,11 +2610,156 @@
     gap: 8px;
   }
 
+  .pill-left,
+  .pill-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pill-plus {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--bg-btn-subtle);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .pill-plus:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .dir-chip {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+  }
+
+  .dir-chip:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .chev {
+    font-size: 11px;
+  }
+
+  .cli-select-wrap {
+    position: relative;
+  }
+
+  .cli-select-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
+  }
+
+  .cli-select-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .cli-menu {
+    position: absolute;
+    right: 0;
+    bottom: 34px;
+    min-width: 184px;
+    padding: 4px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-composer);
+    box-shadow: var(--float-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    z-index: 40;
+  }
+
+  .cli-menu-item {
+    width: 100%;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--fs-sm);
+    color: var(--text-primary);
+    text-align: left;
+  }
+
+  .cli-menu-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .cli-menu-item:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
+
+  .cli-menu-item.selected {
+    background: var(--bg-active);
+    font-weight: 500;
+  }
+
+  .cli-mb {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .pill-send {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--send-bg);
+    color: var(--send-fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .pill-send:disabled {
+    opacity: 1;
+    background: var(--send-disabled-bg);
+    color: var(--send-disabled-fg);
+  }
+
+  .pill-send:hover:not(:disabled) {
+    background: var(--send-hover);
+  }
+
+  .pill-stop {
+    background: var(--red-solid);
+    color: #ffffff;
+  }
+
+  .pill-stop:hover {
+    background: var(--red-solid-hover);
+  }
+
+  /* Slash Command Menu */
   .slash-menu {
     background: var(--bg-composer);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
-    box-shadow: var(--composer-shadow);
+    box-shadow: var(--float-shadow);
     padding: 4px;
     display: flex;
     flex-direction: column;
@@ -2836,7 +2793,7 @@
     color: var(--text-secondary);
   }
 
-  /* Cmd+K Quick Switcher Modal (zero blur) */
+  /* Cmd+K Palette */
   .palette-backdrop {
     position: fixed;
     inset: 0;
@@ -2928,483 +2885,5 @@
     font-size: 11.5px;
     color: var(--text-muted);
     flex-shrink: 0;
-  }
-
-  .pill-box:focus-within {
-    border-color: var(--border-focus);
-  }
-
-  .pill-plus {
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    background: var(--bg-btn-subtle);
-    color: var(--text-secondary);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .pill-plus:hover {
-    background: var(--bg-active);
-    color: var(--text-primary);
-  }
-
-  .pill-box textarea {
-    flex: 1;
-    min-width: 0;
-    height: 24px;
-    max-height: 168px;
-    resize: none;
-    border: none;
-    outline: none;
-    background: transparent;
-    color: var(--text-primary);
-    font-size: var(--fs-lg);
-    line-height: 24px;
-    letter-spacing: var(--ls-lg);
-    padding: 0 2px;
-  }
-
-  .pill-box textarea::placeholder {
-    color: var(--text-faint);
-  }
-
-  .pill-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .cli-select-wrap {
-    position: relative;
-  }
-
-  .cli-select-btn {
-    height: 26px;
-    padding: 0 8px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
-    letter-spacing: var(--ls-sm);
-    color: var(--text-secondary);
-  }
-
-  .cli-select-btn:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .cli-menu {
-    position: absolute;
-    right: 0;
-    bottom: 34px;
-    min-width: 174px;
-    padding: 4px;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    box-shadow: var(--composer-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    z-index: 40;
-  }
-
-  .cli-menu-item {
-    width: 100%;
-    padding: 6px 9px;
-    border-radius: var(--radius-sm);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: var(--fs-sm);
-    color: var(--text-primary);
-    text-align: left;
-  }
-
-  .cli-menu-item:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
-  }
-
-  .cli-menu-item.selected {
-    background: var(--bg-active);
-    font-weight: 500;
-  }
-
-  .cli-mb {
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
-  }
-
-  .pill-send {
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
-    background: var(--send-bg);
-    color: var(--send-fg);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .pill-send:disabled {
-    opacity: 1;
-    background: var(--send-disabled-bg);
-    color: var(--send-disabled-fg);
-  }
-
-  .pill-send:hover:not(:disabled) {
-    background: var(--send-hover);
-  }
-
-  .pill-stop {
-    background: var(--red-solid);
-    color: #ffffff;
-  }
-
-  .pill-stop:hover {
-    background: var(--red-solid-hover);
-  }
-
-  .composer-foot {
-    padding: 0 8px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .foot-dir {
-    padding: 2px 6px;
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-xs);
-    color: var(--text-muted);
-  }
-
-  .foot-dir:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .ring-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .mem-ring-btn {
-    padding: 2px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .mem-ring-btn:hover {
-    background: var(--bg-surface-hover);
-  }
-
-  .ring-wrap .metrics-popover {
-    left: auto;
-    right: 0;
-    bottom: 26px;
-    width: 230px;
-  }
-
-  .main-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .chat-column {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .more-wrap {
-    position: relative;
-  }
-
-  .more-menu {
-    position: absolute;
-    right: 0;
-    top: 32px;
-    min-width: 196px;
-    padding: 4px;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    box-shadow: var(--composer-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    z-index: 40;
-  }
-
-  .more-item {
-    width: 100%;
-    padding: 6px 10px;
-    border-radius: var(--radius-sm);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    font-size: var(--fs-sm);
-    color: var(--text-primary);
-    text-align: left;
-  }
-
-  .more-item:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
-  }
-
-  .more-kbd {
-    font-size: 11px;
-    color: var(--text-muted);
-  }
-
-  .chrome-btn {
-    position: relative;
-  }
-
-  .chrome-dot {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--green);
-  }
-
-  /* Full-Height Cursor 3.33 Right Pane (#FFFFFF) */
-  .inspector-pane {
-    width: 390px;
-    flex-shrink: 0;
-    border-left: 1px solid var(--border);
-    background: var(--bg-right-pane);
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-height: 0;
-  }
-
-  .inspector-chrome {
-    height: var(--chrome-height);
-    padding: 0 12px 0 10px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-shrink: 0;
-    user-select: none;
-  }
-
-  .inspector-tabs {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .insp-tab {
-    height: 30px;
-    padding: 0 11px;
-    border-radius: 8px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-  }
-
-  .insp-tab:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .insp-tab.active {
-    background: var(--bg-pill-tab);
-    color: var(--text-primary);
-    font-weight: 500;
-  }
-
-  .inspector-subbar {
-    height: 36px;
-    padding: 0 14px;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    flex-shrink: 0;
-  }
-
-  .insp-open-preview {
-    align-self: flex-start;
-    padding: 5px 11px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--green-border);
-    background: var(--bg-summary);
-    color: var(--green);
-    font-size: var(--fs-sm);
-    font-weight: 500;
-  }
-
-  .inspector-title {
-    font-size: var(--fs-sm);
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .inspector-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .insp-btn {
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-strong);
-    font-size: var(--fs-xs);
-    color: var(--text-secondary);
-  }
-
-  .insp-btn:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .inspector-body {
-    flex: 1;
-    overflow-y: auto;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .inspector-empty {
-    padding: 24px 8px;
-    text-align: center;
-    font-size: var(--fs-sm);
-    color: var(--text-muted);
-  }
-
-  .inspector-summary {
-    padding: 8px 10px;
-    border-radius: var(--radius-md);
-    background: var(--bg-surface);
-    font-size: var(--fs-sm);
-    color: var(--text-secondary);
-    line-height: 1.5;
-  }
-
-  .inspector-files {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .insp-file-row {
-    width: 100%;
-    padding: 5px 8px;
-    border-radius: var(--radius-sm);
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    text-align: left;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .insp-file-row:hover,
-  .insp-file-row.active {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
-  .insp-mark {
-    color: var(--amber);
-    font-weight: 600;
-  }
-
-  .insp-path {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .insp-stats {
-    display: inline-flex;
-    gap: 4px;
-    font-size: 11px;
-    flex-shrink: 0;
-  }
-
-  .stat-add {
-    color: var(--green);
-  }
-
-  .stat-del {
-    color: var(--red);
-  }
-
-  .inspector-diff {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-code);
-    overflow: hidden;
-  }
-
-  .insp-diff-head {
-    padding: 5px 9px;
-    border-bottom: 1px solid var(--border);
-    font-size: 11.5px;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .insp-diff-pre {
-    padding: 8px 0;
-    font-size: 11.5px;
-    line-height: 1.48;
-    overflow: auto;
-    max-height: 360px;
-    white-space: pre;
-    color: var(--text-secondary);
-  }
-
-  .diff-line {
-    display: inline-block;
-    min-width: 100%;
-    padding: 0 9px;
-  }
-
-  .dl-add {
-    background: var(--diff-add-bg);
-    color: var(--green);
-  }
-
-  .dl-del {
-    background: var(--diff-del-bg);
-    color: var(--red);
-  }
-
-  .dl-hunk {
-    background: var(--diff-hunk-bg);
-    color: var(--accent);
   }
 </style>
