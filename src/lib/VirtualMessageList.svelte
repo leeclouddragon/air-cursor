@@ -52,7 +52,46 @@
   let expandedTools = $state<Record<string, boolean>>({});
   let expandedFiles = $state<Record<string, boolean>>({});
   let openDiffs = $state<Record<string, { loading: boolean; text?: string; error?: string }>>({});
+  let copiedMsgId = $state<string | null>(null);
   let heightVersion = $state(0);
+
+  async function copyMessage(id: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copiedMsgId = id;
+      window.setTimeout(() => {
+        if (copiedMsgId === id) copiedMsgId = null;
+      }, 1400);
+    } catch {
+      // ignore
+    }
+  }
+
+  function diffLineClass(line: string): string {
+    if (
+      line.startsWith('+++') ||
+      line.startsWith('---') ||
+      line.startsWith('@@') ||
+      line.startsWith('diff ')
+    ) {
+      return 'dl-hunk';
+    }
+    if (line.startsWith('+')) return 'dl-add';
+    if (line.startsWith('-')) return 'dl-del';
+    return '';
+  }
+
+  function formatShortClock(ts: number): string {
+    try {
+      return new Intl.DateTimeFormat('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(ts));
+    } catch {
+      return '';
+    }
+  }
 
   const measuredHeights = new Map<string, number>();
   const elementToId = new WeakMap<Element, string>();
@@ -383,17 +422,35 @@
           <div class="row-wrap" use:measureRow={item.id}>
             {#if item.role === 'user'}
               <div class="user-row">
-                <div class="user-bubble">
-                  {#if item.attachments && item.attachments.length > 0}
-                    <div class="attach-list">
-                      {#each item.attachments as file}
-                        <span class="attach-chip mono" title={file}>
-                          {basename(file)}
-                        </span>
-                      {/each}
-                    </div>
-                  {/if}
-                  <div class="user-text">{item.text}</div>
+                <div class="user-col">
+                  <div class="user-bubble">
+                    {#if item.attachments && item.attachments.length > 0}
+                      <div class="attach-list">
+                        {#each item.attachments as file}
+                          <span class="attach-chip mono" title={file}>
+                            {basename(file)}
+                          </span>
+                        {/each}
+                      </div>
+                    {/if}
+                    <div class="user-text">{item.text}</div>
+                  </div>
+                  <div class="turn-actions turn-actions-user">
+                    <button
+                      class="turn-act-btn"
+                      onclick={() => copyMessage(item.id, item.text)}
+                    >
+                      {copiedMsgId === item.id ? '✓ 已复制' : '复制'}
+                    </button>
+                    {#if onQuickPrompt}
+                      <button
+                        class="turn-act-btn"
+                        onclick={() => onQuickPrompt?.(item.text)}
+                      >
+                        重用
+                      </button>
+                    {/if}
+                  </div>
                 </div>
               </div>
             {:else if item.role === 'system'}
@@ -473,7 +530,11 @@
 
                 {#if item.text}
                   <div class="assistant-prose">
-                    <LiteMarkdown text={item.text} />
+                    <LiteMarkdown
+                      text={item.text}
+                      onOpenUrl={onOpenPreview}
+                      {onOpenLocalPath}
+                    />
                   </div>
                 {:else if isRunning && item.id === lastAssistantId}
                   <div class="thinking-hint">正在思考与执行…</div>
@@ -583,13 +644,25 @@
                               {:else if diffState.error}
                                 <div class="diff-status diff-err">{diffState.error}</div>
                               {:else if diffState.text}
-                                <pre class="diff-pre">{diffState.text}</pre>
+                                <pre class="diff-pre">{#each diffState.text.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
                               {/if}
                             {/if}
                           </div>
                         {/each}
                       </div>
                     {/if}
+                  </div>
+                {/if}
+
+                {#if item.text && !(isRunning && item.id === lastAssistantId)}
+                  <div class="turn-actions">
+                    <button
+                      class="turn-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
+                      onclick={() => copyMessage(item.id, item.text)}
+                    >
+                      {copiedMsgId === item.id ? '✓ 已复制' : '复制'}
+                    </button>
+                    <span class="turn-time mono">{formatShortClock(item.created_at)}</span>
                   </div>
                 {/if}
               </article>
@@ -761,6 +834,54 @@
     display: flex;
     justify-content: flex-end;
     padding-left: 56px;
+  }
+
+  .user-col {
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .turn-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    transition: opacity 100ms ease;
+    padding-top: 2px;
+  }
+
+  .assistant-turn:hover .turn-actions,
+  .user-col:hover .turn-actions,
+  .turn-actions:focus-within {
+    opacity: 1;
+  }
+
+  .turn-actions-user {
+    justify-content: flex-end;
+  }
+
+  .turn-act-btn {
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+  }
+
+  .turn-act-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .turn-act-btn.is-copied {
+    color: var(--green);
+  }
+
+  .turn-time {
+    font-size: 11px;
+    color: var(--text-faint);
   }
 
   .user-bubble {
@@ -1149,16 +1270,37 @@
   }
 
   .diff-pre {
-    padding: 8px 10px;
+    padding: 8px 0;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--text-secondary);
-    font-size: 11.5px;
-    line-height: 1.48;
-    max-height: 260px;
+    font-size: 12px;
+    line-height: 1.5;
+    max-height: 300px;
     overflow: auto;
     white-space: pre;
+  }
+
+  .diff-line {
+    display: inline-block;
+    min-width: 100%;
+    padding: 0 10px;
+  }
+
+  .dl-add {
+    background: var(--diff-add-bg);
+    color: var(--green);
+  }
+
+  .dl-del {
+    background: var(--diff-del-bg);
+    color: var(--red);
+  }
+
+  .dl-hunk {
+    background: var(--diff-hunk-bg);
+    color: var(--accent);
   }
 
   .btn-sm {

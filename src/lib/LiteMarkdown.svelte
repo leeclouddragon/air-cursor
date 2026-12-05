@@ -1,134 +1,23 @@
 <script lang="ts">
-  // 模块定位：<2KB 零依赖流式 Markdown 渲染组件（代码块一键复制、列表、标题、行内代码），避免引入臃肿高亮库。
+  // 模块定位：完整 GFM Markdown 渲染器（表格、嵌套列表、任务清单、可点链接、粗斜删、H1-H6、引用、分割线、轻量语法高亮与一键复制）。
+  import {
+    highlightCodeLines,
+    parseMarkdown,
+    type InlineToken,
+    type ListBlock,
+    type MdBlock,
+  } from './markdown';
 
   interface Props {
     text: string;
+    onOpenUrl?: (url: string) => void;
+    onOpenLocalPath?: (path: string) => void;
   }
 
-  let { text }: Props = $props();
+  let { text, onOpenUrl, onOpenLocalPath }: Props = $props();
   let copiedIdx = $state<number | null>(null);
 
-  type Block =
-    | { kind: 'code'; lang: string; code: string }
-    | { kind: 'heading'; level: 1 | 2 | 3; content: string }
-    | { kind: 'list'; ordered: boolean; items: string[] }
-    | { kind: 'quote'; content: string }
-    | { kind: 'para'; content: string };
-
-  type Span =
-    | { kind: 'text'; value: string }
-    | { kind: 'code'; value: string }
-    | { kind: 'bold'; value: string };
-
-  function parseInline(raw: string): Span[] {
-    const spans: Span[] = [];
-    const re = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(raw)) !== null) {
-      if (m.index > last) {
-        spans.push({ kind: 'text', value: raw.slice(last, m.index) });
-      }
-      if (m[1] !== undefined) {
-        spans.push({ kind: 'code', value: m[1] });
-      } else if (m[2] !== undefined) {
-        spans.push({ kind: 'bold', value: m[2] });
-      }
-      last = re.lastIndex;
-    }
-    if (last < raw.length) {
-      spans.push({ kind: 'text', value: raw.slice(last) });
-    }
-    return spans;
-  }
-
-  const blocks = $derived.by((): Block[] => {
-    if (!text) return [];
-    const lines = text.split('\n');
-    const out: Block[] = [];
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-
-      // Fenced code block
-      if (line.startsWith('```')) {
-        const lang = line.slice(3).trim();
-        const buf: string[] = [];
-        i++;
-        while (i < lines.length && !lines[i].startsWith('```')) {
-          buf.push(lines[i]);
-          i++;
-        }
-        if (i < lines.length) i++;
-        out.push({ kind: 'code', lang, code: buf.join('\n') });
-        continue;
-      }
-
-      if (!line.trim()) {
-        i++;
-        continue;
-      }
-
-      // Headings
-      const hm = /^(#{1,3})\s+(.+)$/.exec(line);
-      if (hm) {
-        out.push({
-          kind: 'heading',
-          level: hm[1].length as 1 | 2 | 3,
-          content: hm[2],
-        });
-        i++;
-        continue;
-      }
-
-      // Blockquote
-      if (line.startsWith('> ')) {
-        const qbuf: string[] = [];
-        while (i < lines.length && lines[i].startsWith('> ')) {
-          qbuf.push(lines[i].slice(2));
-          i++;
-        }
-        out.push({ kind: 'quote', content: qbuf.join('\n') });
-        continue;
-      }
-
-      // Unordered / Ordered list
-      const ul = /^[-*]\s+(.+)$/.exec(line);
-      const ol = /^\d+\.\s+(.+)$/.exec(line);
-      if (ul || ol) {
-        const ordered = Boolean(ol);
-        const listItems: string[] = [];
-        while (i < lines.length) {
-          const m = ordered
-            ? /^\d+\.\s+(.+)$/.exec(lines[i])
-            : /^[-*]\s+(.+)$/.exec(lines[i]);
-          if (!m) break;
-          listItems.push(m[1]);
-          i++;
-        }
-        out.push({ kind: 'list', ordered, items: listItems });
-        continue;
-      }
-
-      // Paragraph
-      const pbuf: string[] = [line];
-      i++;
-      while (
-        i < lines.length &&
-        lines[i].trim() !== '' &&
-        !lines[i].startsWith('```') &&
-        !lines[i].startsWith('#') &&
-        !lines[i].startsWith('> ') &&
-        !/^([-*]|\d+\.)\s+/.test(lines[i])
-      ) {
-        pbuf.push(lines[i]);
-        i++;
-      }
-      out.push({ kind: 'para', content: pbuf.join('\n') });
-    }
-    return out;
-  });
+  const blocks = $derived(parseMarkdown(text));
 
   async function copyCode(idx: number, code: string) {
     try {
@@ -141,89 +30,167 @@
       // ignore clipboard errors
     }
   }
+
+  function handleLinkClick(e: MouseEvent, href: string) {
+    e.preventDefault();
+    if (href.startsWith('http://') || href.startsWith('https://')) {
+      if (onOpenUrl) onOpenUrl(href);
+      else window.open(href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (href.startsWith('file://') && onOpenLocalPath) {
+      onOpenLocalPath(decodeURIComponent(href.slice('file://'.length)));
+      return;
+    }
+    if ((href.startsWith('/') || href.startsWith('~/')) && onOpenLocalPath) {
+      onOpenLocalPath(href);
+    }
+  }
 </script>
 
-<div class="md">
-  {#each blocks as b, idx}
+{#snippet renderInline(tokens: InlineToken[])}
+  {#each tokens as tok}
+    {#if tok.kind === 'code'}
+      <code class="md-inline-code mono">{tok.value}</code>
+    {:else if tok.kind === 'bold'}
+      <strong>{@render renderInline(tok.children)}</strong>
+    {:else if tok.kind === 'italic'}
+      <em>{@render renderInline(tok.children)}</em>
+    {:else if tok.kind === 'strike'}
+      <del>{@render renderInline(tok.children)}</del>
+    {:else if tok.kind === 'link'}
+      <a
+        class="md-link"
+        href={tok.href}
+        title={tok.href}
+        onclick={(e) => handleLinkClick(e, tok.href)}
+      >
+        {tok.label}
+      </a>
+    {:else}
+      {tok.value}
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet renderList(list: ListBlock)}
+  {#if list.ordered}
+    <ol class="md-list" start={list.start}>
+      {#each list.items as item}
+        <li class={item.checked !== undefined ? 'md-task-item' : ''}>
+          {#if item.checked !== undefined}
+            <span class="md-check {item.checked ? 'is-checked' : ''}" aria-hidden="true">
+              {item.checked ? '✓' : ''}
+            </span>
+            <div class="md-task-body">
+              <span>{@render renderInline(item.content)}</span>
+              {#if item.children}
+                {@render renderList(item.children)}
+              {/if}
+            </div>
+          {:else}
+            <span>{@render renderInline(item.content)}</span>
+            {#if item.children}
+              {@render renderList(item.children)}
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ol>
+  {:else}
+    <ul class="md-list">
+      {#each list.items as item}
+        <li class={item.checked !== undefined ? 'md-task-item' : ''}>
+          {#if item.checked !== undefined}
+            <span class="md-check {item.checked ? 'is-checked' : ''}" aria-hidden="true">
+              {item.checked ? '✓' : ''}
+            </span>
+            <div class="md-task-body">
+              <span>{@render renderInline(item.content)}</span>
+              {#if item.children}
+                {@render renderList(item.children)}
+              {/if}
+            </div>
+          {:else}
+            <span>{@render renderInline(item.content)}</span>
+            {#if item.children}
+              {@render renderList(item.children)}
+            {/if}
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
+{#snippet renderBlocks(list: MdBlock[], offset: number)}
+  {#each list as b, idx}
     {#if b.kind === 'code'}
+      {@const highlighted = highlightCodeLines(b.code, b.lang)}
       <div class="md-code-wrap">
         <div class="md-code-bar mono">
-          <span>{b.lang || 'code'}</span>
-          <button class="btn-copy" onclick={() => copyCode(idx, b.code)}>
-            {copiedIdx === idx ? '已复制' : '复制'}
+          <span class="md-code-lang">{b.lang || 'text'}</span>
+          <button
+            class="btn-copy {copiedIdx === offset + idx ? 'is-copied' : ''}"
+            onclick={() => copyCode(offset + idx, b.code)}
+          >
+            {copiedIdx === offset + idx ? '✓ 已复制' : '复制'}
           </button>
         </div>
-        <pre class="md-pre mono">{b.code}</pre>
+        <pre class="md-pre mono"><code>{#each highlighted as lineSpans, lIdx}{#if lIdx > 0}{'\n'}{/if}{#if lineSpans.length === 1 && (lineSpans[0].cls === 'add' || lineSpans[0].cls === 'del' || lineSpans[0].cls === 'hunk')}<span class="hl-line hl-{lineSpans[0].cls}">{lineSpans[0].text}</span>{:else}{#each lineSpans as sp}{#if sp.cls}<span class="hl-{sp.cls}">{sp.text}</span>{:else}{sp.text}{/if}{/each}{/if}{/each}</code></pre>
       </div>
     {:else if b.kind === 'heading'}
       <div class="md-h md-h{b.level}">
-        {#each parseInline(b.content) as s}
-          {#if s.kind === 'code'}
-            <code class="md-inline-code mono">{s.value}</code>
-          {:else if s.kind === 'bold'}
-            <strong>{s.value}</strong>
-          {:else}
-            {s.value}
-          {/if}
-        {/each}
+        {@render renderInline(b.content)}
       </div>
+    {:else if b.kind === 'hr'}
+      <hr class="md-hr" />
     {:else if b.kind === 'quote'}
-      <blockquote class="md-quote">{b.content}</blockquote>
+      <blockquote class="md-quote">
+        {@render renderBlocks(b.blocks, (offset + idx + 1) * 1000)}
+      </blockquote>
     {:else if b.kind === 'list'}
-      {#if b.ordered}
-        <ol class="md-list">
-          {#each b.items as li}
-            <li>
-              {#each parseInline(li) as s}
-                {#if s.kind === 'code'}
-                  <code class="md-inline-code mono">{s.value}</code>
-                {:else if s.kind === 'bold'}
-                  <strong>{s.value}</strong>
-                {:else}
-                  {s.value}
-                {/if}
+      {@render renderList(b)}
+    {:else if b.kind === 'table'}
+      <div class="md-table-wrap">
+        <table class="md-table">
+          <thead>
+            <tr>
+              {#each b.headers as head, cIdx}
+                <th style="text-align: {b.aligns[cIdx] ?? 'left'}">
+                  {@render renderInline(head)}
+                </th>
               {/each}
-            </li>
-          {/each}
-        </ol>
-      {:else}
-        <ul class="md-list">
-          {#each b.items as li}
-            <li>
-              {#each parseInline(li) as s}
-                {#if s.kind === 'code'}
-                  <code class="md-inline-code mono">{s.value}</code>
-                {:else if s.kind === 'bold'}
-                  <strong>{s.value}</strong>
-                {:else}
-                  {s.value}
-                {/if}
-              {/each}
-            </li>
-          {/each}
-        </ul>
-      {/if}
+            </tr>
+          </thead>
+          <tbody>
+            {#each b.rows as row}
+              <tr>
+                {#each row as cell, cIdx}
+                  <td style="text-align: {b.aligns[cIdx] ?? 'left'}">
+                    {@render renderInline(cell)}
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {:else}
-      <p class="md-p">
-        {#each parseInline(b.content) as s}
-          {#if s.kind === 'code'}
-            <code class="md-inline-code mono">{s.value}</code>
-          {:else if s.kind === 'bold'}
-            <strong>{s.value}</strong>
-          {:else}
-            {s.value}
-          {/if}
-        {/each}
-      </p>
+      <p class="md-p">{@render renderInline(b.content)}</p>
     {/if}
   {/each}
+{/snippet}
+
+<div class="md">
+  {@render renderBlocks(blocks, 0)}
 </div>
 
 <style>
   .md {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 11px;
     color: var(--text-primary);
     font-size: var(--fs-transcript);
     line-height: var(--lh-transcript);
@@ -239,48 +206,155 @@
   .md-h {
     font-weight: 600;
     color: var(--text-primary);
-    letter-spacing: -0.015em;
-    margin-top: 6px;
+    letter-spacing: -0.02em;
+    margin-top: 8px;
   }
 
   .md-h1 {
-    font-size: 1.28em;
+    font-size: 1.32em;
     line-height: 1.35;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--border);
   }
 
   .md-h2 {
-    font-size: 1.14em;
-    line-height: 1.4;
+    font-size: 1.18em;
+    line-height: 1.38;
   }
 
   .md-h3 {
-    font-size: 1.04em;
+    font-size: 1.06em;
+    line-height: 1.42;
+  }
+
+  .md-h4,
+  .md-h5,
+  .md-h6 {
+    font-size: 0.98em;
     line-height: 1.45;
+    color: var(--text-secondary);
+  }
+
+  .md-hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 6px 0;
   }
 
   .md-list {
-    padding-left: 20px;
+    padding-left: 22px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
+  }
+
+  .md-list :global(.md-list) {
+    margin-top: 4px;
+    padding-left: 20px;
+  }
+
+  .md-task-item {
+    list-style: none;
+    margin-left: -20px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .md-task-body {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .md-check {
+    width: 15px;
+    height: 15px;
+    margin-top: 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-composer);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    flex-shrink: 0;
+    color: #ffffff;
+  }
+
+  .md-check.is-checked {
+    background: var(--accent);
+    border-color: var(--accent);
   }
 
   .md-quote {
-    border-left: 2px solid var(--border-strong);
-    padding: 2px 0 2px 12px;
+    border-left: 2.5px solid var(--border-strong);
+    padding: 2px 0 2px 13px;
     color: var(--text-secondary);
-    white-space: pre-wrap;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .md-link {
+    color: var(--accent);
+    text-decoration: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    cursor: pointer;
+  }
+
+  .md-link:hover {
+    border-bottom-color: var(--accent);
   }
 
   .md-inline-code {
-    padding: 1.5px 5px;
-    border-radius: 4px;
+    padding: 1.5px 5.5px;
+    border-radius: 5px;
     background: var(--bg-inline-code);
     border: 1px solid var(--border);
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: 0.86em;
   }
 
+  /* GFM Table */
+  .md-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--bg-composer);
+  }
+
+  .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-base);
+    line-height: var(--lh-base);
+  }
+
+  .md-table th,
+  .md-table td {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  .md-table th {
+    font-weight: 600;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
+  .md-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .md-table tbody tr:hover td {
+    background: var(--bg-surface);
+  }
+
+  /* Fenced Code Block */
   .md-code-wrap {
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -293,18 +367,22 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 5px 10px;
+    padding: 6px 11px;
     border-bottom: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
+  }
+
+  .md-code-lang {
+    text-transform: lowercase;
   }
 
   .btn-copy {
     border: none;
     background: transparent;
-    padding: 2px 7px;
-    border-radius: 4px;
-    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
@@ -313,12 +391,65 @@
     background: var(--bg-surface-hover);
   }
 
+  .btn-copy.is-copied {
+    color: var(--green);
+  }
+
   .md-pre {
-    padding: 10px 12px;
+    padding: 11px 13px;
     overflow-x: auto;
     white-space: pre;
     color: var(--text-primary);
-    font-size: 12.5px;
-    line-height: 1.55;
+    font-size: 13px;
+    line-height: 1.58;
+  }
+
+  /* Syntax highlight colors (Cursor Light & Dark adaptive) */
+  .hl-kw {
+    color: var(--syn-kw);
+    font-weight: 500;
+  }
+
+  .hl-str {
+    color: var(--syn-str);
+  }
+
+  .hl-num {
+    color: var(--syn-num);
+  }
+
+  .hl-com {
+    color: var(--syn-com);
+    font-style: italic;
+  }
+
+  .hl-typ {
+    color: var(--syn-typ);
+  }
+
+  .hl-fn {
+    color: var(--syn-fn);
+  }
+
+  .hl-line {
+    display: inline-block;
+    min-width: 100%;
+    margin: 0 -13px;
+    padding: 0 13px;
+  }
+
+  .hl-add {
+    background: var(--diff-add-bg);
+    color: var(--green);
+  }
+
+  .hl-del {
+    background: var(--diff-del-bg);
+    color: var(--red);
+  }
+
+  .hl-hunk {
+    color: var(--accent);
+    background: var(--diff-hunk-bg);
   }
 </style>

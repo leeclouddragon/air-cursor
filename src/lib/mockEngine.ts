@@ -95,7 +95,26 @@ function seed() {
       id: 'm-2',
       seq: 2,
       role: 'assistant',
-      text: '已经改好了价格表布局和按钮配色，你可以直接点右上角“打开预览”看实际页面效果。',
+      text: `已经改好了价格表布局和按钮配色，具体变更如下：
+
+### 本轮改动清单
+- [x] 三档套餐改为等宽网格，\`< 768px\` 自动单列竖排
+  - 统一卡片内边距为 \`16px\`
+- [x] 主按钮配色切换为深蓝（支持 *Light / Dark* 双主题）
+
+| 文件 | 改动说明 | 耗时 |
+| :--- | :--- | ---: |
+| \`PricingGrid.svelte\` | 等宽 3 列网格 + 移动端断点 | 180ms |
+| \`tokens.css\` | 更新 \`--accent\` 主色调 | 160ms |
+
+\`\`\`ts
+// Responsive 3-column grid helper
+export function getColumns(width: number): number {
+  return width < 768 ? 1 : 3;
+}
+\`\`\`
+
+> 你可以直接点右上角 **预览 ↗** 或访问 [http://localhost:5173](http://localhost:5173) 查看实际效果。`,
       tools: [
         {
           tool_id: 'tool-1',

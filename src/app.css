@@ -51,6 +51,17 @@
   --red-solid: #c92a2a;
   --red-solid-hover: #b91c1c;
 
+  /* Cursor Light syntax & diff colors */
+  --syn-kw: #9b2393;
+  --syn-str: #b31d28;
+  --syn-num: #005cc5;
+  --syn-com: #6a737d;
+  --syn-typ: #22863a;
+  --syn-fn: #6f42c1;
+  --diff-add-bg: rgba(22, 163, 74, 0.11);
+  --diff-del-bg: rgba(220, 38, 38, 0.1);
+  --diff-hunk-bg: rgba(22, 128, 243, 0.08);
+
   --chrome-height: 44px;
   --stream-max-width: 680px;
 
@@ -134,6 +145,17 @@
   --red-border: rgba(255, 127, 122, 0.34);
   --red-solid: #b91c1c;
   --red-solid-hover: #dc2626;
+
+  /* Cursor Dark syntax & diff colors */
+  --syn-kw: #c586c0;
+  --syn-str: #ce9178;
+  --syn-num: #b5cea8;
+  --syn-com: #6a9955;
+  --syn-typ: #4ec9b0;
+  --syn-fn: #dcdcaa;
+  --diff-add-bg: rgba(115, 214, 151, 0.14);
+  --diff-del-bg: rgba(255, 127, 122, 0.15);
+  --diff-hunk-bg: rgba(143, 191, 255, 0.1);
 }
 
 * {

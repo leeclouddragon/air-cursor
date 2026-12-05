@@ -18,13 +18,26 @@
   const SIDEBAR_STORAGE_KEY = 'aircursor-sidebar-collapsed';
   const LAST_TASK_STORAGE_KEY = 'aircursor-last-task';
   const LAST_CLI_STORAGE_KEY = 'aircursor-last-cli';
+  const ZOOM_STORAGE_KEY = 'aircursor-zoom';
 
   type Theme = 'light' | 'dark';
 
+  interface PaletteItem {
+    id: string;
+    group: string;
+    label: string;
+    meta?: string;
+    run: () => void;
+  }
+
   let theme = $state<Theme>('light');
+  let uiZoom = $state(1);
   let sidebarCollapsed = $state(false);
   let showSearch = $state(false);
   let searchQuery = $state('');
+  let showPalette = $state(false);
+  let paletteQuery = $state('');
+  let paletteIndex = $state(0);
   let showMetricsPopover = $state(false);
   let showSummaryDrawer = $state(false);
   let showCliMenu = $state(false);
@@ -62,6 +75,8 @@
   let textareaEl: HTMLTextAreaElement | undefined = $state();
   let fileInputEl: HTMLInputElement | undefined = $state();
   let searchInputEl: HTMLInputElement | undefined = $state();
+  let paletteInputEl: HTMLInputElement | undefined = $state();
+  let slashIndex = $state(0);
 
   let unlistenEvents: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
@@ -114,10 +129,142 @@
     navIndex >= 0 && navIndex < navHistory.length - 1
   );
 
+  const isMultiline = $derived(
+    draftText.includes('\n') || draftText.length > 44
+  );
+
+  const slashCommands = $derived.by(() => {
+    const trimmed = draftText.trimStart();
+    if (!trimmed.startsWith('/') || trimmed.includes('\n') || trimmed.includes(' ')) {
+      return [];
+    }
+    const q = trimmed.slice(1).toLowerCase();
+    const all = [
+      {
+        cmd: '/new',
+        desc: '在当前项目开启新对话',
+        run: () => {
+          draftText = '';
+          startDraft(currentDir);
+        },
+      },
+      {
+        cmd: '/rollback',
+        desc: '退回上一版 Git 快照',
+        run: () => {
+          draftText = '';
+          handleRollback();
+        },
+      },
+      {
+        cmd: '/open',
+        desc: '在 Finder 中打开当前项目目录',
+        run: () => {
+          draftText = '';
+          if (currentDir) handleOpenLocalPath(currentDir);
+        },
+      },
+      {
+        cmd: '/theme',
+        desc: theme === 'light' ? '切换到 Cursor Dark 深色主题' : '切换到 Cursor Light 浅色主题',
+        run: () => {
+          draftText = '';
+          toggleTheme();
+        },
+      },
+      {
+        cmd: '/folder',
+        desc: '选择本地项目文件夹',
+        run: () => {
+          draftText = '';
+          handlePickFolder();
+        },
+      },
+    ];
+    return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.includes(q));
+  });
+
+  const paletteItems = $derived.by((): PaletteItem[] => {
+    const q = paletteQuery.trim().toLowerCase();
+    const list: PaletteItem[] = [
+      {
+        id: 'act-new',
+        group: '快捷操作',
+        label: 'New Chat — 新建对话',
+        meta: '⌘N',
+        run: () => startDraft(currentDir),
+      },
+      {
+        id: 'act-folder',
+        group: '快捷操作',
+        label: '选择本地项目文件夹…',
+        run: () => handlePickFolder(),
+      },
+      {
+        id: 'act-theme',
+        group: '快捷操作',
+        label: theme === 'light' ? '切换到 Cursor Dark 深色' : '切换到 Cursor Light 浅色',
+        run: () => toggleTheme(),
+      },
+      {
+        id: 'act-zoom-in',
+        group: '快捷操作',
+        label: `放大界面字体 (当前 ${Math.round(uiZoom * 100)}%)`,
+        meta: '⌘+',
+        run: () => adjustZoom(0.05),
+      },
+      {
+        id: 'act-zoom-out',
+        group: '快捷操作',
+        label: '缩小界面字体',
+        meta: '⌘-',
+        run: () => adjustZoom(-0.05),
+      },
+    ];
+
+    for (const t of tasks) {
+      list.push({
+        id: `chat-${t.task_id}`,
+        group: 'Chats',
+        label: t.title,
+        meta: `${folderName(t.project_dir)} · ${cliLabel(t.cli_type)}`,
+        run: () => selectTask(t.task_id),
+      });
+    }
+
+    for (const r of repos) {
+      list.push({
+        id: `repo-${r}`,
+        group: 'Repositories',
+        label: folderName(r),
+        meta: r.replace(/^\/Users\/[^/]+/, '~'),
+        run: () => startDraft(r),
+      });
+    }
+
+    if (!q) return list.slice(0, 14);
+    return list
+      .filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          (item.meta?.toLowerCase().includes(q) ?? false)
+      )
+      .slice(0, 14);
+  });
+
   $effect(() => {
     document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  });
+
+  $effect(() => {
+    document.documentElement.style.zoom = String(uiZoom);
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(uiZoom));
     } catch {
       // ignore
     }
@@ -197,6 +344,27 @@
     theme = theme === 'light' ? 'dark' : 'light';
   }
 
+  function adjustZoom(delta: number) {
+    uiZoom = Math.min(1.25, Math.max(0.85, Math.round((uiZoom + delta) * 20) / 20));
+  }
+
+  function openPalette() {
+    showPalette = true;
+    paletteQuery = '';
+    paletteIndex = 0;
+    window.requestAnimationFrame(() => paletteInputEl?.focus());
+  }
+
+  function closePalette() {
+    showPalette = false;
+    paletteQuery = '';
+  }
+
+  function runPaletteItem(item: PaletteItem) {
+    closePalette();
+    item.run();
+  }
+
   function toggleSearch() {
     showSearch = !showSearch;
     if (showSearch) {
@@ -232,6 +400,10 @@
       const savedCli = localStorage.getItem(LAST_CLI_STORAGE_KEY) as CliType | null;
       if (savedCli === 'codex' || savedCli === 'claude' || savedCli === 'agy') {
         selectedCli = savedCli;
+      }
+      const savedZoom = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
+      if (savedZoom >= 0.85 && savedZoom <= 1.25) {
+        uiZoom = savedZoom;
       }
     } catch {
       // ignore
@@ -800,8 +972,40 @@
   }
 
   function handleGlobalShortcuts(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (showPalette) {
+        e.preventDefault();
+        closePalette();
+        return;
+      }
+      if (showCliMenu) {
+        showCliMenu = false;
+        return;
+      }
+    }
     if (!(e.metaKey || e.ctrlKey)) return;
     const key = e.key.toLowerCase();
+    if (key === 'k' && !e.shiftKey) {
+      e.preventDefault();
+      if (showPalette) closePalette();
+      else openPalette();
+      return;
+    }
+    if (key === '=' || key === '+') {
+      e.preventDefault();
+      adjustZoom(0.05);
+      return;
+    }
+    if (key === '-') {
+      e.preventDefault();
+      adjustZoom(-0.05);
+      return;
+    }
+    if (key === '0') {
+      e.preventDefault();
+      uiZoom = 1;
+      return;
+    }
     if (key === 'n' && !e.shiftKey) {
       e.preventDefault();
       startDraft(currentDir);
@@ -810,12 +1014,6 @@
     if (key === 'b' && !e.shiftKey) {
       e.preventDefault();
       sidebarCollapsed = !sidebarCollapsed;
-      return;
-    }
-    if (key === 'k' && !e.shiftKey) {
-      e.preventDefault();
-      sidebarCollapsed = false;
-      toggleSearch();
       return;
     }
     if (key === 'z' && e.shiftKey) {
@@ -835,6 +1033,24 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if (slashCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        slashIndex = (slashIndex + 1) % slashCommands.length;
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        slashIndex = (slashIndex - 1 + slashCommands.length) % slashCommands.length;
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const chosen = slashCommands[Math.min(slashIndex, slashCommands.length - 1)];
+        chosen?.run();
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       handleSend();
@@ -860,10 +1076,10 @@
             </svg>
           </button>
           <button
-            class="chrome-btn {showSearch ? 'is-on' : ''}"
-            title="搜索任务或项目 (⌘K)"
+            class="chrome-btn {showPalette || showSearch ? 'is-on' : ''}"
+            title="快速搜索与命令面板 (⌘K)"
             aria-label="搜索"
-            onclick={toggleSearch}
+            onclick={openPalette}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
               <circle cx="7.2" cy="7.2" r="4.3" stroke="currentColor" stroke-width="1.3" />
@@ -1203,9 +1419,23 @@
       </div>
     {/if}
 
-    <!-- Iconic Cursor 3.33 Floating Pill Composer -->
+    <!-- Iconic Cursor 3.33 Floating Pill Composer (adaptive single-line pill -> multiline card) -->
     <footer class="composer-dock">
       <div class="composer-col">
+        {#if slashCommands.length > 0}
+          <div class="slash-menu" role="menu">
+            {#each slashCommands as item, idx}
+              <button
+                class="slash-item {idx === Math.min(slashIndex, slashCommands.length - 1) ? 'active' : ''}"
+                onclick={() => item.run()}
+              >
+                <span class="slash-cmd mono">{item.cmd}</span>
+                <span class="slash-desc">{item.desc}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+
         {#if pendingAttachments.length > 0}
           <div class="attach-strip">
             {#each pendingAttachments as att, idx}
@@ -1226,7 +1456,7 @@
           </div>
         {/if}
 
-        <div class="pill-box">
+        <div class="pill-box {isMultiline ? 'is-multiline' : ''}">
           <input
             type="file"
             multiple
@@ -1234,6 +1464,19 @@
             bind:this={fileInputEl}
             onchange={handleFilePick}
           />
+
+          <textarea
+            bind:this={textareaEl}
+            rows="1"
+            bind:value={draftText}
+            oninput={autoResizeComposer}
+            onpaste={handlePaste}
+            onkeydown={handleKeydown}
+            placeholder={currentDir
+              ? '交代要做什么，或输入 / 快捷命令…'
+              : '先选一个项目文件夹，或直接输入开始…'}
+          ></textarea>
+
           <button
             class="pill-plus"
             title="附图或选择文件（支持 Cmd+V 粘贴截图）"
@@ -1244,18 +1487,6 @@
               <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </button>
-
-          <textarea
-            bind:this={textareaEl}
-            rows="1"
-            bind:value={draftText}
-            oninput={autoResizeComposer}
-            onpaste={handlePaste}
-            onkeydown={handleKeydown}
-            placeholder={currentDir
-              ? `在 ${folderName(currentDir)} 中交代要做什么…`
-              : '先选一个项目文件夹，或直接输入开始…'}
-          ></textarea>
 
           <div class="pill-right">
             <div class="cli-select-wrap">
@@ -1341,6 +1572,64 @@
       </div>
     </footer>
   </main>
+
+  {#if showPalette}
+    <div
+      class="palette-backdrop"
+      role="presentation"
+      onclick={closePalette}
+    >
+      <div
+        class="palette-box"
+        role="dialog"
+        aria-label="快速切换与命令面板"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => {
+          if (e.key === 'Escape') closePalette();
+          if (e.key === 'ArrowDown' && paletteItems.length > 0) {
+            e.preventDefault();
+            paletteIndex = (paletteIndex + 1) % paletteItems.length;
+          }
+          if (e.key === 'ArrowUp' && paletteItems.length > 0) {
+            e.preventDefault();
+            paletteIndex = (paletteIndex - 1 + paletteItems.length) % paletteItems.length;
+          }
+          if (e.key === 'Enter' && paletteItems.length > 0) {
+            e.preventDefault();
+            runPaletteItem(paletteItems[Math.min(paletteIndex, paletteItems.length - 1)]);
+          }
+        }}
+      >
+        <input
+          bind:this={paletteInputEl}
+          class="palette-input"
+          type="text"
+          bind:value={paletteQuery}
+          oninput={() => (paletteIndex = 0)}
+          placeholder="搜索对话、项目仓库或操作…"
+        />
+        <div class="palette-list">
+          {#if paletteItems.length === 0}
+            <div class="palette-empty">没有匹配项</div>
+          {:else}
+            {#each paletteItems as item, idx (item.id)}
+              <button
+                class="palette-item {idx === Math.min(paletteIndex, paletteItems.length - 1) ? 'active' : ''}"
+                onclick={() => runPaletteItem(item)}
+              >
+                <span class="palette-tag">{item.group}</span>
+                <span class="palette-label">{item.label}</span>
+                {#if item.meta}
+                  <span class="palette-meta mono">{item.meta}</span>
+                {/if}
+              </button>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1913,6 +2202,173 @@
     display: flex;
     align-items: center;
     gap: 9px;
+  }
+
+  .pill-box .pill-plus {
+    order: 1;
+  }
+
+  .pill-box textarea {
+    order: 2;
+  }
+
+  .pill-box .pill-right {
+    order: 3;
+  }
+
+  .pill-box.is-multiline {
+    border-radius: 18px;
+    padding: 12px 12px 9px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    row-gap: 8px;
+  }
+
+  .pill-box.is-multiline textarea {
+    order: 1;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .pill-box.is-multiline .pill-plus {
+    order: 2;
+  }
+
+  .pill-box.is-multiline .pill-right {
+    order: 3;
+    margin-left: auto;
+  }
+
+  .slash-menu {
+    background: var(--bg-composer);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--composer-shadow);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .slash-item {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    color: var(--text-primary);
+  }
+
+  .slash-item:hover,
+  .slash-item.active {
+    background: var(--bg-surface-hover);
+  }
+
+  .slash-cmd {
+    font-weight: 600;
+    color: var(--accent);
+    min-width: 82px;
+  }
+
+  .slash-desc {
+    font-size: var(--fs-sm);
+    color: var(--text-secondary);
+  }
+
+  /* Cmd+K Quick Switcher Modal (zero blur) */
+  .palette-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.24);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 14vh;
+    z-index: 100;
+  }
+
+  .palette-box {
+    width: min(540px, calc(100% - 32px));
+    background: var(--bg-composer);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .palette-input {
+    width: 100%;
+    padding: 13px 16px;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: var(--fs-lg);
+    outline: none;
+  }
+
+  .palette-input::placeholder {
+    color: var(--text-faint);
+  }
+
+  .palette-list {
+    max-height: 340px;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .palette-empty {
+    padding: 18px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+  }
+
+  .palette-item {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    color: var(--text-primary);
+    font-size: var(--fs-base);
+  }
+
+  .palette-item:hover,
+  .palette-item.active {
+    background: var(--bg-active);
+  }
+
+  .palette-tag {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .palette-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .palette-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
   }
 
   .pill-box:focus-within {
