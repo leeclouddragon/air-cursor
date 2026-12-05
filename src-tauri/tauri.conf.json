@@ -13,12 +13,14 @@
     "windows": [
       {
         "title": "AirCursor",
-        "width": 1140,
-        "height": 780,
+        "width": 1120,
+        "height": 740,
         "minWidth": 780,
-        "minHeight": 540,
+        "minHeight": 520,
         "resizable": true,
-        "backgroundColor": "#141414"
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "backgroundColor": "#fafafa"
       }
     ],
     "security": {

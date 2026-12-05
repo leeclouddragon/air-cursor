@@ -161,7 +161,18 @@ export const ipc = {
 
   async getDefaultDir(): Promise<string> {
     if (isTauriRuntime()) return tauriInvoke<string>('get_default_dir');
-    return '~/Projects/landing-v2';
+    return '';
+  },
+
+  async listWorkspaceRepos(): Promise<string[]> {
+    if (isTauriRuntime()) return tauriInvoke<string[]>('list_workspace_repos');
+    return [
+      '~/Projects/landing-v2',
+      '~/Projects/billing-tool',
+      '~/Projects/air-cursor',
+      '~/Projects/nemo-skills',
+      '~/Projects/opencode',
+    ];
   },
 
   // Supports both 60Hz frame-coalesced batches ("task:events_batch") and single events

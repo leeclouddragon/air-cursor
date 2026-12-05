@@ -222,7 +222,38 @@ pub async fn pick_directory() -> Result<Option<String>, String> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_default_dir() -> String {
-    // Do not prefill parent workspace folders like ~/codebase (which may contain dozens of repos).
-    // Prompt the user to pick a concrete project directory explicitly.
     String::new()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_workspace_repos() -> Vec<String> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return vec![];
+    };
+    let home = std::path::PathBuf::from(home);
+    let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for root_name in ["codebase", "Projects"] {
+        let root = home.join(root_name);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with('.') || !path.is_dir() {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            found.push((modified, path.to_string_lossy().into_owned()));
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().take(24).map(|(_, p)| p).collect()
 }

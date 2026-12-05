@@ -57,6 +57,7 @@ pub fn run() {
             commands::get_metrics,
             commands::pick_directory,
             commands::get_default_dir,
+            commands::list_workspace_repos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AirCursor Tauri application");

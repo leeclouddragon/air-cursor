@@ -1,6 +1,5 @@
 <script lang="ts">
-  // 模块定位：Cursor 3.33 × Codex 风格动态高度虚拟滚动对话流。
-  // 无论历史消息几千条，真实挂载 DOM 节点始终锁在 ~20 个以内；AI 正文无外框平铺，工具步骤按 Codex 时间轨折叠。
+  // 模块定位：Cursor 3.33 居中无框画布 × Codex 折叠活动轨虚拟滚动消息流。
   import { onDestroy, onMount, tick } from 'svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
   import type { ChatItem, ToolActivityCard } from './types';
@@ -10,6 +9,7 @@
     hasOlder: boolean;
     taskTitle?: string;
     projectDir?: string;
+    createdAt?: number;
     isRunning?: boolean;
     canRollback?: boolean;
     onLoadOlder: () => void;
@@ -25,6 +25,7 @@
     hasOlder,
     taskTitle = '',
     projectDir = '',
+    createdAt = Date.now(),
     isRunning = false,
     canRollback = false,
     onLoadOlder,
@@ -37,12 +38,6 @@
 
   const DEFAULT_HEIGHT = 112;
   const OVERSCAN = 5;
-
-  const QUICK_PROMPTS = [
-    '先帮我快速看下这个项目的结构，用人话告诉我现在有什么功能',
-    '检查一下当前项目有没有报错或跑不起来的地方，顺手修好',
-    '帮我启动本地开发预览，把能直接打开的网址发给我',
-  ];
 
   let viewportEl: HTMLDivElement | undefined = $state();
   let scrollTop = $state(0);
@@ -162,7 +157,6 @@
     onMountedCountChange?.(visibleItems.length);
   });
 
-  // Auto-follow bottom when new messages or streaming deltas arrive
   $effect(() => {
     const len = items.length;
     const lastTextLen = len > 0 ? items[len - 1].text.length : 0;
@@ -219,6 +213,24 @@
     return parts[parts.length - 1] || p;
   }
 
+  function shortPath(dir: string): string {
+    return dir.replace(/^\/Users\/[^/]+/, '~');
+  }
+
+  function formatDateStamp(ts: number): string {
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(ts));
+    } catch {
+      return '';
+    }
+  }
+
   function groupSummary(tools: ToolActivityCard[]): string {
     const running = tools.find((t) => t.status === 'running');
     if (running) return running.action_label;
@@ -238,35 +250,58 @@
 <div class="stream-host">
   <div class="viewport" bind:this={viewportEl} onscroll={handleScroll}>
     <div class="stream-col">
-      {#if hasOlder}
+      <!-- Cursor 3.33 Centered Project Hero Header -->
+      {#if !hasOlder}
+        <section class="thread-hero">
+          <div class="hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none">
+              <path d="M7 18V12M12 18V6M17 18V10" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+            </svg>
+          </div>
+          <h2 class="hero-title">{taskTitle || basename(projectDir) || 'New Chat'}</h2>
+          {#if projectDir}
+            <p class="hero-sub mono">{shortPath(projectDir)}</p>
+          {/if}
+          <div class="hero-divider">
+            <span class="divider-line"></span>
+            <span class="divider-date">{formatDateStamp(items[0]?.created_at ?? createdAt)}</span>
+            <span class="divider-line"></span>
+          </div>
+        </section>
+      {:else}
         <div class="older-bar">
           <button class="btn-older" onclick={onLoadOlder}>加载更早记录</button>
         </div>
       {/if}
 
       {#if items.length === 0}
-        <div class="empty-state">
-          {#if projectDir}
-            <span class="empty-dir mono" title={projectDir}>
-              {basename(projectDir)}
-            </span>
-          {/if}
-          <h2 class="empty-title">{taskTitle || '开始一个新的任务'}</h2>
-          <p class="empty-sub">
-            直接用人话交代要改什么，支持粘贴截图或拖入参考文件；每轮改动都会自动留快照，随时可以退回。
-          </p>
-
+        <div class="welcome-prose">
+          <p>直接用人话告诉我你想改什么。我可以帮你：</p>
+          <ul>
+            <li>快速梳理当前项目结构、排查报错并直接修复</li>
+            <li>拖入或粘贴截图（Cmd+V），按视觉要求直接改界面</li>
+            <li>每轮改动自动存档快照，不满意随时一键退回上一版</li>
+          </ul>
           {#if onQuickPrompt}
-            <div class="quick-prompts">
-              {#each QUICK_PROMPTS as prompt}
-                <button
-                  class="quick-chip"
-                  onclick={() => onQuickPrompt?.(prompt)}
-                >
-                  <span>{prompt}</span>
-                  <span class="quick-arrow">↗</span>
-                </button>
-              {/each}
+            <div class="quick-links">
+              <button
+                class="quick-link"
+                onclick={() => onQuickPrompt?.('先帮我梳理这个项目的结构，用人话告诉我现在有哪些功能')}
+              >
+                梳理项目结构 ↗
+              </button>
+              <button
+                class="quick-link"
+                onclick={() => onQuickPrompt?.('检查项目有没有报错或跑不起来的地方，顺手修好')}
+              >
+                排查并修复报错 ↗
+              </button>
+              <button
+                class="quick-link"
+                onclick={() => onQuickPrompt?.('帮我启动本地预览，并把可访问链接发给我')}
+              >
+                启动本地预览 ↗
+              </button>
             </div>
           {/if}
         </div>
@@ -276,7 +311,6 @@
         {#each visibleItems as item (item.id)}
           <div class="row-wrap" use:measureRow={item.id}>
             {#if item.role === 'user'}
-              <!-- Cursor 3.33 Glass opposed-inset filled user bubble -->
               <div class="user-row">
                 <div class="user-bubble">
                   {#if item.attachments && item.attachments.length > 0}
@@ -296,7 +330,6 @@
                 <div class="sys-pill">{item.text}</div>
               </div>
             {:else}
-              <!-- Codex × Cursor unboxed assistant turn -->
               <article class="assistant-turn">
                 {#if item.tools && item.tools.length > 0}
                   {@const open = isGroupOpen(item.id, item.tools)}
@@ -342,7 +375,7 @@
                     <LiteMarkdown text={item.text} />
                   </div>
                 {:else if isRunning && item.id === lastAssistantId}
-                  <div class="thinking-hint">正在处理…</div>
+                  <div class="thinking-hint">正在思考与执行…</div>
                 {/if}
 
                 {#if item.approval}
@@ -455,7 +488,7 @@
   .viewport {
     flex: 1;
     overflow-y: auto;
-    padding: 20px 24px 16px;
+    padding: 8px 28px 20px;
     contain: strict;
   }
 
@@ -465,103 +498,126 @@
     width: 100%;
   }
 
+  /* Cursor 3.33 Centered Hero Header */
+  .thread-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 18px 0 26px;
+    gap: 6px;
+  }
+
+  .hero-icon {
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+
+  .hero-title {
+    font-size: 16.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--text-primary);
+  }
+
+  .hero-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .hero-divider {
+    margin-top: 22px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .divider-line {
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  .divider-date {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
   .older-bar {
     display: flex;
     justify-content: center;
-    padding-bottom: 14px;
+    padding: 8px 0 16px;
   }
 
   .btn-older {
     font-size: 12px;
-    padding: 3px 12px;
+    padding: 4px 12px;
     border-radius: 999px;
-    color: var(--text-muted);
-  }
-
-  /* Empty state */
-  .empty-state {
-    max-width: 560px;
-    margin: 72px auto 0;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-  }
-
-  .empty-dir {
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
     background: var(--bg-surface);
-    border: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: 11.5px;
   }
 
-  .empty-title {
-    font-size: 20px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--text-primary);
-  }
-
-  .empty-sub {
-    font-size: 13.5px;
-    color: var(--text-muted);
-    line-height: 1.6;
-  }
-
-  .quick-prompts {
-    margin-top: 10px;
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .quick-chip {
-    width: 100%;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    padding: 9px 12px;
-    border-radius: var(--radius-lg);
-    background: var(--bg-surface);
-    border: 1px solid var(--border);
-    color: var(--text-secondary);
-    text-align: left;
-    font-size: 13px;
-  }
-
-  .quick-chip:hover {
+  .btn-older:hover {
     background: var(--bg-surface-hover);
-    border-color: var(--border-strong);
     color: var(--text-primary);
   }
 
-  .quick-arrow {
-    color: var(--text-faint);
-    flex-shrink: 0;
+  /* Welcome prose matching Cursor 3.33 clean editorial layout */
+  .welcome-prose {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 14.5px;
+    line-height: 1.65;
+    color: var(--text-primary);
+  }
+
+  .welcome-prose ul {
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .quick-links {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .quick-link {
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-composer);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+  }
+
+  .quick-link:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .row-wrap {
-    padding-bottom: 18px;
+    padding-bottom: 20px;
   }
 
-  /* User message: Cursor Glass opposed-inset bubble */
   .user-row {
     display: flex;
     justify-content: flex-end;
-    padding-left: 48px;
+    padding-left: 56px;
   }
 
   .user-bubble {
     max-width: 100%;
     width: fit-content;
     background: var(--bg-user-bubble);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 9px 13px;
+    border-radius: 16px;
+    padding: 9px 14px;
     color: var(--text-primary);
   }
 
@@ -569,7 +625,7 @@
     white-space: pre-wrap;
     word-break: break-word;
     font-size: 14px;
-    line-height: 1.55;
+    line-height: 1.58;
   }
 
   .attach-list {
@@ -581,14 +637,13 @@
 
   .attach-chip {
     padding: 1px 7px;
-    border-radius: 4px;
+    border-radius: 5px;
     background: var(--bg-canvas);
     border: 1px solid var(--border);
     color: var(--text-secondary);
     font-size: 11.5px;
   }
 
-  /* System notice */
   .sys-row {
     display: flex;
     justify-content: center;
@@ -606,18 +661,16 @@
     word-break: break-word;
   }
 
-  /* Assistant unboxed turn */
   .assistant-turn {
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
 
-  /* Codex-style collapsible activity rail */
   .activity-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
   }
 
   .activity-toggle {
@@ -625,10 +678,8 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    padding: 3px 8px 3px 4px;
-    border: none;
+    padding: 3px 8px 3px 2px;
     border-radius: var(--radius-sm);
-    background: transparent;
     color: var(--text-muted);
     font-size: 12.5px;
   }
@@ -642,7 +693,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 660px;
+    max-width: 560px;
   }
 
   .activity-chevron {
@@ -651,12 +702,12 @@
   }
 
   .activity-rail {
-    margin-left: 7px;
+    margin-left: 5px;
     padding-left: 14px;
     border-left: 1px solid var(--rail);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
 
   .rail-item {
@@ -667,9 +718,7 @@
 
   .rail-btn {
     width: 100%;
-    border: none;
     border-radius: var(--radius-sm);
-    background: transparent;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -706,11 +755,11 @@
 
   .rail-log {
     margin: 0 0 4px 14px;
-    padding: 6px 9px;
+    padding: 7px 10px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--bg-code);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 11.5px;
     line-height: 1.5;
     overflow-x: auto;
@@ -718,13 +767,12 @@
   }
 
   .assistant-prose {
-    padding: 0 2px;
+    padding: 0 1px;
   }
 
   .thinking-hint {
     font-size: 13px;
     color: var(--text-muted);
-    padding: 2px;
   }
 
   .dot {
@@ -746,7 +794,6 @@
     background: var(--red);
   }
 
-  /* Approval card */
   .approval-card {
     margin-top: 2px;
     padding: 11px 13px;
@@ -799,10 +846,9 @@
     color: var(--text-muted);
   }
 
-  /* Codex-style turn summary / changed files bar */
   .summary-bar {
     margin-top: 2px;
-    padding: 9px 11px;
+    padding: 9px 12px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
     background: var(--bg-surface);
@@ -820,8 +866,6 @@
   }
 
   .summary-files-btn {
-    border: none;
-    background: transparent;
     padding: 2px 6px 2px 2px;
     display: inline-flex;
     align-items: center;
@@ -845,7 +889,6 @@
     font-size: 12.5px;
     color: var(--text-secondary);
     line-height: 1.5;
-    padding-left: 2px;
   }
 
   .file-list {
@@ -883,14 +926,18 @@
   }
 
   .btn-subtle {
-    background: transparent;
-    border-color: var(--border);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-composer);
     color: var(--text-secondary);
+  }
+
+  .btn-subtle:hover {
+    color: var(--text-primary);
   }
 
   .btn-preview {
     background: var(--bg-summary);
-    border-color: var(--green-border);
+    border: 1px solid var(--green-border);
     color: var(--green);
     font-weight: 500;
   }
@@ -908,13 +955,10 @@
     transform: translateX(-50%);
     padding: 4px 12px;
     border-radius: 999px;
-    background: var(--bg-elevated);
+    background: var(--bg-composer);
     border: 1px solid var(--border-strong);
     color: var(--text-primary);
     font-size: 12px;
-  }
-
-  .jump-bottom:hover {
-    background: var(--bg-surface-hover);
+    box-shadow: var(--composer-shadow);
   }
 </style>
