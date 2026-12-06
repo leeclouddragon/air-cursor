@@ -1,7 +1,7 @@
 <script lang="ts">
-  // High-craft GFM Markdown renderer (incremental block cache + syntax highlight + inline local file pills).
   import { highlightCodeLines, parseMarkdown, type InlineToken, type ListBlock, type MdBlock } from './markdown';
   import { i18n } from './i18n.svelte';
+  import { loadImageDataUrl } from './ipc';
   import { GlassSwap } from './liquid-glass';
   import Icon from './Icon.svelte';
 
@@ -9,28 +9,56 @@
     text: string;
     onOpenUrl?: (url: string) => void;
     onOpenLocalPath?: (path: string) => void;
+    onPreviewImage?: (path: string) => void;
   }
 
-  let { text, onOpenUrl, onOpenLocalPath }: Props = $props();
+  let { text, onOpenUrl, onOpenLocalPath, onPreviewImage }: Props = $props();
   let copiedIdx = $state<number | null>(null);
+  let resolvedImgs = $state<Record<string, string>>({});
   const blocks = $derived(parseMarkdown(text));
 
-  function inspectLocalLink(href: string) {
-    const isFileUri = href.startsWith('file://');
-    if (!isFileUri && !href.startsWith('/') && !href.startsWith('~/')) {
-      return { isLocal: false, cleanPath: href, lineSuffix: null as string | null };
-    }
-    let decoded = isFileUri ? href.slice(7) : href;
-    if (isFileUri) {
+  function cleanLocalHref(href: string): string {
+    let path = href;
+    if (href.startsWith('file://')) {
+      path = href.slice(7);
       try {
-        decoded = decodeURIComponent(decoded);
+        path = decodeURIComponent(path);
       } catch {
-        // keep raw path
+        // keep original path
       }
     }
-    const m = decoded.match(/^(.+?)(?::(\d+(?::\d+)?)|#L(\d+(?:-L?\d+)?))$/);
-    return { isLocal: true, cleanPath: m ? m[1] : decoded, lineSuffix: m ? m[2] || m[3] || null : null };
+    return path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, '');
   }
+
+  function ensureMdImage(src: string) {
+    if (/^https?:\/\/|^data:image\//i.test(src) || resolvedImgs[src]) return;
+    const clean = cleanLocalHref(src);
+    void loadImageDataUrl(clean).then((url) => {
+      if (url && !resolvedImgs[src]) resolvedImgs = { ...resolvedImgs, [src]: url };
+    });
+  }
+
+  $effect(() => {
+    const walkTokens = (tokens: InlineToken[]) => {
+      for (const tok of tokens) {
+        if (tok.kind === 'image') ensureMdImage(tok.src);
+        else if (tok.kind === 'bold' || tok.kind === 'italic' || tok.kind === 'strike') walkTokens(tok.children);
+      }
+    };
+    const walkBlocks = (list: MdBlock[]) => {
+      for (const b of list) {
+        if (b.kind === 'para' || b.kind === 'heading') walkTokens(b.content);
+        else if (b.kind === 'quote') walkBlocks(b.blocks);
+        else if (b.kind === 'list') {
+          for (const it of b.items) {
+            walkTokens(it.content);
+            if (it.children) walkBlocks([it.children]);
+          }
+        }
+      }
+    };
+    walkBlocks(blocks);
+  });
 
   async function copyCode(idx: number, code: string) {
     try {
@@ -51,8 +79,18 @@
       else window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
-    const info = inspectLocalLink(href);
-    if (info.isLocal) onOpenLocalPath?.(info.cleanPath);
+    let path = href;
+    if (href.startsWith('file://')) {
+      path = href.slice(7);
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+        // Use the original path if a filename contains a literal percent sign.
+      }
+    } else if (!href.startsWith('/') && !href.startsWith('~/')) {
+      return;
+    }
+    onOpenLocalPath?.(path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, ''));
   }
 </script>
 
@@ -66,26 +104,23 @@
       <em>{@render renderInline(tok.children)}</em>
     {:else if tok.kind === 'strike'}
       <del>{@render renderInline(tok.children)}</del>
+    {:else if tok.kind === 'image'}
+      {@const cleanSrc = cleanLocalHref(tok.src)}
+      {@const imgSrc = /^https?:\/\/|^data:image\//i.test(tok.src) ? tok.src : resolvedImgs[tok.src]}
+      <button
+        type="button"
+        class="md-img-btn"
+        title={tok.alt || cleanSrc}
+        onclick={() => onPreviewImage?.(cleanSrc)}
+      >
+        {#if imgSrc}
+          <img class="md-img" src={imgSrc} alt={tok.alt} loading="lazy" />
+        {:else}
+          <span class="md-img-placeholder"><Icon name="image" size={14} /><span>{tok.alt || cleanSrc}</span></span>
+        {/if}
+      </button>
     {:else if tok.kind === 'link'}
-      {@const local = inspectLocalLink(tok.href)}
-      {#if local.isLocal}
-        <a
-          class="md-file-pill"
-          href={tok.href}
-          title={local.lineSuffix ? `${local.cleanPath}:${local.lineSuffix}` : local.cleanPath}
-          onclick={(e) => handleLinkClick(e, tok.href)}
-        >
-          <Icon name="file" size={14} class="md-file-ico" />
-          <span class="md-file-label">{tok.label}</span>
-          {#if local.lineSuffix && !tok.label.includes(`:${local.lineSuffix}`)}
-            <span class="md-file-line mono">:{local.lineSuffix}</span>
-          {/if}
-        </a>
-      {:else}
-        <a class="md-link" href={tok.href} title={tok.href} onclick={(e) => handleLinkClick(e, tok.href)}>
-          {tok.label}
-        </a>
-      {/if}
+      <a class="md-link" href={tok.href} title={tok.href} onclick={(e) => handleLinkClick(e, tok.href)}>{tok.label}</a>
     {:else}
       {tok.value}
     {/if}
@@ -173,28 +208,27 @@
 <div class="md">{@render renderBlocks(blocks, 0)}</div>
 
 <style>
-  .md { display: flex; flex-direction: column; gap: 12px; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); font-weight: 400; }
+  .md { display: flex; flex-direction: column; gap: 10px; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); font-weight: 400; }
   .md-p { white-space: pre-wrap; word-break: break-word; }
   .md-h { font-weight: 600; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); margin-top: 8px; }
   .md-h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); letter-spacing: -0.02em; margin-top: 14px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .md-h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); letter-spacing: -0.015em; margin-top: 12px; }
   .md-h4, .md-h5, .md-h6 { color: var(--text-secondary); }
   .md-hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
-  .md-list { padding-left: 22px; display: flex; flex-direction: column; gap: 7px; }
-  .md-list :global(.md-list) { margin-top: 4px; padding-left: 20px; }
+  .md-list { padding-left: 20px; display: flex; flex-direction: column; gap: 5px; }
+  .md-list > li::marker { color: var(--text-faint); }
+  .md-list :global(.md-list) { margin-top: 4px; padding-left: 18px; }
   .md-task-item { list-style: none; margin-left: -20px; display: flex; align-items: flex-start; gap: 9px; }
   .md-task-body { flex: 1; min-width: 0; }
   .md-check { width: 15px; height: 15px; margin-top: 5px; border-radius: 4.5px; border: 1px solid var(--border-strong); background: var(--bg-code); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--on-solid); }
   .md-check.is-checked { background: var(--text-primary); border-color: var(--text-primary); color: var(--bg-canvas); }
   .md-quote { border-left: 2px solid var(--border-strong); padding: 2px 0 2px 14px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; }
-  .md-link { color: var(--text-primary); text-decoration: none; border-bottom: 1px solid var(--border-strong); cursor: pointer; transition: border-color 150ms ease, color 150ms ease; }
-  .md-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
-  .md-file-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; margin: 0 1px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
-  .md-file-pill:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); color: var(--accent); }
-  .md-file-pill :global(.md-file-ico) { color: var(--text-muted); }
-  .md-file-pill:hover :global(.md-file-ico) { color: var(--accent); }
-  .md-file-label { font-weight: 500; }
-  .md-file-line { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
+  .md-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
+  .md-link:hover { color: var(--accent); }
+  .md-img-btn { display: inline-flex; margin: 4px 4px 4px 0; padding: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-surface); vertical-align: middle; }
+  .md-img-btn:hover { border-color: var(--border-focus); }
+  .md-img { display: block; max-width: 280px; max-height: 180px; object-fit: cover; }
+  .md-img-placeholder { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .md-inline-code { padding: 1.5px 6px; border-radius: 5.5px; background: var(--bg-inline-code); color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
   .md-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); }
   .md-table { width: 100%; border-collapse: collapse; font-size: var(--fs-ui); line-height: var(--lh-ui); }

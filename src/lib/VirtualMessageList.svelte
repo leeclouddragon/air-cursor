@@ -1,13 +1,16 @@
 <script lang="ts">
-  // 120Hz virtualized conversation stream with categorized CLI traces & clean changed-file bar.
+  // 120Hz virtualized conversation stream styled after Cursor, Codex & Antigravity:
+  // zero status dots, live/historical Steps checklist, inline image thumbnails + lightbox,
+  // text-selection Quote, error Retry, thinking duration, and ⌘F conversation search.
   import { onDestroy, onMount, tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
   import { i18n, type StepCounts } from './i18n.svelte';
   import { folderName } from './helpers';
-  import { GlassSurface, GlassSwap } from './liquid-glass';
-  import { createSpringScroll, macosPop, macosSlide } from './motion';
-  import type { ChatItem, FileChange, ToolActivityCard } from './types';
+  import { isImagePath, loadImageDataUrl } from './ipc';
+  import { GlassSurface } from './liquid-glass';
+  import { createSpringScroll, macosPop, macosPopover, macosSlide } from './motion';
+  import type { ChatItem, ChangedFile, TaskStep, ToolActivityCard } from './types';
 
   interface Props {
     items: ChatItem[];
@@ -20,7 +23,10 @@
     onApprove: (approvalId: string, allow: boolean) => void;
     onOpenPreview: (url: string) => void;
     onOpenLocalPath?: (path: string) => void;
+    onPreviewImage?: (path: string) => void;
     onQuickPrompt?: (prompt: string) => void;
+    onQuoteSelection?: (text: string) => void;
+    onRetryFrom?: (errorSeq: number) => void;
   }
 
   let {
@@ -34,38 +40,56 @@
     onApprove,
     onOpenPreview,
     onOpenLocalPath,
+    onPreviewImage,
     onQuickPrompt,
+    onQuoteSelection,
+    onRetryFrom,
   }: Props = $props();
 
   type ToolKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'other';
   const OVERSCAN = 6;
   const TOOL_RULES: [ToolKind, RegExp][] = [
     ['shell', /^(?:\$ |run |bash|exec |shell)/i],
-    ['edit', /^(?:edited? |write |updated |patch |create |delete |修改|更新|通过 )/i],
+    ['edit', /^(?:edit(?:ed)? |write |update[d]? |patch |create |delete |修改|更新|通过 )/i],
     ['read', /^(?:read |inspect |view |open |读取)/i],
     ['search', /^(?:search |grep |glob |find |list |搜索)/i],
     ['web', /^(?:web |fetch |browse )/i],
   ];
-  const TOOL_ICONS: Record<Exclude<ToolKind, 'other'>, IconName> = {
+  const TOOL_ICONS: Record<ToolKind, IconName> = {
     shell: 'terminal',
     edit: 'compose',
     read: 'file',
     search: 'search',
     web: 'globe',
+    other: 'code',
   };
 
+  let hostEl: HTMLDivElement | undefined = $state();
   let viewportEl: HTMLDivElement | undefined = $state();
+  let findInputEl: HTMLInputElement | undefined = $state();
   let scrollTop = $state(0);
   let viewportHeight = $state(640);
   let stickToBottom = $state(true);
   let showJumpBottom = $state(false);
   let expandedThinking = $state<Record<string, boolean>>({});
   let expandedGroups = $state<Record<string, boolean>>({});
+  let expandedSteps = $state<Record<string, boolean>>({});
   let expandedTools = $state<Record<string, boolean>>({});
   let expandedFiles = $state<Record<string, boolean>>({});
   let copiedMsgId = $state<string | null>(null);
   let heightVersion = $state(0);
   let liveEnteringIds = $state<Record<string, boolean>>({});
+  let imgDataUrls = $state<Record<string, string>>({});
+  let liveThinkDurations = $state<Record<string, number>>({});
+  let thinkStartedAt: Record<string, number> = {};
+
+  // Text-selection floating Quote popover
+  let quotePop = $state<{ text: string; x: number; y: number } | null>(null);
+
+  // In-conversation ⌘F search bar
+  let findOpen = $state(false);
+  let findQuery = $state('');
+  let findCursor = $state(0);
 
   let seenIds = new Set<string>();
   let lastTaskId = '';
@@ -79,6 +103,57 @@
 
   const springScroll = createSpringScroll(() => viewportEl, (t) => (scrollTop = t));
 
+  export function openFind() {
+    findOpen = true;
+    tick().then(() => {
+      findInputEl?.focus();
+      findInputEl?.select();
+    });
+  }
+
+  export function closeFind() {
+    findOpen = false;
+    findQuery = '';
+    findCursor = 0;
+  }
+
+  const findMatches = $derived.by((): number[] => {
+    const q = findQuery.trim().toLowerCase();
+    if (!q) return [];
+    const hits: number[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const m = items[i];
+      if (
+        m.text.toLowerCase().includes(q) ||
+        (m.thinking?.toLowerCase().includes(q) ?? false) ||
+        (m.steps?.some((s) => s.title.toLowerCase().includes(q)) ?? false)
+      ) {
+        hits.push(i);
+      }
+    }
+    return hits;
+  });
+
+  const activeFindItemId = $derived(
+    findOpen && findMatches.length > 0 ? items[findMatches[Math.min(findCursor, findMatches.length - 1)]]?.id ?? null : null
+  );
+
+  function jumpToFindHit(indexInMatches: number) {
+    if (!findMatches.length || !viewportEl) return;
+    const clamped = ((indexInMatches % findMatches.length) + findMatches.length) % findMatches.length;
+    findCursor = clamped;
+    const rowIdx = findMatches[clamped];
+    const targetY = Math.max(0, (layout.offsets[rowIdx] ?? 0) - 96);
+    stickToBottom = false;
+    springScroll.scrollTo(targetY);
+  }
+
+  $effect(() => {
+    if (!findOpen) return;
+    if (findMatches.length > 0) jumpToFindHit(0);
+    else findCursor = 0;
+  });
+
   const classifyTool = (label: string): ToolKind => {
     const t = label.trim();
     return TOOL_RULES.find(([, re]) => re.test(t))?.[0] ?? 'other';
@@ -88,7 +163,30 @@
   const resolveFile = (p: string) =>
     p.startsWith('/') || p.startsWith('~/') || !projectDir ? p : `${projectDir.replace(/\/+$/, '')}/${p.replace(/^\/+/, '')}`;
 
-  function totalDiffStats(files: FileChange[]) {
+  function splitDisplayPath(raw: string): { name: string; dir: string } {
+    const root = projectDir.replace(/\/+$/, '');
+    let rel = raw.trim();
+    if (root && rel.startsWith(`${root}/`)) rel = rel.slice(root.length + 1);
+    const slash = rel.lastIndexOf('/');
+    if (slash < 0) return { name: rel, dir: '' };
+    return { name: rel.slice(slash + 1), dir: rel.slice(0, slash) };
+  }
+
+  function extractToolImages(tools?: ToolActivityCard[]): string[] {
+    if (!tools?.length) return [];
+    const found: string[] = [];
+    const imgPathRe = /(?:file:\/\/)?(\/[^\s"'`<>()]+?\.(?:png|jpe?g|webp|gif))/gi;
+    for (const t of tools) {
+      const hay = `${t.action_label}\n${t.tail_lines.join('\n')}`;
+      for (const m of hay.matchAll(imgPathRe)) {
+        const clean = m[1];
+        if (clean && !found.includes(clean)) found.push(clean);
+      }
+    }
+    return found.slice(0, 8);
+  }
+
+  function totalDiffStats(files: ChangedFile[]) {
     let additions = 0;
     let deletions = 0;
     let hasStats = false;
@@ -102,7 +200,18 @@
   function estimateRowHeight(item: ChatItem): number {
     const lines = Math.max(1, Math.ceil((item.text?.length ?? 0) / 68));
     const hasCard = Boolean(item.turn_summary && (item.turn_summary.changed_files.length || item.turn_summary.preview_url));
-    return (item.role === 'user' ? 72 : 80) + Math.min(500, lines * 26) + (item.tools?.length ? 42 : 0) + (item.thinking ? 36 : 0) + (item.approval ? 136 : 0) + (hasCard ? 54 : 0);
+    const hasImg = Boolean(item.attachments?.some(isImagePath));
+    const hasSteps = Boolean(item.steps?.length);
+    return (
+      (item.role === 'user' ? 68 : 72) +
+      Math.min(500, lines * 24) +
+      (item.tools?.length ? 28 : 0) +
+      (item.thinking ? 28 : 0) +
+      (hasSteps ? 34 : 0) +
+      (hasImg ? 124 : 0) +
+      (item.approval ? 132 : 0) +
+      (hasCard ? 42 : 0)
+    );
   }
 
   async function copyMessage(id: string, text: string) {
@@ -113,6 +222,48 @@
     } catch {
       // ignore
     }
+  }
+
+  function updateQuotePopover() {
+    if (!onQuoteSelection || !hostEl || !viewportEl) {
+      quotePop = null;
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      quotePop = null;
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2 || text.length > 2000) {
+      quotePop = null;
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const common = range.commonAncestorContainer;
+    const anchorEl = common.nodeType === Node.ELEMENT_NODE ? (common as Element) : common.parentElement;
+    if (!anchorEl || !viewportEl.contains(anchorEl) || !anchorEl.closest('.assistant-prose, .user-text')) {
+      quotePop = null;
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const hostRect = hostEl.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      quotePop = null;
+      return;
+    }
+    const rawX = rect.left + rect.width / 2 - hostRect.left;
+    const x = Math.max(48, Math.min(hostRect.width - 48, rawX));
+    const y = Math.max(54, rect.top - hostRect.top - 36);
+    quotePop = { text, x, y };
+  }
+
+  function applyQuoteSelection() {
+    if (!quotePop) return;
+    const text = quotePop.text;
+    quotePop = null;
+    window.getSelection()?.removeAllRanges();
+    onQuoteSelection?.(text);
   }
 
   onMount(() => {
@@ -158,9 +309,11 @@
       });
       viewportObserver.observe(viewportEl);
     }
+    document.addEventListener('selectionchange', updateQuotePopover);
   });
 
   onDestroy(() => {
+    document.removeEventListener('selectionchange', updateQuotePopover);
     resizeObserver?.disconnect();
     viewportObserver?.disconnect();
     springScroll.destroy();
@@ -211,12 +364,43 @@
     return null;
   });
 
+  // Lazily load data URLs for visible image attachments & tool images
+  $effect(() => {
+    const paths = new Set<string>();
+    for (const item of visibleItems) {
+      if (item.attachments) {
+        for (const a of item.attachments) if (isImagePath(a)) paths.add(a);
+      }
+      for (const p of extractToolImages(item.tools)) paths.add(p);
+    }
+    for (const p of paths) {
+      if (imgDataUrls[p]) continue;
+      void loadImageDataUrl(p).then((url) => {
+        if (url && !imgDataUrls[p]) imgDataUrls = { ...imgDataUrls, [p]: url };
+      });
+    }
+  });
+
+  // Track live thinking duration cleanly
+  $effect(() => {
+    const last = items.at(-1);
+    if (!last || last.role !== 'assistant' || !last.thinking) return;
+    if (isRunning && !last.text) {
+      if (!thinkStartedAt[last.id]) thinkStartedAt[last.id] = Date.now();
+    } else if (thinkStartedAt[last.id] && !liveThinkDurations[last.id]) {
+      const elapsed = Date.now() - thinkStartedAt[last.id];
+      if (elapsed >= 1000) liveThinkDurations = { ...liveThinkDurations, [last.id]: elapsed };
+    }
+  });
+
   $effect(() => {
     if (taskId !== lastTaskId) {
       lastTaskId = taskId;
       springScroll.cancel();
       stickToBottom = true;
       showJumpBottom = false;
+      quotePop = null;
+      closeFind();
       seenIds = new Set(items.map((m) => m.id));
       liveEnteringIds = {};
       tick().then(() => {
@@ -234,6 +418,7 @@
     void last?.text.length;
     void last?.thinking?.length;
     void last?.tools?.length;
+    void last?.steps?.length;
     if (len && seenIds.size) {
       const added: string[] = [];
       for (let i = Math.max(0, len - 3); i < len; i++) {
@@ -259,6 +444,7 @@
 
   function handleScroll(e: Event) {
     const el = e.currentTarget as HTMLDivElement;
+    if (quotePop) quotePop = null;
     if (springScroll.isWriting || pendingScrollRaf !== null) return;
     pendingScrollRaf = window.requestAnimationFrame(() => {
       pendingScrollRaf = null;
@@ -276,29 +462,114 @@
     id in expandedGroups
       ? expandedGroups[id]
       : tools.some((t) => t.status === 'running') || (id === lastAssistantId && tools.some((t) => t.status === 'failed'));
+  const isStepsOpen = (item: ChatItem, steps: TaskStep[]) =>
+    item.id in expandedSteps
+      ? expandedSteps[item.id]
+      : (isRunning && item.id === lastAssistantId) || steps.some((s) => s.status === 'in_progress');
 
-  function groupSummary(tools: ToolActivityCard[]): string {
-    const running = tools.find((t) => t.status === 'running');
-    if (running) return running.action_label;
-    if (tools.length === 1) return tools[0].action_label;
-    const c: StepCounts = { read: 0, edit: 0, shell: 0, search: 0, web: 0, other: 0, total: tools.length, failed: 0 };
-    for (const t of tools) {
-      if (t.status === 'failed') c.failed++;
-      c[classifyTool(t.action_label)]++;
-    }
-    return i18n.t.summarizeSteps(c);
+  function thinkingLabel(item: ChatItem, live: boolean): string {
+    if (live) return i18n.t.thinkingActive;
+    const ms = item.thinking_ms ?? liveThinkDurations[item.id];
+    if (ms && ms >= 1000) return i18n.t.thoughtFor(Math.max(1, Math.round(ms / 1000)));
+    return i18n.t.thinkingDone;
   }
 
-  const groupStatus = (tools: ToolActivityCard[]) =>
-    tools.some((t) => t.status === 'running') ? 'running' : tools.some((t) => t.status === 'failed') ? 'failed' : 'done';
+  function summarizeStepsMeta(steps: TaskStep[]) {
+    const done = steps.filter((s) => s.status === 'done').length;
+    const active = steps.find((s) => s.status === 'in_progress') ?? null;
+    return { done, total: steps.length, active };
+  }
+
+  function summarizeToolGroup(tools: ToolActivityCard[]): { label: string; failed: number; running: boolean } {
+    const running = tools.find((t) => t.status === 'running');
+    const failed = tools.filter((t) => t.status === 'failed').length;
+    if (running) return { label: running.action_label, failed: 0, running: true };
+    if (tools.length === 1) return { label: tools[0].action_label, failed, running: false };
+    const c: StepCounts = { read: 0, edit: 0, shell: 0, search: 0, web: 0, other: 0, total: tools.length, failed };
+    for (const t of tools) c[classifyTool(t.action_label)]++;
+    return { label: i18n.t.summarizeSteps(c), failed, running: false };
+  }
 </script>
 
-<div class="stream-host">
+{#snippet fileRows(changed: ChangedFile[])}
+  <div class="file-list" transition:macosSlide={{ duration: 180 }}>
+    {#each changed as file}
+      {@const parts = splitDisplayPath(file.path)}
+      <button
+        class="file-row"
+        title={i18n.t.openFileTitle(file.path)}
+        onclick={() => onOpenLocalPath?.(resolveFile(file.path))}
+      >
+        <Icon name="file" size={14} class="file-ico" />
+        <span class="file-name">{parts.name}</span>
+        {#if parts.dir}<span class="file-dir mono">{parts.dir}</span>{/if}
+        {#if file.additions !== null || file.deletions !== null}
+          <span class="file-stats mono">
+            {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
+            {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
+          </span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+<div class="stream-host" bind:this={hostEl}>
+  {#if findOpen}
+    <div class="find-bar-wrap" transition:macosPopover={{ origin: 'top right', y: -6, duration: 180 }}>
+      <GlassSurface class="find-bar" shadow="float">
+        <Icon name="search" size={14} class="find-ico" />
+        <input
+          bind:this={findInputEl}
+          class="find-input"
+          type="text"
+          bind:value={findQuery}
+          placeholder={i18n.t.findPlaceholder}
+          onkeydown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeFind();
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              jumpToFindHit(findCursor + (e.shiftKey ? -1 : 1));
+            }
+          }}
+        />
+        <span class="find-count mono">
+          {findMatches.length ? `${Math.min(findCursor + 1, findMatches.length)}/${findMatches.length}` : i18n.t.findNoMatches}
+        </span>
+        <button class="find-nav" disabled={!findMatches.length} aria-label="Previous match" onclick={() => jumpToFindHit(findCursor - 1)}>
+          <Icon name="chevron-left" size={12} />
+        </button>
+        <button class="find-nav" disabled={!findMatches.length} aria-label="Next match" onclick={() => jumpToFindHit(findCursor + 1)}>
+          <Icon name="chevron-right" size={12} />
+        </button>
+        <button class="find-nav" aria-label={i18n.t.closeError} onclick={closeFind}>
+          <Icon name="close" size={12} />
+        </button>
+      </GlassSurface>
+    </div>
+  {/if}
+
+  {#if quotePop}
+    <div
+      class="quote-pop-wrap"
+      style="left: {quotePop.x}px; top: {quotePop.y}px;"
+      transition:macosPop={{ y: 4, scale: 0.94, duration: 150 }}
+    >
+      <GlassSurface as="button" variant="pill" shadow="float" class="quote-pop-btn" onmousedown={(e) => e.preventDefault()} onclick={applyQuoteSelection}>
+        <Icon name="quote" size={12} />
+        <span>{i18n.t.quoteSelection}</span>
+      </GlassSurface>
+    </div>
+  {/if}
+
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="viewport"
     bind:this={viewportEl}
     onscroll={handleScroll}
+    onmouseup={updateQuotePopover}
     onwheel={() => springScroll.isActive && springScroll.cancel()}
     ontouchstart={() => springScroll.isActive && springScroll.cancel()}
   >
@@ -325,102 +596,231 @@
       {:else}
         <div style="height: {topSpacer}px" aria-hidden="true"></div>
 
-        {#each visibleItems as item (item.id)}
-          <div class="row-wrap {liveEnteringIds[item.id] ? 'is-live-enter' : ''}" use:measureRow={item.id}>
+        {#each visibleItems as item, vIdx (item.id)}
+          {@const absIdx = visibleRange.start + vIdx}
+          {@const nextIsAssistant = item.role === 'assistant' && items[absIdx + 1]?.role === 'assistant'}
+          {@const hasSummary = Boolean(item.turn_summary && (item.turn_summary.changed_files.length || item.turn_summary.preview_url))}
+          {@const compactSummary = Boolean(hasSummary && !item.text && nextIsAssistant && !item.turn_summary?.preview_url)}
+          {@const userImages = item.role === 'user' ? (item.attachments ?? []).filter(isImagePath) : []}
+          {@const userFiles = item.role === 'user' ? (item.attachments ?? []).filter((a) => !isImagePath(a)) : []}
+          {@const toolImages = item.role === 'assistant' ? extractToolImages(item.tools) : []}
+          <div
+            class="row-wrap {nextIsAssistant ? 'is-continuation' : ''} {liveEnteringIds[item.id] ? 'is-live-enter' : ''} {activeFindItemId === item.id ? 'is-find-hit' : ''}"
+            use:measureRow={item.id}
+          >
             {#if item.role === 'user'}
               <div class="user-row">
                 <div class="user-col">
+                  {#if userImages.length > 0}
+                    <div class="bubble-images">
+                      {#each userImages as imgPath}
+                        <button type="button" class="img-thumb-card" title={folderName(imgPath)} onclick={() => onPreviewImage?.(imgPath)}>
+                          {#if imgDataUrls[imgPath]}
+                            <img class="img-thumb" src={imgDataUrls[imgPath]} alt={folderName(imgPath)} loading="lazy" />
+                          {:else}
+                            <span class="img-thumb-fallback"><Icon name="image" size={16} /></span>
+                          {/if}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
                   <div class="user-bubble">
-                    {#if item.attachments?.length}
+                    {#if userFiles.length}
                       <div class="attach-list">
-                        {#each item.attachments as file}<span class="attach-chip mono" title={file}>{folderName(file)}</span>{/each}
+                        {#each userFiles as file}
+                          <span class="attach-chip mono" title={file}>
+                            <Icon name="file" size={12} class="attach-ico" />
+                            <span>{folderName(file)}</span>
+                          </span>
+                        {/each}
                       </div>
                     {/if}
                     <div class="user-text">{item.text}</div>
                   </div>
                   <div class="turn-actions">
-                    <button class="turn-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}" onclick={() => copyMessage(item.id, item.text)}>
-                      <GlassSwap text={copiedMsgId === item.id ? i18n.t.copied : i18n.t.copy} />
+                    <button
+                      class="action-ico-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
+                      title={copiedMsgId === item.id ? i18n.t.copied : i18n.t.copy}
+                      aria-label={i18n.t.copy}
+                      onclick={() => copyMessage(item.id, item.text)}
+                    >
+                      <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={14} />
                     </button>
                     {#if onQuickPrompt}
-                      <button class="turn-act-btn" onclick={() => onQuickPrompt?.(item.text)}>{i18n.t.reuse}</button>
+                      <button
+                        class="action-ico-btn"
+                        title={i18n.t.reuse}
+                        aria-label={i18n.t.reuse}
+                        onclick={() => onQuickPrompt?.(item.text)}
+                      >
+                        <Icon name="reply" size={14} />
+                      </button>
                     {/if}
                   </div>
                 </div>
               </div>
             {:else if item.role === 'system'}
-              <div class="sys-row"><div class="sys-pill">{item.text}</div></div>
+              <div class="sys-row">
+                <div class="sys-pill">
+                  <span class="sys-text">{item.text}</span>
+                  {#if onRetryFrom}
+                    <button class="sys-retry-btn" onclick={() => onRetryFrom?.(item.seq)}>
+                      <Icon name="refresh" size={12} />
+                      <span>{i18n.t.retryBtn}</span>
+                    </button>
+                  {/if}
+                </div>
+              </div>
             {:else}
               <article class="assistant-turn">
-                {#if item.thinking}
-                  {@const thinkOpen = isThinkingOpen(item)}
-                  <div class="activity-group">
-                    <button class="activity-toggle" onclick={() => (expandedThinking[item.id] = !thinkOpen)}>
-                      <span class="dot {isRunning && item.id === lastAssistantId && !item.text ? 'dot-running is-pulsing' : 'dot-think'}"></span>
-                      <span class="activity-title">{isRunning && item.id === lastAssistantId && !item.text ? i18n.t.thinkingActive : i18n.t.thinkingDone}</span>
-                      <Icon name="chevron-right" size={12} class="chev-svg {thinkOpen ? 'is-open' : ''}" />
-                    </button>
-                    {#if thinkOpen}
-                      <div class="thinking-rail" transition:macosSlide={{ duration: 200 }}>
-                        <LiteMarkdown text={item.thinking.replace(/\*\*\*\*/g, '**\n\n**')} onOpenUrl={onOpenPreview} {onOpenLocalPath} />
+                {#if item.thinking || item.steps?.length || item.tools?.length || compactSummary}
+                  <div class="trace-stack">
+                    {#if item.thinking}
+                      {@const thinkOpen = isThinkingOpen(item)}
+                      {@const thinkingLive = isRunning && item.id === lastAssistantId && !item.text}
+                      <div class="activity-group">
+                        <button class="activity-toggle" onclick={() => (expandedThinking[item.id] = !thinkOpen)}>
+                          <span class="activity-title {thinkingLive ? 'shimmer-text' : ''}">
+                            {thinkingLabel(item, thinkingLive)}
+                          </span>
+                          <Icon name="chevron-right" size={12} class="chev-svg {thinkOpen ? 'is-open' : ''}" />
+                        </button>
+                        {#if thinkOpen}
+                          <div class="thinking-rail" transition:macosSlide={{ duration: 180 }}>
+                            <LiteMarkdown text={item.thinking.replace(/\*\*\*\*/g, '**\n\n**')} onOpenUrl={onOpenPreview} {onOpenLocalPath} {onPreviewImage} />
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if item.steps?.length}
+                      {@const stepsOpen = isStepsOpen(item, item.steps)}
+                      {@const stepMeta = summarizeStepsMeta(item.steps)}
+                      <div class="activity-group steps-group">
+                        <button class="activity-toggle" onclick={() => (expandedSteps[item.id] = !stepsOpen)}>
+                          <span class="activity-title {stepMeta.active ? 'shimmer-text' : ''}">
+                            {stepMeta.active ? stepMeta.active.title : i18n.t.stepsSummary(stepMeta.done, stepMeta.total)}
+                          </span>
+                          {#if stepMeta.active}
+                            <span class="steps-ratio mono">{stepMeta.done}/{stepMeta.total}</span>
+                          {/if}
+                          <Icon name="chevron-right" size={12} class="chev-svg {stepsOpen ? 'is-open' : ''}" />
+                        </button>
+                        {#if stepsOpen}
+                          <div class="steps-rail" transition:macosSlide={{ duration: 180 }}>
+                            {#each item.steps as step, sIdx (sIdx)}
+                              <div class="step-row step-{step.status}">
+                                <span class="step-ico">
+                                  {#if step.status === 'done'}
+                                    <Icon name="check" size={14} />
+                                  {:else if step.status === 'failed'}
+                                    <Icon name="close" size={14} />
+                                  {:else}
+                                    <Icon name="circle" size={14} />
+                                  {/if}
+                                </span>
+                                <span class="step-title {step.status === 'in_progress' ? 'shimmer-text' : ''}">{step.title}</span>
+                              </div>
+                            {/each}
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if item.tools?.length}
+                      {@const open = isGroupOpen(item.id, item.tools)}
+                      {@const meta = summarizeToolGroup(item.tools)}
+                      <div class="activity-group">
+                        <button class="activity-toggle" onclick={() => (expandedGroups[item.id] = !open)}>
+                          <span class="activity-title {meta.running ? 'shimmer-text' : ''}">{meta.label}</span>
+                          {#if meta.failed > 0}
+                            <span class="activity-failed">· {i18n.t.failedSteps(meta.failed)}</span>
+                          {/if}
+                          <Icon name="chevron-right" size={12} class="chev-svg {open ? 'is-open' : ''}" />
+                        </button>
+                        {#if open}
+                          <div class="activity-rail" transition:macosSlide={{ duration: 180 }}>
+                            {#each item.tools as tool (tool.tool_id)}
+                              {@const kind = classifyTool(tool.action_label)}
+                              <div class="rail-item">
+                                <div class="rail-row">
+                                  <button class="rail-btn" onclick={() => (expandedTools[tool.tool_id] = !expandedTools[tool.tool_id])}>
+                                    <span class="rail-kind-ico kind-{tool.status}">
+                                      <Icon name={TOOL_ICONS[kind]} size={14} />
+                                    </span>
+                                    <span class="rail-label {kind === 'shell' ? 'mono rail-shell' : ''} {tool.status === 'running' ? 'shimmer-text' : ''}">
+                                      {displayToolLabel(tool.action_label, kind)}
+                                    </span>
+                                    {#if tool.status === 'failed'}
+                                      <span class="rail-failed-tag">{i18n.t.stepFailed}</span>
+                                    {/if}
+                                    {#if tool.tail_lines.length}
+                                      <span class="rail-hint mono">{expandedTools[tool.tool_id] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}</span>
+                                    {/if}
+                                  </button>
+                                  {#if tool.log_file_path && onOpenLocalPath}
+                                    <button class="rail-open-log" title={i18n.t.openFullLog} onclick={() => onOpenLocalPath?.(tool.log_file_path!)}>
+                                      <span>{i18n.t.logLink}</span>
+                                      <Icon name="arrow-up-right" size={12} />
+                                    </button>
+                                  {/if}
+                                </div>
+                                {#if expandedTools[tool.tool_id] && tool.tail_lines.length}
+                                  <pre class="rail-log mono" transition:macosSlide={{ duration: 160 }}>{tool.tail_lines.join('\n')}</pre>
+                                {/if}
+                              </div>
+                            {/each}
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if compactSummary && item.turn_summary}
+                      {@const filesOpen = Boolean(expandedFiles[item.id])}
+                      {@const changed = item.turn_summary.changed_files}
+                      {@const stats = totalDiffStats(changed)}
+                      <div class="activity-group">
+                        <button class="activity-toggle" onclick={() => (expandedFiles[item.id] = !filesOpen)}>
+                          <span class="activity-title">{i18n.t.modifiedFiles(changed.length)}</span>
+                          {#if stats.hasStats}
+                            <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
+                          {/if}
+                          <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
+                        </button>
+                        {#if filesOpen}
+                          <div class="activity-rail">{@render fileRows(changed)}</div>
+                        {/if}
                       </div>
                     {/if}
                   </div>
                 {/if}
 
-                {#if item.tools?.length}
-                  {@const open = isGroupOpen(item.id, item.tools)}
-                  {@const gStatus = groupStatus(item.tools)}
-                  <div class="activity-group">
-                    <button class="activity-toggle" onclick={() => (expandedGroups[item.id] = !open)}>
-                      <span class="dot dot-{gStatus} {gStatus === 'running' ? 'is-pulsing' : ''}"></span>
-                      <span class="activity-title">{groupSummary(item.tools)}</span>
-                      <Icon name="chevron-right" size={12} class="chev-svg {open ? 'is-open' : ''}" />
-                    </button>
-                    {#if open}
-                      <div class="activity-rail" transition:macosSlide={{ duration: 200 }}>
-                        {#each item.tools as tool (tool.tool_id)}
-                          {@const kind = classifyTool(tool.action_label)}
-                          <div class="rail-item">
-                            <div class="rail-row">
-                              <button class="rail-btn" onclick={() => (expandedTools[tool.tool_id] = !expandedTools[tool.tool_id])}>
-                                <span class="rail-kind-ico kind-{tool.status} {tool.status === 'running' ? 'is-pulsing' : ''}">
-                                  {#if kind !== 'other'}<Icon name={TOOL_ICONS[kind]} size={14} />{:else}<span class="rail-dot-inner"></span>{/if}
-                                </span>
-                                <span class="rail-label {kind === 'shell' ? 'mono rail-shell' : ''}">{displayToolLabel(tool.action_label, kind)}</span>
-                                {#if tool.tail_lines.length}
-                                  <span class="rail-hint mono">{expandedTools[tool.tool_id] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}</span>
-                                {/if}
-                              </button>
-                              {#if tool.log_file_path && onOpenLocalPath}
-                                <button class="rail-open-log" title={i18n.t.openFullLog} onclick={() => onOpenLocalPath?.(tool.log_file_path!)}>
-                                  <span>{i18n.t.logLink}</span>
-                                  <Icon name="arrow-up-right" size={12} />
-                                </button>
-                              {/if}
-                            </div>
-                            {#if expandedTools[tool.tool_id] && tool.tail_lines.length}
-                              <pre class="rail-log mono" transition:macosSlide={{ duration: 180 }}>{tool.tail_lines.join('\n')}</pre>
-                            {/if}
-                          </div>
-                        {/each}
-                      </div>
-                    {/if}
+                {#if toolImages.length > 0}
+                  <div class="turn-images">
+                    {#each toolImages as imgPath}
+                      <button type="button" class="img-thumb-card" title={folderName(imgPath)} onclick={() => onPreviewImage?.(imgPath)}>
+                        {#if imgDataUrls[imgPath]}
+                          <img class="img-thumb" src={imgDataUrls[imgPath]} alt={folderName(imgPath)} loading="lazy" />
+                        {:else}
+                          <span class="img-thumb-fallback"><Icon name="image" size={16} /></span>
+                        {/if}
+                      </button>
+                    {/each}
                   </div>
                 {/if}
 
                 {#if item.text}
-                  <div class="assistant-prose"><LiteMarkdown text={item.text} onOpenUrl={onOpenPreview} {onOpenLocalPath} /></div>
+                  <div class="assistant-prose"><LiteMarkdown text={item.text} onOpenUrl={onOpenPreview} {onOpenLocalPath} {onPreviewImage} /></div>
                 {:else if isRunning && item.id === lastAssistantId}
-                  <div class="thinking-hint"><span class="dot dot-running is-pulsing"></span><span>{i18n.t.workingHint}</span></div>
+                  <div class="working-hint shimmer-text">{i18n.t.workingHint}</div>
                 {/if}
 
                 {#if item.approval}
                   <div class="approval-card">
                     <div class="approval-head">
-                      <span class="dot dot-waiting"></span>
+                      <Icon name="shield" size={14} class="approval-ico" />
                       <span class="approval-badge">{i18n.t.approvalBadge}</span>
-                      <span class="approval-reason">{item.approval.reason}</span>
+                      {#if item.approval.reason}<span class="approval-reason">{item.approval.reason}</span>{/if}
                     </div>
                     <div class="approval-cmd-wrap">
                       <span class="approval-prompt mono" aria-hidden="true">$</span>
@@ -428,9 +828,9 @@
                     </div>
                     {#if item.approval.resolved === 'pending'}
                       <div class="approval-actions">
-                        <GlassSurface as="button" variant="tinted" shadow="subtle" class="btn-allow btn-sm-pill" onclick={() => onApprove(item.approval!.approval_id, true)}>
+                        <button class="btn-allow btn-sm-pill" onclick={() => onApprove(item.approval!.approval_id, true)}>
                           {i18n.t.allowBtn}
-                        </GlassSurface>
+                        </button>
                         <button class="btn-danger btn-sm-pill" onclick={() => onApprove(item.approval!.approval_id, false)}>
                           {i18n.t.denyBtn}
                         </button>
@@ -444,7 +844,7 @@
                   </div>
                 {/if}
 
-                {#if item.turn_summary && (item.turn_summary.changed_files.length || item.turn_summary.preview_url)}
+                {#if hasSummary && !compactSummary && item.turn_summary}
                   {@const filesOpen = Boolean(expandedFiles[item.id])}
                   {@const changed = item.turn_summary.changed_files}
                   {@const stats = totalDiffStats(changed)}
@@ -452,66 +852,48 @@
                     <div class="summary-top">
                       {#if changed.length}
                         <button class="summary-files-btn" onclick={() => (expandedFiles[item.id] = !filesOpen)}>
-                          <span class="dot dot-done"></span>
-                          <span>{i18n.t.modifiedFiles(changed.length)}</span>
+                          <span class="summary-label">{i18n.t.modifiedFiles(changed.length)}</span>
                           {#if stats.hasStats}
                             <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
                           {/if}
                           <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
                         </button>
                       {:else}
-                        <span class="summary-preview-label"><span class="dot dot-done"></span><span>{i18n.t.previewReady}</span></span>
+                        <span class="summary-preview-label">{i18n.t.previewReady}</span>
                       {/if}
-                      <div class="summary-actions">
-                        {#if item.turn_summary.preview_url}
-                          <button class="btn-preview btn-sm" onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}>
-                            <span>{i18n.t.openPreview}</span>
-                            <Icon name="arrow-up-right" size={12} />
-                          </button>
-                        {/if}
-                      </div>
+                      {#if item.turn_summary.preview_url}
+                        <button class="btn-preview" onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}>
+                          <span>{i18n.t.openPreview}</span>
+                          <Icon name="arrow-up-right" size={12} />
+                        </button>
+                      {/if}
                     </div>
-
                     {#if filesOpen && changed.length}
-                      <div class="file-list" transition:macosSlide={{ duration: 200 }}>
-                        {#each changed as file}
-                          <div class="file-row-wrap">
-                            <button
-                              class="file-row mono"
-                              title={i18n.t.openFileTitle(file.path)}
-                              onclick={() => onOpenLocalPath?.(resolveFile(file.path))}
-                            >
-                              <span class="file-mark">M</span>
-                              <span class="file-path">{file.path}</span>
-                              {#if file.additions !== null || file.deletions !== null}
-                                <span class="file-stats">
-                                  {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
-                                  {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
-                                </span>
-                              {/if}
-                            </button>
-                          </div>
-                        {/each}
-                      </div>
+                      {@render fileRows(changed)}
                     {/if}
                   </div>
                 {/if}
 
                 {#if item.text && !(isRunning && item.id === lastAssistantId)}
-                  <div class="float-actions">
-                    {#if onQuickPrompt}
-                      <button class="float-act-btn" title={i18n.t.quoteToComposer} aria-label={i18n.t.quoteToComposer} onclick={() => onQuickPrompt?.(item.text)}>
-                        <Icon name="reply" size={14} />
-                      </button>
-                    {/if}
+                  <div class="msg-actions {item.id === lastAssistantId ? 'is-latest' : ''}">
                     <button
-                      class="float-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
+                      class="action-ico-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
                       title={copiedMsgId === item.id ? i18n.t.copied : i18n.t.copyReply}
                       aria-label={i18n.t.copyReply}
                       onclick={() => copyMessage(item.id, item.text)}
                     >
                       <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={14} />
                     </button>
+                    {#if onQuickPrompt}
+                      <button
+                        class="action-ico-btn"
+                        title={i18n.t.quoteToComposer}
+                        aria-label={i18n.t.quoteToComposer}
+                        onclick={() => onQuickPrompt?.(item.text)}
+                      >
+                        <Icon name="reply" size={14} />
+                      </button>
+                    {/if}
                   </div>
                 {/if}
               </article>
@@ -521,7 +903,7 @@
 
         {#if isRunning && items.at(-1)?.role === 'user'}
           <div class="row-wrap is-live-enter">
-            <div class="thinking-hint"><span class="dot dot-running is-pulsing"></span><span>{i18n.t.workingHint}</span></div>
+            <div class="working-hint shimmer-text">{i18n.t.workingHint}</div>
           </div>
         {/if}
 
@@ -546,7 +928,7 @@
           springScroll.scrollTo(viewportEl.scrollHeight);
         }}
       >
-        <Icon name="arrow-down" size={16} />
+        <Icon name="arrow-down" size={14} />
       </GlassSurface>
     </div>
   {/if}
@@ -554,9 +936,22 @@
 
 <style>
   .stream-host { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .viewport { flex: 1; overflow-y: auto; padding: 56px 28px 152px; contain: strict; overscroll-behavior-y: auto; }
+  .viewport { flex: 1; overflow-y: auto; padding: 52px 28px 148px; contain: strict; overscroll-behavior-y: auto; }
   .stream-col { max-width: var(--stream-max-width); margin: 0 auto; width: 100%; }
-  .older-bar { display: flex; justify-content: center; padding: 4px 0 22px; }
+
+  .find-bar-wrap { position: absolute; top: 52px; right: 20px; z-index: 32; }
+  .find-bar-wrap :global(.find-bar) { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; border-radius: 12px; }
+  .find-bar-wrap :global(.find-ico) { color: var(--text-muted); flex-shrink: 0; }
+  .find-input { width: 190px; border: none; outline: none; background: transparent; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .find-input::placeholder { color: var(--text-faint); }
+  .find-count { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); padding: 0 4px; flex-shrink: 0; }
+  .find-nav { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+  .find-nav:hover:not(:disabled) { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+  .quote-pop-wrap { position: absolute; transform: translateX(-50%); z-index: 35; }
+  .quote-pop-wrap :global(.quote-pop-btn) { height: 28px; padding: 0 10px; border-radius: 999px; gap: 5px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-primary); }
+
+  .older-bar { display: flex; justify-content: center; padding: 4px 0 20px; }
   .btn-older { font-size: var(--fs-ui); line-height: var(--lh-ui); padding: 5px 14px; border-radius: 999px; background: var(--bg-surface); color: var(--text-muted); }
   .btn-older:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .welcome-prose { padding-top: 12vh; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; }
@@ -567,92 +962,147 @@
   .quick-link:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .quick-link :global(.quick-arrow) { color: var(--text-faint); transition: transform 200ms var(--ease-spring-crisp), color 140ms ease; }
   .quick-link:hover :global(.quick-arrow) { color: var(--text-secondary); transform: translate(1.5px, -1.5px); }
-  .row-wrap { padding-bottom: 26px; }
-  @keyframes turn-enter { from { opacity: 0; transform: translate3d(0, 7px, 0) scale(0.992); } to { opacity: 1; transform: none; } }
-  .row-wrap.is-live-enter { animation: turn-enter 260ms var(--ease-spring-smooth) both; }
+
+  .row-wrap { padding-bottom: 24px; border-radius: var(--radius-md); transition: background-color 180ms ease; }
+  .row-wrap.is-continuation { padding-bottom: 10px; }
+  .row-wrap.is-find-hit { background: var(--bg-surface); margin: 0 -10px; padding-left: 10px; padding-right: 10px; padding-top: 6px; }
+  @keyframes turn-enter { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: none; } }
+  .row-wrap.is-live-enter { animation: turn-enter 220ms var(--ease-spring-smooth) both; }
+
   .user-row { display: flex; justify-content: flex-end; padding-left: 64px; }
-  .user-col { max-width: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-  .turn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; opacity: 0; transform: translate3d(0, -2px, 0); transition: opacity 150ms ease, transform 220ms var(--ease-spring-crisp); padding-top: 2px; }
-  .user-col:hover .turn-actions, .turn-actions:focus-within { opacity: 1; transform: none; }
-  .turn-act-btn { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
-  .turn-act-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .turn-act-btn.is-copied, .float-act-btn.is-copied { color: var(--green); }
-  .user-bubble { max-width: 100%; width: fit-content; background: var(--bg-user-bubble); border: 1px solid var(--border); border-radius: 18px; padding: 11px 16px; color: var(--text-primary); }
+  .user-col { max-width: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .bubble-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .turn-images { display: flex; flex-wrap: wrap; gap: 8px; }
+  .img-thumb-card { padding: 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-surface); display: inline-flex; align-items: center; justify-content: center; max-width: 220px; max-height: 140px; }
+  .img-thumb-card:hover { border-color: var(--border-focus); }
+  .img-thumb { display: block; max-width: 220px; max-height: 140px; object-fit: cover; }
+  .img-thumb-fallback { width: 64px; height: 48px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
+
+  .user-bubble { max-width: 100%; width: fit-content; background: var(--bg-user-bubble); border: 1px solid var(--border); border-radius: 16px; padding: 10px 15px; color: var(--text-primary); }
   .user-text { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-content); line-height: var(--lh-content); }
   .attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .attach-chip { padding: 2px 9px; border-radius: 999px; background: var(--bg-canvas); border: 1px solid var(--border); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); }
+  .attach-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 7px; background: var(--bg-canvas); border: 1px solid var(--border); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); }
+  .attach-chip :global(.attach-ico) { color: var(--text-muted); }
+
+  .turn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; opacity: 0; transition: opacity 140ms ease; }
+  .user-col:hover .turn-actions, .turn-actions:focus-within { opacity: 1; }
+
   .sys-row { display: flex; justify-content: center; }
-  .sys-pill { max-width: 100%; padding: 8px 14px; border-radius: var(--radius-md); background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); white-space: pre-wrap; word-break: break-word; }
-  .assistant-turn { position: relative; display: flex; flex-direction: column; gap: 12px; }
-  .float-actions { position: absolute; top: -10px; right: 0; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-fallback-bg); border: 1px solid var(--border-strong); box-shadow: var(--glass-shadow-subtle); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); opacity: 0; transform: translate3d(0, 4px, 0) scale(0.94); pointer-events: none; transition: opacity 150ms ease, transform 220ms var(--ease-spring-crisp); z-index: 5; }
-  .assistant-turn:hover .float-actions, .float-actions:focus-within { opacity: 1; transform: none; pointer-events: auto; }
-  .float-act-btn { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
-  .float-act-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .assistant-turn :global(.chev-svg) { color: var(--text-faint); transform: rotate(0deg); transition: transform 220ms var(--ease-spring-crisp), color 140ms ease; }
+  .sys-pill { max-width: 100%; padding: 8px 12px 8px 14px; border-radius: var(--radius-md); background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); display: flex; align-items: center; gap: 12px; }
+  .sys-text { white-space: pre-wrap; word-break: break-word; flex: 1; min-width: 0; }
+  .sys-retry-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: var(--radius-sm); border: 1px solid var(--red-border); background: var(--bg-canvas); color: var(--red); font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; flex-shrink: 0; }
+  .sys-retry-btn:hover { background: var(--red-solid); border-color: var(--red-solid); color: var(--on-solid); }
+
+  .assistant-turn { display: flex; flex-direction: column; gap: 10px; }
+  .trace-stack { display: flex; flex-direction: column; gap: 3px; }
+  .assistant-turn :global(.chev-svg) { color: var(--text-faint); transform: rotate(0deg); transition: transform 200ms var(--ease-spring-crisp), color 140ms ease; flex-shrink: 0; }
   .assistant-turn :global(.chev-svg.is-open) { transform: rotate(90deg); }
-  .activity-group { display: flex; flex-direction: column; gap: 5px; }
-  .activity-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 3px 8px 3px 3px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
-  .activity-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+  .activity-group { display: flex; flex-direction: column; gap: 4px; }
+  .activity-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 2px 0; color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 400; transition: color 140ms ease; }
+  .activity-toggle:hover { color: var(--text-primary); }
+  .activity-toggle:hover :global(.chev-svg) { color: var(--text-secondary); }
   .activity-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 580px; }
-  .activity-rail, .thinking-rail { margin-left: 5px; padding-left: 14px; border-left: 1px solid var(--rail); }
-  .activity-rail { display: flex; flex-direction: column; gap: 3px; }
+  .activity-failed { color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); flex-shrink: 0; opacity: 0.85; }
+  .steps-ratio { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); flex-shrink: 0; }
+
+  .activity-rail, .thinking-rail, .steps-rail { margin-left: 2px; padding-left: 13px; border-left: 1px solid var(--rail); }
+  .activity-rail { display: flex; flex-direction: column; gap: 2px; padding-top: 2px; padding-bottom: 4px; }
   .thinking-rail { padding-top: 4px; padding-bottom: 4px; }
   .thinking-rail :global(.md) { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); gap: 6px; }
   .thinking-rail :global(.md strong) { font-weight: 500; color: var(--text-secondary); }
+
+  .steps-rail { display: flex; flex-direction: column; gap: 4px; padding-top: 3px; padding-bottom: 4px; }
+  .step-row { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-secondary); }
+  .step-ico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-faint); }
+  .step-row.step-done .step-ico { color: var(--text-secondary); }
+  .step-row.step-done .step-title { color: var(--text-muted); }
+  .step-row.step-in_progress .step-ico { color: var(--text-primary); }
+  .step-row.step-failed .step-ico { color: var(--red); }
+  .step-row.step-failed .step-title { color: var(--red); }
+  .step-row.step-skipped .step-title { color: var(--text-faint); text-decoration: line-through; }
+  .step-title { flex: 1; min-width: 0; }
+
   .rail-item { display: flex; flex-direction: column; gap: 4px; }
-  .rail-row, .file-row-wrap { display: flex; align-items: center; gap: 4px; }
-  .rail-btn { flex: 1; min-width: 0; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; padding: 4px 7px; text-align: left; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .rail-row { display: flex; align-items: center; gap: 4px; }
+  .rail-btn { flex: 1; min-width: 0; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; padding: 3px 6px 3px 2px; text-align: left; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); transition: background-color 120ms ease, color 120ms ease; }
   .rail-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .rail-kind-ico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
-  .rail-kind-ico.kind-running { color: var(--dot-running); }
+  .rail-kind-ico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-faint); }
+  .rail-btn:hover .rail-kind-ico { color: var(--text-secondary); }
+  .rail-kind-ico.kind-running { color: var(--text-secondary); }
   .rail-kind-ico.kind-failed { color: var(--red); }
-  .rail-dot-inner { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .rail-open-log { padding: 3px 7px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+  .rail-failed-tag { color: var(--red); font-size: var(--fs-code); line-height: var(--lh-code); flex-shrink: 0; opacity: 0.85; }
+  .rail-open-log { padding: 2px 6px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
   .rail-open-log:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .rail-label, .file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rail-shell { font-size: var(--fs-code); line-height: var(--lh-code); }
   .rail-hint { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); flex-shrink: 0; }
-  .rail-log { margin: 0 0 4px 14px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); overflow-x: auto; white-space: pre-wrap; }
-  .assistant-prose { padding: 0 1px; }
-  .thinking-hint { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); }
-  .dot { width: 6.5px; height: 6.5px; border-radius: 50%; flex-shrink: 0; }
-  .dot-think { background: var(--dot-idle); }
-  .dot-running { background: var(--dot-running); }
-  .dot-waiting { background: var(--dot-waiting); }
-  .dot-done { background: var(--dot-done); }
-  .dot-failed { background: var(--dot-error); }
-  @keyframes soft-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.84); } }
-  .is-pulsing { animation: soft-pulse 1.5s ease-in-out infinite; }
-  .approval-card { margin-top: 4px; padding: 14px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 10px; }
-  .approval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rail-log { margin: 2px 0 6px 24px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); overflow-x: auto; white-space: pre-wrap; }
+
+  .assistant-prose { padding: 0; }
+  .working-hint { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); padding: 2px 0; }
+
+  @keyframes text-shimmer {
+    0% { background-position: 120% 0; }
+    100% { background-position: -120% 0; }
+  }
+  .shimmer-text {
+    background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-muted) 36%, var(--text-primary) 50%, var(--text-muted) 64%, var(--text-muted) 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: text-shimmer 1.8s linear infinite;
+  }
+
+  .approval-card { margin-top: 2px; padding: 14px 16px; border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; gap: 10px; }
+  .approval-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .approval-head :global(.approval-ico) { color: var(--text-secondary); }
   .approval-badge { font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 600; color: var(--text-primary); }
-  .approval-reason { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-secondary); }
+  .approval-reason { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); }
   .approval-cmd-wrap { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: var(--radius-md); background: var(--bg-code); border: 1px solid var(--border); }
   .approval-prompt { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); user-select: none; }
   .approval-cmd { flex: 1; min-width: 0; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
   .approval-actions { display: flex; align-items: center; gap: 8px; }
-  .approval-actions :global(.btn-sm-pill), .btn-sm-pill { height: 30px; padding: 0 14px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; }
+  .approval-actions :global(.btn-sm-pill), .btn-sm-pill { height: 28px; padding: 0 12px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: var(--radius-sm); }
   .approval-resolved { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .approval-resolved.is-allowed, .stat-add { color: var(--green); }
   .approval-resolved.is-denied, .stat-del { color: var(--red); }
-  .summary-bar { margin-top: 2px; padding: 7px 11px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; }
+
+  /* Antigravity / Codex hairline editorial changed-files band (zero filled pill, zero status dot) */
+  .summary-bar { margin-top: 2px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
   .summary-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .summary-files-btn { padding: 3px 8px 3px 4px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-primary); }
-  .summary-files-btn:hover { background: var(--bg-surface-hover); }
-  .summary-preview-label { padding: 3px 4px; display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); }
+  .summary-files-btn { padding: 2px 4px 2px 0; display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); transition: color 140ms ease; }
+  .summary-files-btn:hover { color: var(--text-primary); }
+  .summary-files-btn:hover :global(.chev-svg) { color: var(--text-secondary); }
+  .summary-label { color: inherit; }
+  .summary-preview-label { padding: 2px 0; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); }
   .summary-stats, .file-stats { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; flex-shrink: 0; }
-  .summary-actions { display: flex; align-items: center; gap: 6px; }
-  .file-list { padding-top: 6px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
-  .file-row { flex: 1; min-width: 0; padding: 5px 8px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-secondary); text-align: left; }
+  .btn-preview { height: 26px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: transparent; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+  .btn-preview:hover { background: var(--bg-surface-hover); border-color: var(--border-focus); color: var(--text-primary); }
+
+  .file-list { display: flex; flex-direction: column; gap: 1px; padding: 2px 0; }
+  .file-row { width: 100%; padding: 4px 6px 4px 2px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 7px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-secondary); text-align: left; transition: background-color 120ms ease, color 120ms ease; }
   .file-row:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .file-mark { color: var(--amber); font-weight: 600; }
-  .btn-sm { height: 26px; padding: 0 10px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
-  .btn-preview { background: var(--bg-summary); border: 1px solid var(--green-border); color: var(--green); font-weight: 500; }
-  .btn-preview:hover { background: var(--green-solid); border-color: var(--green-solid); color: var(--on-solid); }
-  .jump-wrap { position: absolute; bottom: 136px; left: 50%; transform: translateX(-50%); z-index: 25; }
-  .jump-wrap :global(.jump-bottom) { width: 34px; height: 34px; border-radius: 50%; color: var(--text-primary); }
+  .file-row :global(.file-ico) { color: var(--text-faint); flex-shrink: 0; }
+  .file-row:hover :global(.file-ico) { color: var(--text-secondary); }
+  .file-name { font-weight: 500; color: var(--text-primary); flex-shrink: 0; }
+  .file-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); }
+
+  /* Flush-left inline action row beneath completed replies (Antigravity / Codex / Cursor pattern) */
+  .msg-actions { display: flex; align-items: center; gap: 2px; margin-top: -2px; margin-left: -4px; opacity: 0; transition: opacity 140ms ease; }
+  .msg-actions.is-latest, .assistant-turn:hover .msg-actions, .msg-actions:focus-within { opacity: 1; }
+  .action-ico-btn { width: 26px; height: 26px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; justify-content: center; color: var(--text-faint); transition: background-color 120ms ease, color 120ms ease; }
+  .action-ico-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .action-ico-btn.is-copied { color: var(--green); }
+
+  .jump-wrap { position: absolute; bottom: 122px; left: 50%; transform: translateX(-50%); z-index: 25; }
+  .jump-wrap :global(.jump-bottom) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
+  .jump-wrap :global(.jump-bottom:hover) { color: var(--text-primary); }
+
   @media (prefers-reduced-motion: reduce) {
-    .row-wrap.is-live-enter, .is-pulsing { animation: none; }
-    .float-actions, .turn-actions { transition: none; }
+    .row-wrap.is-live-enter { animation: none; }
+    .shimmer-text { animation: none; background: none; color: var(--text-muted); }
+    .msg-actions, .turn-actions { transition: none; }
   }
 </style>

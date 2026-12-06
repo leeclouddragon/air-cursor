@@ -174,14 +174,21 @@ pub fn coalesce_frame_batch(mut raw: Vec<TaskEventEnvelope>) -> Vec<TaskEventEnv
     }
     // Walk backwards so each surviving tool snapshot retains its true position.
     let mut seen = HashSet::new();
+    let mut seen_steps = HashSet::new();
     let mut keep = vec![true; raw.len()];
     for (i, ev) in raw.iter().enumerate().rev() {
         match &ev.payload {
             Payload::ToolActivity { message_id, tool } => {
                 keep[i] = seen.insert((&ev.task_id, message_id, &tool.tool_id));
             }
+            Payload::StepsUpdated { message_id, .. } => {
+                keep[i] = seen_steps.insert((&ev.task_id, message_id));
+            }
             Payload::TextDelta { .. } | Payload::ThinkingDelta { .. } => {}
-            _ => seen.clear(),
+            _ => {
+                seen.clear();
+                seen_steps.clear();
+            }
         }
     }
     let mut merged: Vec<TaskEventEnvelope> = Vec::with_capacity(raw.len());

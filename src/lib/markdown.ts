@@ -6,6 +6,7 @@ export type InlineToken =
   | { kind: 'bold'; children: InlineToken[] }
   | { kind: 'italic'; children: InlineToken[] }
   | { kind: 'strike'; children: InlineToken[] }
+  | { kind: 'image'; alt: string; src: string }
   | { kind: 'link'; label: string; href: string };
 
 export interface ListItemNode {
@@ -145,17 +146,18 @@ export function parseInline(raw: string, depth = 0): InlineToken[] {
   if (depth > 4) return [{ kind: 'text', value: raw }];
   const tokens: InlineToken[] = [];
   const re =
-    /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<![a-zA-Z0-9_])_([^_\n]+)_(?![a-zA-Z0-9_])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+    /`([^`\n]+)`|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<![a-zA-Z0-9_])_([^_\n]+)_(?![a-zA-Z0-9_])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0;
   for (let m: RegExpExecArray | null; (m = re.exec(raw)) !== null; ) {
     if (m.index > last) tokens.push({ kind: 'text', value: raw.slice(last, m.index) });
     if (m[1] !== undefined) tokens.push({ kind: 'code', value: m[1] });
-    else if (m[2] !== undefined) tokens.push({ kind: 'link', label: m[2], href: m[3] });
-    else if (m[4] !== undefined) tokens.push({ kind: 'bold', children: [{ kind: 'italic', children: parseInline(m[4], depth + 1) }] });
-    else if (m[5] !== undefined || m[6] !== undefined) tokens.push({ kind: 'bold', children: parseInline(m[5] ?? m[6], depth + 1) });
-    else if (m[7] !== undefined) tokens.push({ kind: 'strike', children: parseInline(m[7], depth + 1) });
-    else if (m[8] !== undefined || m[9] !== undefined) tokens.push({ kind: 'italic', children: parseInline(m[8] ?? m[9], depth + 1) });
-    else if (m[10] !== undefined) tokens.push({ kind: 'link', label: m[10], href: m[10] });
+    else if (m[2] !== undefined) tokens.push({ kind: 'image', alt: m[2], src: m[3] });
+    else if (m[4] !== undefined) tokens.push({ kind: 'link', label: m[4], href: m[5] });
+    else if (m[6] !== undefined) tokens.push({ kind: 'bold', children: [{ kind: 'italic', children: parseInline(m[6], depth + 1) }] });
+    else if (m[7] !== undefined || m[8] !== undefined) tokens.push({ kind: 'bold', children: parseInline(m[7] ?? m[8], depth + 1) });
+    else if (m[9] !== undefined) tokens.push({ kind: 'strike', children: parseInline(m[9], depth + 1) });
+    else if (m[10] !== undefined || m[11] !== undefined) tokens.push({ kind: 'italic', children: parseInline(m[10] ?? m[11], depth + 1) });
+    else if (m[12] !== undefined) tokens.push({ kind: 'link', label: m[12], href: m[12] });
     last = re.lastIndex;
   }
   if (last < raw.length) tokens.push({ kind: 'text', value: raw.slice(last) });

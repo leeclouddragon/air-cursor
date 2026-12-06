@@ -5,6 +5,27 @@ export type CliType = 'codex' | 'claude' | 'agy' | 'grok_build';
 
 export type TaskStatus = 'running' | 'waiting_approval' | 'idle' | 'error';
 
+export type ExecutionMode = 'default' | 'plan' | 'auto';
+
+export type StepStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
+
+export interface TaskStep {
+  title: string;
+  status: StepStatus;
+}
+
+export interface LocalSkill {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: string[];
+}
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -37,6 +58,7 @@ export interface TaskSummary {
   model?: string | null;
   effort?: string | null;
   fast_mode?: boolean;
+  execution_mode?: ExecutionMode;
   external?: boolean;
 }
 
@@ -73,8 +95,10 @@ export interface ChatItem {
   role: 'user' | 'assistant' | 'system';
   text: string;
   thinking?: string;
+  thinking_ms?: number;
   attachments?: string[];
   tools?: ToolActivityCard[];
+  steps?: TaskStep[];
   approval?: ApprovalRequest;
   turn_summary?: TurnSummaryCard;
   created_at: number;
@@ -94,6 +118,36 @@ export interface SystemMetrics {
   swap_used_mb: number;
 }
 
+export interface UsageWindow {
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
+  total_tokens: number;
+  session_count: number;
+}
+
+export interface QuotaLimit {
+  plan_type: string | null;
+  used_percent: number;
+  window_minutes: number;
+  resets_at_ms: number | null;
+  secondary_used_percent: number | null;
+  secondary_window_minutes: number | null;
+}
+
+export interface ProviderUsage {
+  cli_type: CliType;
+  today: UsageWindow;
+  week: UsageWindow;
+  quota: QuotaLimit | null;
+  last_active_ms: number | null;
+}
+
+export interface UsageOverview {
+  providers: ProviderUsage[];
+  collected_at_ms: number;
+}
+
 export type TaskStreamPayload =
   | { kind: 'task_title_changed'; title: string }
   | { kind: 'thinking_delta'; message_id: string; delta: string }
@@ -106,6 +160,11 @@ export type TaskStreamPayload =
       kind: 'tool_activity';
       message_id: string;
       tool: ToolActivityCard;
+    }
+  | {
+      kind: 'steps_updated';
+      message_id: string;
+      steps: TaskStep[];
     }
   | {
       kind: 'approval_required';

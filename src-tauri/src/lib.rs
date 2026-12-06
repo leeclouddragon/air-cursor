@@ -65,10 +65,14 @@ pub fn run() {
             commands::open_external_url,
             commands::save_clipboard_attachment,
             commands::get_metrics,
+            commands::get_provider_usage,
             commands::pick_directory,
             commands::get_display_refresh_rate,
             commands::set_window_theme,
             commands::list_workspace_repos,
+            commands::list_project_files,
+            commands::list_local_skills,
+            commands::read_local_image_data_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AirCursor Tauri application");

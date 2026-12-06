@@ -6,7 +6,7 @@
   import { macosPopover, macosSlide } from './motion';
   import CliIcon from './CliIcon.svelte';
   import Icon from './Icon.svelte';
-  import type { CliInfo, CliType, TaskSummary } from './types';
+  import type { CliInfo, CliType, TaskSummary, UsageOverview } from './types';
 
   interface Props {
     collapsed: boolean;
@@ -19,8 +19,12 @@
     showPalette: boolean;
     agentFilter: CliType | null;
     showAgentFilter: boolean;
+    showUsage: boolean;
+    usage: UsageOverview | null;
     onCollapse: () => void;
     onOpenPalette: () => void;
+    onOpenSettings: () => void;
+    onToggleUsage: () => void;
     onPickFolder: () => void;
     onStartDraft: (dir: string, cli?: CliType) => void;
     onSelectTask: (id: string) => void;
@@ -39,8 +43,12 @@
     showPalette,
     agentFilter = $bindable(),
     showAgentFilter = $bindable(),
+    showUsage,
+    usage,
     onCollapse,
     onOpenPalette,
+    onOpenSettings,
+    onToggleUsage,
     onPickFolder,
     onStartDraft,
     onSelectTask,
@@ -56,6 +64,10 @@
   let showAllProjects = $state(false);
   let renamingId = $state<string | null>(null);
   let renameDraft = $state('');
+
+  const codexQuotaPct = $derived(
+    usage?.providers.find((p) => p.cli_type === 'codex')?.quota?.used_percent ?? null
+  );
 
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
   const filterableClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
@@ -357,6 +369,32 @@
         </div>
       </section>
     </div>
+
+    <div class="sidebar-bottom-fade" aria-hidden="true"></div>
+
+    <footer class="sidebar-footer">
+      <button class="footer-settings" onclick={onOpenSettings} title="{i18n.t.settingsLabel} (⌘,)">
+        <Icon name="settings" size={16} class="footer-ico" />
+        <span>{i18n.t.settingsLabel}</span>
+      </button>
+
+      <button
+        class="footer-usage {showUsage ? 'is-on' : ''}"
+        aria-expanded={showUsage}
+        title={i18n.t.usageTitle}
+        onclick={(e) => {
+          e.stopPropagation();
+          showAgentFilter = false;
+          onToggleUsage();
+        }}
+      >
+        <Icon name="bar-chart" size={14} />
+        <span>{i18n.t.usageLabel}</span>
+        {#if codexQuotaPct !== null}
+          <span class="footer-usage-pct mono">{Math.round(codexQuotaPct)}%</span>
+        {/if}
+      </button>
+    </footer>
   </aside>
 </div>
 
@@ -470,7 +508,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 10px 14px;
+    padding: 8px 10px 26px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -637,6 +675,63 @@
     line-height: var(--lh-code);
     color: var(--text-faint);
   }
+
+  .sidebar-bottom-fade {
+    position: relative;
+    z-index: 2;
+    height: 24px;
+    margin-top: -24px;
+    flex-shrink: 0;
+    pointer-events: none;
+    background: linear-gradient(to top, var(--bg-sidebar) 18%, transparent 100%);
+  }
+
+  .sidebar-footer {
+    position: relative;
+    z-index: 4;
+    padding: 4px 10px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+  }
+
+  .footer-settings {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+  .footer-settings:hover { background: var(--bg-surface-hover); }
+  .footer-settings :global(.footer-ico) { color: var(--text-secondary); }
+  .footer-settings:hover :global(.footer-ico) { color: var(--text-primary); }
+
+  .footer-usage {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+  .footer-usage:hover, .footer-usage.is-on {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .footer-usage-pct { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
   @media (prefers-reduced-motion: reduce) {
     .sidebar-wrap, .pip-running { transition: none; animation: none; }
   }

@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
   lintChromeAxisAlignment,
+  lintComposerAgentParity,
   lintComposerContentParity,
+  lintConversationNoStatusDots,
+  lintConversationStepsAndMedia,
+  lintConversationToolIcons,
+  lintConversationTraceDiscipline,
   lintCssTokensFile,
   lintI18nFile,
   lintSidebarTitleAlignment,
@@ -135,7 +140,95 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(regIssues.some((i) => i.rule === 'icons/uniform-stroke-width')).toBe(true);
   });
 
-  test('current AirCursor workspace passes all 15 design-system rules with 0 issues', () => {
+  test('forbids traffic-light status dots, tiny circles, Unicode bullets, and heavy summary cards in the conversation stream (Rule 16)', () => {
+    const badChat = `
+<button><span class="dot dot-done"></span>Thought process</button>
+<span class="rail-dot-inner"></span>
+<div>🟢 8 files changed</div>
+<style>
+  .indicator { width: 6px; height: 6px; border-radius: 50%; background: var(--dot-running); }
+  .summary-bar { background: var(--bg-surface); border-radius: var(--radius-lg); }
+</style>
+`;
+    const issues = lintConversationNoStatusDots('src/lib/VirtualMessageList.svelte', badChat);
+    expect(issues.every((i) => i.rule === 'conversation/no-status-dots')).toBe(true);
+    expect(issues.some((i) => i.message.includes('dot dot-done'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('rail-dot-inner'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('🟢'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('--dot-running'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('<= 10px'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('heavy filled card'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('rounded card corners'))).toBe(true);
+  });
+
+  test('enforces flush-left trace alignment, text-only hover, and shimmer-text active state (Rule 17)', () => {
+    const badTrace = `
+<div class="working-hint is-pulsing">Working</div>
+<style>
+  .assistant-prose { padding: 0; }
+  .activity-toggle { padding: 3px 8px 3px 3px; }
+  .activity-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .summary-files-btn { padding: 2px 4px 2px 4px; }
+  .summary-files-btn:hover { background: var(--bg-surface-hover); }
+  .working-hint { padding: 0; }
+  @keyframes soft-pulse { 0% { opacity: 1; } }
+</style>
+`;
+    const issues = lintConversationTraceDiscipline(badTrace);
+    expect(issues.every((i) => i.rule === 'conversation/trace-editorial-discipline')).toBe(true);
+    expect(issues.some((i) => i.message.includes('.activity-toggle') && i.message.includes('flush-left'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.summary-files-btn') && i.message.includes('flush-left'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.activity-toggle:hover'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.summary-files-btn:hover'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.shimmer-text'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('is-pulsing'))).toBe(true);
+  });
+
+  test('enforces 14px monochrome outline icons on all 6 ToolKinds and guards Edit regex regression (Rule 18)', () => {
+    const badTools = `
+<script lang="ts">
+  const TOOL_RULES = [['edit', /^(?:edited? |write )/i]];
+  const TOOL_ICONS: Record<Exclude<ToolKind, 'other'>, IconName> = {
+    shell: 'terminal',
+    edit: 'compose',
+    read: 'file',
+    search: 'search',
+    web: 'globe',
+  };
+</script>
+<span class="rail-kind-ico"><Icon name="file" size={16} /></span>
+<div class="approval-head"><span>Approval</span></div>
+<button class="file-row"><span class="file-mark">M</span></button>
+<style>
+  .rail-kind-ico.kind-running { color: var(--accent); }
+</style>
+`;
+    const issues = lintConversationToolIcons(badTools);
+    expect(issues.every((i) => i.rule === 'conversation/tool-rail-monochrome-icons')).toBe(true);
+    expect(issues.some((i) => i.message.includes('other'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.rail-kind-ico') && i.message.includes('14px'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('shield'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('.file-row'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('Edit App.svelte'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('stay monochrome'))).toBe(true);
+  });
+
+  test('enforces Steps checklist, image thumbnails + lightbox, Quote, Retry & ⌘F search (Rule 19)', () => {
+    const emptyMsg = `<div>plain chat</div>`;
+    const emptyComp = `<textarea></textarea>`;
+    const issues = lintConversationStepsAndMedia(emptyMsg, emptyComp);
+    expect(issues.every((i) => i.rule === 'conversation/steps-and-media-discipline')).toBe(true);
+    expect(issues.length).toBeGreaterThanOrEqual(6);
+  });
+
+  test('enforces Composer Tier-1 agent primitives (@ files, / Skills, Queue, Mode, ↑ history) (Rule 20)', () => {
+    const bareComposer = `<textarea></textarea>`;
+    const issues = lintComposerAgentParity(bareComposer);
+    expect(issues.every((i) => i.rule === 'composer/agent-surface-parity')).toBe(true);
+    expect(issues.length).toBe(5);
+  });
+
+  test('current AirCursor workspace passes all 20 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });

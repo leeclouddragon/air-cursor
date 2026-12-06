@@ -25,7 +25,16 @@
     | 'reply'
     | 'sun'
     | 'moon'
-    | 'monitor';
+    | 'monitor'
+    | 'settings'
+    | 'bar-chart'
+    | 'refresh'
+    | 'code'
+    | 'shield'
+    | 'list-check'
+    | 'circle'
+    | 'quote'
+    | 'image';
 
   interface Props {
     name: IconName;
@@ -103,6 +112,27 @@
   {:else if name === 'monitor'}
     <rect x="2.2" y="2.8" width="11.6" height="8.2" rx="1.6" stroke="currentColor" stroke-width="1.35" />
     <path d="M5.6 13.4h4.8M8 11v2.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+  {:else if name === 'settings'}
+    <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.35" />
+    <path d="M6.8 2.4h2.4l.4 1.6c.4.14.8.35 1.15.62l1.55-.5 1.2 2.08-1.18 1.08c.05.23.08.47.08.72s-.03.49-.08.72l1.18 1.08-1.2 2.08-1.55-.5c-.35.27-.75.48-1.15.62l-.4 1.6H6.8l-.4-1.6a4.5 4.5 0 0 1-1.15-.62l-1.55.5-1.2-2.08 1.18-1.08A4.3 4.3 0 0 1 3.6 8c0-.25.03-.49.08-.72L2.5 6.2l1.2-2.08 1.55.5c.35-.27.75-.48 1.15-.62l.4-1.6z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+  {:else if name === 'bar-chart'}
+    <path d="M3.2 12.8V9.2M8 12.8V4.2M12.8 12.8V6.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+  {:else if name === 'refresh'}
+    <path d="M13 8a5 5 0 1 1-1.4-3.5L13 5.9M13 3.2v2.7h-2.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'code'}
+    <path d="M5.4 4.8L2.2 8l3.2 3.2M10.6 4.8L13.8 8l-3.2 3.2M9.1 3.6L6.9 12.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'shield'}
+    <path d="M8 2.2l4.8 1.9v3.6c0 3-2 5.1-4.8 6.1-2.8-1-4.8-3.1-4.8-6.1V4.1L8 2.2z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+  {:else if name === 'list-check'}
+    <path d="M2.6 4.4l1.2 1.2 2.2-2.2M8 4.4h5.4M2.6 8.4l1.2 1.2 2.2-2.2M8 8.4h5.4M2.6 12.2h2.2M8 12.2h5.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'circle'}
+    <circle cx="8" cy="8" r="4.6" stroke="currentColor" stroke-width="1.35" />
+  {:else if name === 'quote'}
+    <path d="M6.4 5.2H4.2a1.4 1.4 0 0 0-1.4 1.4v1.8a1.4 1.4 0 0 0 1.4 1.4h1.4c0 1.2-.6 1.9-1.8 2.3M13.2 5.2H11a1.4 1.4 0 0 0-1.4 1.4v1.8a1.4 1.4 0 0 0 1.4 1.4h1.4c0 1.2-.6 1.9-1.8 2.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'image'}
+    <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" stroke="currentColor" stroke-width="1.35" />
+    <circle cx="5.6" cy="6.2" r="1.1" stroke="currentColor" stroke-width="1.35" />
+    <path d="M2.8 11.4l3-2.8 2.2 2 2.3-2.4 2.9 3.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
   {/if}
 </svg>
 
