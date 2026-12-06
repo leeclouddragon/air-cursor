@@ -1,9 +1,12 @@
 // Browser dev-preview mock backend (only used outside Tauri runtime).
 import type {
+  AutomationJob,
   ChatItem,
   CliInfo,
   CliType,
+  CustomizationItem,
   ExecutionMode,
+  GitRepoStatus,
   LocalSkill,
   MessagePage,
   SystemMetrics,
@@ -237,6 +240,7 @@ export function getColumns(width: number): number {
         changed_files: [
           { path: 'src/components/PricingGrid.svelte', additions: 28, deletions: 11 },
           { path: 'src/styles/tokens.css', additions: 28, deletions: 11 },
+          { path: 'docs/architecture-plan.md', additions: 42, deletions: 0 },
         ],
         plain_summary: 'Aligned pricing tiers into a 3-column responsive grid.',
         preview_url: 'http://localhost:5173',
@@ -295,6 +299,21 @@ export function getColumns(width: number): number {
     { id: 'm-72', seq: 2, role: 'assistant', text: 'Here is a crisp 3-stage core loop with haptic feedback milestones.', created_at: now - 86_400_000 * 15 + 4000 },
   ]);
 })();
+
+const mockAutomations: AutomationJob[] = [
+  {
+    id: 'auto-lint-daily',
+    name: 'Daily lint & bundle audit',
+    prompt: 'Run bun run check, bun test, and confirm dist JS stays under 220 KB.',
+    project_dir: '~/Projects/air-cursor',
+    cli_type: 'codex',
+    interval_minutes: 1440,
+    enabled: true,
+    last_run_at: Date.now() - 3600_000 * 4,
+    last_task_id: null,
+    created_at: Date.now() - 86400_000 * 2,
+  },
+];
 
 export const mockEngine = {
   subscribe(fn: Listener) {
@@ -387,6 +406,77 @@ export const mockEngine = {
     const name = path.split('/').pop() || 'preview.png';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="320" height="200" rx="12" fill="#f0efea"/><rect x="18" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#d8d7d0"/><rect x="118" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#228df2" stroke-width="1.5"/><rect x="218" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#d8d7d0"/><rect x="130" y="136" width="60" height="18" rx="5" fill="#228df2"/><text x="160" y="188" font-family="-apple-system,sans-serif" font-size="11" fill="#706f68" text-anchor="middle">${name.replace(/[<>&"]/g, '')}</text></svg>`;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  },
+
+  async readLocalTextFile(path: string): Promise<string> {
+    if (path.endsWith('.md')) {
+      return `# Implementation Plan\n\n## Verified Changes\n- Aligned topbar axis to \`48px\`\n- Added unified Git diff viewer & right inspector drawer\n- Kept production raw JS under the \`220 KB\` budget\n`;
+    }
+    return `$ bun run check\nui-lint: 0 issues (30 design-system rules passed)\n$ bun test\n33 pass, 0 fail\n$ cargo test --locked\n21 passed; 0 failed`;
+  },
+
+  async getGitStatus(project_dir: string): Promise<GitRepoStatus> {
+    if (!project_dir.trim()) return { is_repo: false, branch: '', ahead: 0, behind: 0, files: [] };
+    return {
+      is_repo: true,
+      branch: 'feat/agy-parity-suite',
+      ahead: 2,
+      behind: 0,
+      files: [
+        { path: 'src/lib/InspectorDrawer.svelte', status: '?', staged: false, additions: 142, deletions: 0 },
+        { path: 'src/lib/Composer.svelte', status: 'M', staged: false, additions: 34, deletions: 12 },
+        { path: 'src-tauri/src/git.rs', status: 'A', staged: true, additions: 196, deletions: 0 },
+      ],
+    };
+  },
+
+  async getGitDiff(_project_dir: string, rel_path: string): Promise<string> {
+    return `--- a/${rel_path}\n+++ b/${rel_path}\n@@ -12,6 +12,9 @@\n   const ready = true;\n-  const mode = 'legacy';\n+  const mode = 'cursor-codex';\n+  const inspector = true;\n+  const zeroEllipsis = true;\n   return { ready, mode };`;
+  },
+
+  async gitDiscardFile(_project_dir: string, _rel_path: string): Promise<void> {},
+
+  async listCustomizations(): Promise<CustomizationItem[]> {
+    return [
+      { name: 'AGENTS.md', kind: 'rule', description: 'AirCursor Engineering, PR & Visual Craft Rules', source: 'project', path: '/Users/demo/air-cursor/AGENTS.md' },
+      { name: 'GEMINI.md', kind: 'rule', description: 'Global Antigravity communication preferences', source: 'agy', path: '~/.gemini/GEMINI.md' },
+      { name: 'gemini-api-docs', kind: 'mcp', description: 'https://ai.google.dev/mcp', source: 'agy', path: '~/.gemini/antigravity/mcp_config.json' },
+      { name: 'github', kind: 'mcp', description: 'npx -y @modelcontextprotocol/server-github', source: 'claude', path: '~/.claude.json' },
+      { name: 'review-security', kind: 'skill', description: 'Audit code changes for security issues', source: 'skills', path: '~/.agents/skills/review-security/SKILL.md' },
+      { name: 'ego-browser', kind: 'skill', description: 'Inspect and test live pages in Chromium', source: 'agy', path: '~/.gemini/config/skills/ego-browser/SKILL.md' },
+    ];
+  },
+
+  async listAutomations(): Promise<AutomationJob[]> {
+    return mockAutomations;
+  },
+
+  async saveAutomation(job: AutomationJob): Promise<AutomationJob> {
+    const next: AutomationJob = {
+      ...job,
+      id: job.id || `auto-${Date.now()}`,
+      created_at: job.created_at || Date.now(),
+    };
+    const i = mockAutomations.findIndex((a) => a.id === next.id);
+    if (i >= 0) mockAutomations[i] = next;
+    else mockAutomations.unshift(next);
+    return { ...next };
+  },
+
+  async deleteAutomation(id: string): Promise<void> {
+    const i = mockAutomations.findIndex((a) => a.id === id);
+    if (i >= 0) mockAutomations.splice(i, 1);
+  },
+
+  async runAutomationNow(id: string): Promise<TaskSummary> {
+    const job = mockAutomations.find((a) => a.id === id);
+    const created = await this.createTask(job?.project_dir || '~/Projects/air-cursor', job?.cli_type || 'codex', job?.name || 'Scheduled Run');
+    if (job) {
+      job.last_run_at = Date.now();
+      job.last_task_id = created.task_id;
+    }
+    await this.sendMessage(created.task_id, job?.prompt || 'Run scheduled check');
+    return created;
   },
 
   async renameTask(id: string, title: string): Promise<TaskSummary> {

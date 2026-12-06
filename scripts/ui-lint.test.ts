@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  lintAgyFeatureParity,
   lintBrandIconGrid,
   lintChromeAxisAlignment,
   lintComposerAgentParity,
@@ -11,6 +12,7 @@ import {
   lintCssTokensFile,
   lintEditorialPolish,
   lintI18nFile,
+  lintInspectorDrawerDiscipline,
   lintNoEllipsisClutter,
   lintNoGlobalButtonScale,
   lintNoScrollOnGlassSurface,
@@ -329,7 +331,36 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(issues.length).toBe(9);
   });
 
-  test('current AirCursor workspace passes all 28 design-system rules with 0 issues', () => {
+  test('enforces InspectorDrawer overscroll containment, tabular-nums diff stats, highlighter & two-step discard (Rule 29)', () => {
+    const badInspector = `
+<script>const diff = raw;</script>
+<style>
+  .insp-body { overflow-y: auto; }
+  .insp-file-list { overflow-y: auto; }
+  .diff-pre { overflow: auto; }
+  .insp-log-pre { overflow: auto; }
+  .git-totals { color: var(--green); }
+  .insp-file-stats { color: var(--red); }
+</style>
+`;
+    const issues = lintInspectorDrawerDiscipline(badInspector);
+    expect(issues.every((i) => i.rule === 'inspector/drawer-and-diff-discipline')).toBe(true);
+    expect(issues.length).toBe(8);
+  });
+
+  test('enforces Antigravity 2.0 feature-parity surface across App, Sidebar, Composer, Settings & IPC (Rule 30)', () => {
+    const issues = lintAgyFeatureParity({
+      app: '<main></main>',
+      sidebar: '<aside></aside>',
+      composer: '<textarea></textarea>',
+      appearance: '<div></div>',
+      ipc: 'export const ipc = {};',
+    });
+    expect(issues.every((i) => i.rule === 'agy/feature-parity-surface-gate')).toBe(true);
+    expect(issues.length).toBe(17);
+  });
+
+  test('current AirCursor workspace passes all 30 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });

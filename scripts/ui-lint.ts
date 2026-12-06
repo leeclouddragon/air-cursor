@@ -2,7 +2,7 @@
 /**
  * AirCursor UI Design-System Linter (`bun run lint`)
  *
- * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (28 rules):
+ * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (30 rules):
  *  1. typography/no-raw-font-size      — All component font-size values must use canonical `var(--fs-*)`
  *  2. typography/canonical-scale       — Only canonical `--fs-*` / `--lh-*` tokens may be used
  *  3. typography/min-12px-floor        — No `--fs-*` definition below 12px (zero illegible 10/11px text)
@@ -31,6 +31,8 @@
  * 26. copy/no-trailing-ellipsis-clutter       — Forbid trailing … / ... on status, loading, placeholder & action copy and bare … placeholders in markup
  * 27. interaction/no-global-button-scale      — Forbid global button:active scale wobble & hover scale-up bloat on GlassSurface buttons
  * 28. typography/editorial-polish-discipline  — Enforce un-underlined chat H1, vertical find chevrons, tabular-nums counters, var(--scrim) & zero window-recess blur
+ * 29. inspector/drawer-and-diff-discipline    — Enforce InspectorDrawer overscroll containment, tabular-nums diff stats, syntax-highlighted unified diff & two-step discard guard
+ * 30. agy/feature-parity-surface-gate         — Enforce Antigravity 2.0 parity surface: Inspector (Changes/Logs/Artifacts), 4-tab Settings (Customizations/Automations/Width/Notifications), Pin/Archive/Fork & grouped @ mentions
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -437,7 +439,7 @@ export function lintSvelteFile(file: string, content: string): LintIssue[] {
         message: `Icon registry default size=${defMatch[1]} must be 12, 14, or 16.`,
       });
     }
-    for (const m of templateOnly.matchAll(/\bstroke-width="([^"]+)"/g)) {
+    for (const m of content.matchAll(/\bstroke-width="([^"]+)"/g)) {
       if (!ALLOWED_ICON_STROKES.has(m[1])) {
         issues.push({
           file,
@@ -1052,7 +1054,12 @@ export function lintConversationStepsAndMedia(
 
   // 1. Steps checklist structure: flush-left .steps-rail with 14px outline icons (check/close/circle) + shimmer on in_progress
   const stepIco = msgTpl.match(/<span\b[^>]*class="[^"]*\bstep-ico\b[^"]*"[^>]*>([\s\S]*?)<\/span>/);
-  if (!stepIco || !/<Icon\b[^>]*name="check"[^>]*size=\{\s*14\s*\}/.test(stepIco[1]) || !/<Icon\b[^>]*name="circle"[^>]*size=\{\s*14\s*\}/.test(stepIco[1])) {
+  const hasStepIcons =
+    stepIco &&
+    /<Icon\b[^>]*size=\{\s*14\s*\}/.test(stepIco[1]) &&
+    /['"]check['"]/.test(stepIco[1]) &&
+    /['"]circle['"]/.test(stepIco[1]);
+  if (!hasStepIcons) {
     issues.push({
       file: msgFile,
       line: 1,
@@ -1670,6 +1677,111 @@ export function lintEditorialPolish(files: {
   return issues;
 }
 
+/** Rule 29: Enforce InspectorDrawer scroll discipline, tabular-nums stats, diff highlighter & guarded two-step revert. */
+export function lintInspectorDrawerDiscipline(inspectorText: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const file = 'src/lib/InspectorDrawer.svelte';
+  const { css, offset } = extractCssBody(inspectorText);
+
+  for (const sel of ['.insp-body', '.insp-file-list', '.diff-pre', '.insp-log-pre']) {
+    const escaped = sel.replace('.', '\\.');
+    const m = css.match(new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]+)\\}`));
+    if (!m || !/\boverscroll-behavior\s*:\s*contain\b/.test(m[1])) {
+      issues.push({
+        file,
+        line: m ? lineOfOffset(inspectorText, offset + (m.index ?? 0)) : 1,
+        rule: 'inspector/drawer-and-diff-discipline',
+        message: `Inspector scroll pane "${sel}" must declare "overscroll-behavior: contain".`,
+      });
+    }
+  }
+
+  for (const sel of ['.git-totals', '.insp-file-stats']) {
+    const escaped = sel.replace('.', '\\.');
+    const m = css.match(new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]+)\\}`));
+    if (!m || !/\bfont-variant-numeric\s*:\s*tabular-nums\b/.test(m[1])) {
+      issues.push({
+        file,
+        line: m ? lineOfOffset(inspectorText, offset + (m.index ?? 0)) : 1,
+        rule: 'inspector/drawer-and-diff-discipline',
+        message: `Inspector counter "${sel}" must declare "font-variant-numeric: tabular-nums".`,
+      });
+    }
+  }
+
+  if (!/highlightCode(?:Html|Lines)\([^)]*['"]diff['"]/.test(inspectorText)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'inspector/drawer-and-diff-discipline',
+      message: 'InspectorDrawer must highlight Git unified diffs using highlightCodeHtml(..., "diff") or highlightCodeLines(..., "diff").',
+    });
+  }
+
+  if (!/confirmDiscard/.test(inspectorText) || !/gitDiscardFile/.test(inspectorText)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'inspector/drawer-and-diff-discipline',
+      message: 'InspectorDrawer must guard gitDiscardFile behind an explicit two-step confirmation state ("confirmDiscard").',
+    });
+  }
+
+  return issues;
+}
+
+/** Rule 30: Enforce Antigravity 2.0 feature-parity surface (Inspector, 4-tab Settings, Pin/Archive/Fork, grouped @ mentions, IPC bridge). */
+export function lintAgyFeatureParity(files: {
+  app: string;
+  sidebar: string;
+  composer: string;
+  appearance: string;
+  ipc: string;
+}): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const check = (file: string, content: string, patterns: Array<[RegExp, string]>) => {
+    for (const [re, msg] of patterns) {
+      if (!re.test(content)) {
+        issues.push({ file, line: 1, rule: 'agy/feature-parity-surface-gate', message: msg });
+      }
+    }
+  };
+
+  check('src/App.svelte', files.app, [
+    [/<InspectorDrawer\b/, 'App.svelte must mount <InspectorDrawer> for Changes, Logs & Artifacts inspection.'],
+    [/--stream-max-width/, 'App.svelte must apply configurable conversation width via "--stream-max-width".'],
+    [/sendDesktopNotification/, 'App.svelte must dispatch desktop notifications for background completion & approvals.'],
+    [/onAutomationRan/, 'App.svelte must subscribe to background automation runs via ipc.onAutomationRan.'],
+  ]);
+
+  check('src/lib/Sidebar.svelte', files.sidebar, [
+    [/onTogglePin/, 'Sidebar must support pinning conversations to the top Pinned section.'],
+    [/onToggleArchive/, 'Sidebar must support archiving and viewing archived conversations.'],
+    [/onForkTask/, 'Sidebar must support forking a conversation into a new branch.'],
+  ]);
+
+  check('src/lib/Composer.svelte', files.composer, [
+    [/mentionTasks/, 'Composer @ mentions must support referencing other conversations ("mentionTasks").'],
+    [/customizations/, 'Composer @ mentions must support referencing local Rules & Skills ("customizations").'],
+  ]);
+
+  check('src/lib/AppearanceModal.svelte', files.appearance, [
+    [/customizations/, 'Settings modal must include the Customizations (Rules, MCP Servers, Skills) tab.'],
+    [/automations/, 'Settings modal must include the Automations scheduled-tasks tab.'],
+    [/StreamWidth|widthCompact/, 'Settings modal must expose Conversation Width (Compact / Standard / Wide).'],
+    [/genNotifyLabel/, 'Settings modal General tab must expose the Desktop Notifications toggle.'],
+  ]);
+
+  check('src/lib/ipc.ts', files.ipc, [
+    [/getGitStatus/, 'ipc.ts must expose getGitStatus for live Git change inspection.'],
+    [/listCustomizations/, 'ipc.ts must expose listCustomizations for Rules, MCP & Skills discovery.'],
+    [/listAutomations/, 'ipc.ts must expose listAutomations for scheduled tasks.'],
+    [/sendDesktopNotification/, 'ipc.ts must expose sendDesktopNotification for native macOS alerts.'],
+  ]);
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -1750,6 +1862,22 @@ export function runUiLint(rootDir: string): LintIssue[] {
     })
   );
 
+  const inspectorText = readFileSync(join(srcDir, 'lib/InspectorDrawer.svelte'), 'utf8');
+  const appearanceText = readFileSync(join(srcDir, 'lib/AppearanceModal.svelte'), 'utf8');
+  const ipcText = readFileSync(join(srcDir, 'lib/ipc.ts'), 'utf8');
+
+  // Rules 29-30: Right Inspector Drawer craft & Antigravity 2.0 feature-parity gates
+  issues.push(...lintInspectorDrawerDiscipline(inspectorText));
+  issues.push(
+    ...lintAgyFeatureParity({
+      app: appText,
+      sidebar: sidebarText,
+      composer: composerText,
+      appearance: appearanceText,
+      ipc: ipcText,
+    })
+  );
+
   return issues;
 }
 
@@ -1757,7 +1885,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (28 design-system rules passed)');
+    console.log('ui-lint: 0 issues (30 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {

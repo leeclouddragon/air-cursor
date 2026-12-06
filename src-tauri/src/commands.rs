@@ -6,10 +6,11 @@ use std::process::Command;
 use tauri::State;
 
 use crate::cli_sessions;
+use crate::git;
 use crate::process::SessionPool;
 use crate::protocol::{
-    ChatItem, CliInfo, CliType, ExecutionMode, LocalSkill, MessagePage, SystemMetrics, TaskSummary,
-    UsageOverview,
+    AutomationJob, ChatItem, CliInfo, CliType, CustomizationItem, CustomizationKind, ExecutionMode,
+    GitRepoStatus, LocalSkill, MessagePage, SystemMetrics, TaskSummary, UsageOverview,
 };
 use crate::storage::StorageEngine;
 use crate::telemetry::TelemetryCollector;
@@ -95,15 +96,11 @@ pub async fn open_local_path(state: State<'_, AppState>, path: String) -> Result
     let target = match state.storage.local_path(Path::new(&path)) {
         Ok(t) => t,
         Err(orig_err) => {
-            let candidate = Path::new(&path)
+            let candidate = expand_home_path(&path)
+                .ok_or_else(|| orig_err.clone())?
                 .canonicalize()
                 .map_err(|_| orig_err.clone())?;
-            let allowed = cli_sessions::discover_recent_sessions().into_iter().any(|s| {
-                Path::new(&s.project_dir)
-                    .canonicalize()
-                    .is_ok_and(|root| candidate.starts_with(&root))
-            });
-            if allowed {
+            if is_allowed_local_path(&state, &candidate) {
                 candidate
             } else {
                 return Err(orig_err);
@@ -508,6 +505,34 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
+fn is_allowed_local_path(state: &AppState, candidate: &Path) -> bool {
+    if state.storage.local_path(candidate).is_ok() {
+        return true;
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for rel in [".air-cursor", ".agents", ".gemini", ".codex", ".claude", ".cursor"] {
+            if let Ok(root) = home.join(rel).canonicalize() {
+                if candidate.starts_with(&root) {
+                    return true;
+                }
+            }
+        }
+    }
+    if list_workspace_repos().into_iter().any(|r| {
+        Path::new(&r)
+            .canonicalize()
+            .is_ok_and(|root| candidate.starts_with(&root))
+    }) {
+        return true;
+    }
+    cli_sessions::discover_recent_sessions().into_iter().any(|s| {
+        !s.project_dir.is_empty()
+            && Path::new(&s.project_dir)
+                .canonicalize()
+                .is_ok_and(|root| candidate.starts_with(&root))
+    })
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub async fn read_local_image_data_url(
     state: State<'_, AppState>,
@@ -529,28 +554,7 @@ pub async fn read_local_image_data_url(
         "gif" => "image/gif",
         _ => return Err("unsupported image format".into()),
     };
-    let mut allowed = state.storage.local_path(&candidate).is_ok();
-    if !allowed {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            for rel in [".air-cursor", ".gemini", ".codex", ".claude"] {
-                if let Ok(root) = home.join(rel).canonicalize() {
-                    if candidate.starts_with(&root) {
-                        allowed = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    if !allowed {
-        allowed = cli_sessions::discover_recent_sessions().into_iter().any(|s| {
-            !s.project_dir.is_empty()
-                && Path::new(&s.project_dir)
-                    .canonicalize()
-                    .is_ok_and(|root| candidate.starts_with(&root))
-        });
-    }
-    if !allowed {
+    if !is_allowed_local_path(&state, &candidate) {
         return Err("image path is outside allowed workspaces".into());
     }
     let meta = std::fs::metadata(&candidate).map_err(|e| e.to_string())?;
@@ -563,4 +567,287 @@ pub async fn read_local_image_data_url(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn read_local_text_file(
+    state: State<'_, AppState>,
+    path: String,
+    max_bytes: Option<usize>,
+) -> Result<String, String> {
+    let candidate = expand_home_path(&path)
+        .ok_or_else(|| "invalid file path".to_string())?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !candidate.is_file() {
+        return Err("target is not a regular file".into());
+    }
+    if !is_allowed_local_path(&state, &candidate) {
+        return Err("file path is outside allowed workspaces".into());
+    }
+    let cap = max_bytes.unwrap_or(160 * 1024).min(256 * 1024);
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&candidate).map_err(|e| e.to_string())?;
+        let truncated = bytes.len() > cap;
+        let slice = if truncated { &bytes[..cap] } else { &bytes[..] };
+        let mut text = String::from_utf8_lossy(slice).into_owned();
+        if truncated {
+            text.push_str("\n\n[output truncated]");
+        }
+        Ok::<String, String>(text)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_git_status(project_dir: String) -> Result<GitRepoStatus, String> {
+    tokio::task::spawn_blocking(move || git::inspect_repo(&project_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_git_diff(project_dir: String, rel_path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || git::read_file_diff(&project_dir, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn git_discard_file(project_dir: String, rel_path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || git::discard_file_change(&project_dir, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn push_rule_file(path: &Path, name: &str, source: &str, out: &mut Vec<CustomizationItem>) {
+    if !path.is_file() {
+        return;
+    }
+    let desc = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with("---"))
+                .map(|l| l.trim_start_matches('#').trim().chars().take(84).collect::<String>())
+        })
+        .unwrap_or_default();
+    out.push(CustomizationItem {
+        name: name.to_owned(),
+        kind: CustomizationKind::Rule,
+        description: desc,
+        source: source.to_owned(),
+        path: path.to_string_lossy().into_owned(),
+    });
+}
+
+fn scan_mcp_json(path: &Path, source: &str, seen: &mut HashSet<String>, out: &mut Vec<CustomizationItem>) {
+    let Ok(raw) = std::fs::read_to_string(path) else { return };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+    let Some(map) = val.get("mcpServers").and_then(|v| v.as_object()) else { return };
+    for (name, cfg) in map {
+        if !seen.insert(format!("{source}:{name}")) {
+            continue;
+        }
+        let desc = cfg
+            .get("command")
+            .and_then(|v| v.as_str())
+            .or_else(|| cfg.get("url").and_then(|v| v.as_str()))
+            .or_else(|| cfg.get("serverUrl").and_then(|v| v.as_str()))
+            .unwrap_or("MCP server")
+            .to_owned();
+        out.push(CustomizationItem {
+            name: name.clone(),
+            kind: CustomizationKind::Mcp,
+            description: desc,
+            source: source.to_owned(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+}
+
+fn scan_codex_mcp_toml(path: &Path, seen: &mut HashSet<String>, out: &mut Vec<CustomizationItem>) {
+    let Ok(raw) = std::fs::read_to_string(path) else { return };
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("[mcp_servers.").and_then(|s| s.strip_suffix(']')) {
+            let name = rest.trim_matches(['"', '\'']).split('.').next().unwrap_or("");
+            if !name.is_empty() && seen.insert(format!("codex:{name}")) {
+                out.push(CustomizationItem {
+                    name: name.to_owned(),
+                    kind: CustomizationKind::Mcp,
+                    description: "Codex MCP server".into(),
+                    source: "codex".into(),
+                    path: path.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn scan_skill_items(dir: &Path, source: &str, seen: &mut HashSet<String>, out: &mut Vec<CustomizationItem>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let md = p.join("SKILL.md");
+            if md.is_file() {
+                let fb = entry.file_name().to_string_lossy().into_owned();
+                if let Some(s) = parse_skill_markdown(&md, &fb, source) {
+                    if seen.insert(s.name.to_ascii_lowercase()) {
+                        out.push(CustomizationItem {
+                            name: s.name,
+                            kind: CustomizationKind::Skill,
+                            description: s.description,
+                            source: s.source,
+                            path: md.to_string_lossy().into_owned(),
+                        });
+                    }
+                }
+            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
+            let fb = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+            if fb.is_empty() || fb.eq_ignore_ascii_case("README") {
+                continue;
+            }
+            if let Some(s) = parse_skill_markdown(&p, &fb, source) {
+                if seen.insert(s.name.to_ascii_lowercase()) {
+                    out.push(CustomizationItem {
+                        name: s.name,
+                        kind: CustomizationKind::Skill,
+                        description: s.description,
+                        source: s.source,
+                        path: p.to_string_lossy().into_owned(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_customizations(
+    project_dir: Option<String>,
+) -> Result<Vec<CustomizationItem>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut seen_skills = HashSet::new();
+        let mut seen_mcp = HashSet::new();
+
+        if let Some(proj) = project_dir.as_deref().and_then(expand_home_path) {
+            push_rule_file(&proj.join("AGENTS.md"), "AGENTS.md", "project", &mut out);
+            push_rule_file(&proj.join("CLAUDE.md"), "CLAUDE.md", "project", &mut out);
+            push_rule_file(&proj.join(".cursorrules"), ".cursorrules", "project", &mut out);
+            if let Ok(entries) = std::fs::read_dir(proj.join(".cursor/rules")) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        push_rule_file(&p, &name, "project", &mut out);
+                    }
+                }
+            }
+            scan_mcp_json(&proj.join(".mcp.json"), "project", &mut seen_mcp, &mut out);
+            scan_skill_items(&proj.join(".agents/skills"), "project", &mut seen_skills, &mut out);
+            scan_skill_items(&proj.join(".claude/skills"), "project", &mut seen_skills, &mut out);
+            scan_skill_items(&proj.join(".claude/commands"), "project", &mut seen_skills, &mut out);
+        }
+
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            push_rule_file(&home.join(".gemini/GEMINI.md"), "GEMINI.md", "agy", &mut out);
+            push_rule_file(&home.join(".claude/CLAUDE.md"), "CLAUDE.md", "claude", &mut out);
+            push_rule_file(&home.join(".codex/AGENTS.md"), "AGENTS.md", "codex", &mut out);
+
+            scan_mcp_json(&home.join(".claude.json"), "claude", &mut seen_mcp, &mut out);
+            scan_mcp_json(&home.join(".gemini/antigravity/mcp_config.json"), "agy", &mut seen_mcp, &mut out);
+            scan_mcp_json(&home.join(".gemini/antigravity-cli/settings.json"), "agy", &mut seen_mcp, &mut out);
+            scan_codex_mcp_toml(&home.join(".codex/config.toml"), &mut seen_mcp, &mut out);
+
+            scan_skill_items(&home.join(".agents/skills"), "skills", &mut seen_skills, &mut out);
+            scan_skill_items(&home.join(".claude/skills"), "claude", &mut seen_skills, &mut out);
+            scan_skill_items(&home.join(".gemini/config/skills"), "agy", &mut seen_skills, &mut out);
+            scan_skill_items(&home.join(".codex/prompts"), "codex", &mut seen_skills, &mut out);
+        }
+
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn list_automations(state: State<'_, AppState>) -> Result<Vec<AutomationJob>, String> {
+    state.storage.list_automations()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_automation(
+    state: State<'_, AppState>,
+    job: AutomationJob,
+) -> Result<AutomationJob, String> {
+    state.storage.save_automation(job)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn delete_automation(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.storage.delete_automation(&id)
+}
+
+pub(crate) async fn execute_automation_job(
+    storage: &StorageEngine,
+    sessions: &SessionPool,
+    job: &AutomationJob,
+) -> Result<TaskSummary, String> {
+    let task = sessions
+        .create_task_with_config(
+            job.project_dir.clone(),
+            job.cli_type,
+            Some(job.name.clone()),
+            None,
+            None,
+            false,
+            ExecutionMode::Auto,
+        )
+        .await?;
+    let _ = sessions
+        .send_turn(&task.task_id, job.prompt.clone(), None)
+        .await?;
+    let _ = storage.mark_automation_ran(&job.id, crate::storage::now_ms(), &task.task_id);
+    Ok(task)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn run_automation_now(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<TaskSummary, String> {
+    let job = state
+        .storage
+        .list_automations()?
+        .into_iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| "automation not found".to_string())?;
+    execute_automation_job(&state.storage, &state.sessions, &job).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn send_desktop_notification(title: String, body: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let t = title.chars().take(100).collect::<String>();
+        let b = body.chars().take(240).collect::<String>();
+        let _ = tokio::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run",
+                "--",
+                &t,
+                &b,
+            ])
+            .output()
+            .await;
+    }
+    Ok(())
 }

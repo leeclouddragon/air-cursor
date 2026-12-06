@@ -1,6 +1,5 @@
 <script lang="ts">
   // Lightweight macOS image preview lightbox for user attachments & tool-generated images.
-  import { onDestroy, onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import { i18n } from './i18n.svelte';
   import { folderName } from './helpers';
@@ -30,17 +29,9 @@
       else failed = true;
     });
   });
-
-  function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    }
-  }
-
-  onMount(() => window.addEventListener('keydown', onKey));
-  onDestroy(() => window.removeEventListener('keydown', onKey));
 </script>
+
+<svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div class="lightbox-backdrop" role="presentation" transition:macosBackdrop={{ duration: 180 }} onclick={onClose}>

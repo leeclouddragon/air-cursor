@@ -6,7 +6,7 @@
   import Icon, { type IconName } from './Icon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
   import { i18n, type StepCounts } from './i18n.svelte';
-  import { folderName } from './helpers';
+  import { copyClipboard, folderName, resolvePath, splitRelPath } from './helpers';
   import { isImagePath, loadImageDataUrl } from './ipc';
   import { GlassSurface } from './liquid-glass';
   import { createSpringScroll, macosPop, macosPopover, macosSlide } from './motion';
@@ -71,11 +71,7 @@
   let viewportHeight = $state(640);
   let stickToBottom = $state(true);
   let showJumpBottom = $state(false);
-  let expandedThinking = $state<Record<string, boolean>>({});
-  let expandedGroups = $state<Record<string, boolean>>({});
-  let expandedSteps = $state<Record<string, boolean>>({});
-  let expandedTools = $state<Record<string, boolean>>({});
-  let expandedFiles = $state<Record<string, boolean>>({});
+  let openMap = $state<Record<string, boolean>>({});
   let copiedMsgId = $state<string | null>(null);
   let heightVersion = $state(0);
   let liveEnteringIds = $state<Record<string, boolean>>({});
@@ -164,17 +160,8 @@
   };
   const displayToolLabel = (label: string, kind: ToolKind) =>
     kind === 'shell' && label.trim().startsWith('$ ') ? label.trim().slice(2) : label.trim();
-  const resolveFile = (p: string) =>
-    p.startsWith('/') || p.startsWith('~/') || !projectDir ? p : `${projectDir.replace(/\/+$/, '')}/${p.replace(/^\/+/, '')}`;
-
-  function splitDisplayPath(raw: string): { name: string; dir: string } {
-    const root = projectDir.replace(/\/+$/, '');
-    let rel = raw.trim();
-    if (root && rel.startsWith(`${root}/`)) rel = rel.slice(root.length + 1);
-    const slash = rel.lastIndexOf('/');
-    if (slash < 0) return { name: rel, dir: '' };
-    return { name: rel.slice(slash + 1), dir: rel.slice(0, slash) };
-  }
+  const resolveFile = (p: string) => resolvePath(p, projectDir);
+  const splitDisplayPath = (raw: string) => splitRelPath(raw, projectDir);
 
   function extractToolImages(tools?: ToolActivityCard[]): string[] {
     if (!tools?.length) return [];
@@ -219,12 +206,9 @@
   }
 
   async function copyMessage(id: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyClipboard(text)) {
       copiedMsgId = id;
-      window.setTimeout(() => { if (copiedMsgId === id) copiedMsgId = null; }, 1500);
-    } catch {
-      // ignore
+      setTimeout(() => { if (copiedMsgId === id) copiedMsgId = null; }, 1500);
     }
   }
 
@@ -291,7 +275,7 @@
         changed = true;
       }
       if (changed && pendingHeightRaf === null) {
-        pendingHeightRaf = window.requestAnimationFrame(() => {
+        pendingHeightRaf = requestAnimationFrame(() => {
           pendingHeightRaf = null;
           heightVersion++;
           if (viewportEl) {
@@ -321,8 +305,8 @@
     resizeObserver?.disconnect();
     viewportObserver?.disconnect();
     springScroll.destroy();
-    if (pendingHeightRaf !== null) window.cancelAnimationFrame(pendingHeightRaf);
-    if (pendingScrollRaf !== null) window.cancelAnimationFrame(pendingScrollRaf);
+    if (pendingHeightRaf !== null) cancelAnimationFrame(pendingHeightRaf);
+    if (pendingScrollRaf !== null) cancelAnimationFrame(pendingScrollRaf);
   });
 
   function measureRow(node: HTMLElement, id: string) {
@@ -432,7 +416,7 @@
         const next = { ...liveEnteringIds };
         for (const id of added) next[id] = true;
         liveEnteringIds = next;
-        window.setTimeout(() => {
+        setTimeout(() => {
           const clean = { ...liveEnteringIds };
           for (const id of added) delete clean[id];
           liveEnteringIds = clean;
@@ -450,7 +434,7 @@
     const el = e.currentTarget as HTMLDivElement;
     if (quotePop) quotePop = null;
     if (springScroll.isWriting || pendingScrollRaf !== null) return;
-    pendingScrollRaf = window.requestAnimationFrame(() => {
+    pendingScrollRaf = requestAnimationFrame(() => {
       pendingScrollRaf = null;
       scrollTop = el.scrollTop;
       const dist = el.scrollHeight - (el.scrollTop + el.clientHeight);
@@ -461,14 +445,14 @@
   }
 
   const isThinkingOpen = (item: ChatItem) =>
-    item.id in expandedThinking ? expandedThinking[item.id] : isRunning && item.id === lastAssistantId && !item.text;
+    `t:${item.id}` in openMap ? openMap[`t:${item.id}`] : isRunning && item.id === lastAssistantId && !item.text;
   const isGroupOpen = (id: string, tools: ToolActivityCard[]) =>
-    id in expandedGroups
-      ? expandedGroups[id]
+    `g:${id}` in openMap
+      ? openMap[`g:${id}`]
       : tools.some((t) => t.status === 'running') || (id === lastAssistantId && tools.some((t) => t.status === 'failed'));
   const isStepsOpen = (item: ChatItem, steps: TaskStep[]) =>
-    item.id in expandedSteps
-      ? expandedSteps[item.id]
+    `s:${item.id}` in openMap
+      ? openMap[`s:${item.id}`]
       : (isRunning && item.id === lastAssistantId) || steps.some((s) => s.status === 'in_progress');
 
   function thinkingLabel(item: ChatItem, live: boolean): string {
@@ -494,6 +478,43 @@
     return { label: i18n.t.summarizeSteps(c), failed, running: false };
   }
 </script>
+
+{#snippet imageGrid(paths: string[], cls: string)}
+  <div class={cls}>
+    {#each paths as imgPath}
+      <button type="button" class="img-thumb-card" title={folderName(imgPath)} onclick={() => onPreviewImage?.(imgPath)}>
+        {#if imgDataUrls[imgPath]}
+          <img class="img-thumb" src={imgDataUrls[imgPath]} alt={folderName(imgPath)} loading="lazy" />
+        {:else}
+          <span class="img-thumb-fallback"><Icon name="image" size={16} /></span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet copyBtn(id: string, text: string, label: string)}
+  <button
+    class="action-ico-btn {copiedMsgId === id ? 'is-copied' : ''}"
+    title={copiedMsgId === id ? i18n.t.copied : label}
+    aria-label={label}
+    onclick={() => copyMessage(id, text)}
+  >
+    <Icon name={copiedMsgId === id ? 'check' : 'copy'} size={14} />
+  </button>
+{/snippet}
+
+{#snippet filesTrigger(id: string, changed: ChangedFile[], cls: string, labelCls: string)}
+  {@const filesOpen = Boolean(openMap[`f:${id}`])}
+  {@const stats = totalDiffStats(changed)}
+  <button class={cls} onclick={() => (openMap[`f:${id}`] = !filesOpen)}>
+    <span class={labelCls}>{i18n.t.modifiedFiles(changed.length)}</span>
+    {#if stats.hasStats}
+      <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
+    {/if}
+    <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
+  </button>
+{/snippet}
 
 {#snippet fileRows(changed: ChangedFile[])}
   <div class="file-list" transition:macosSlide={{ duration: 180 }}>
@@ -528,7 +549,8 @@
           bind:this={findInputEl}
           class="find-input"
           type="text"
-          bind:value={findQuery}
+          value={findQuery}
+          oninput={(e) => (findQuery = e.currentTarget.value)}
           placeholder={i18n.t.findPlaceholder}
           onkeydown={(e) => {
             if (e.key === 'Escape') {
@@ -616,19 +638,7 @@
             {#if item.role === 'user'}
               <div class="user-row">
                 <div class="user-col">
-                  {#if userImages.length > 0}
-                    <div class="bubble-images">
-                      {#each userImages as imgPath}
-                        <button type="button" class="img-thumb-card" title={folderName(imgPath)} onclick={() => onPreviewImage?.(imgPath)}>
-                          {#if imgDataUrls[imgPath]}
-                            <img class="img-thumb" src={imgDataUrls[imgPath]} alt={folderName(imgPath)} loading="lazy" />
-                          {:else}
-                            <span class="img-thumb-fallback"><Icon name="image" size={16} /></span>
-                          {/if}
-                        </button>
-                      {/each}
-                    </div>
-                  {/if}
+                  {#if userImages.length > 0}{@render imageGrid(userImages, 'bubble-images')}{/if}
                   {#if userFiles.length || item.text.trim()}
                     <div class="user-bubble">
                       {#if userFiles.length}
@@ -646,21 +656,9 @@
                   {/if}
                   {#if item.text.trim()}
                     <div class="turn-actions">
-                      <button
-                        class="action-ico-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
-                        title={copiedMsgId === item.id ? i18n.t.copied : i18n.t.copy}
-                        aria-label={i18n.t.copy}
-                        onclick={() => copyMessage(item.id, item.text)}
-                      >
-                        <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={14} />
-                      </button>
+                      {@render copyBtn(item.id, item.text, i18n.t.copy)}
                       {#if onQuickPrompt}
-                        <button
-                          class="action-ico-btn"
-                          title={i18n.t.reuse}
-                          aria-label={i18n.t.reuse}
-                          onclick={() => onQuickPrompt?.(item.text)}
-                        >
+                        <button class="action-ico-btn" title={i18n.t.reuse} aria-label={i18n.t.reuse} onclick={() => onQuickPrompt?.(item.text)}>
                           <Icon name="reply" size={14} />
                         </button>
                       {/if}
@@ -689,7 +687,7 @@
                       {@const thinkOpen = isThinkingOpen(item)}
                       {@const thinkingLive = isRunning && item.id === lastAssistantId && !item.text}
                       <div class="activity-group">
-                        <button class="activity-toggle" onclick={() => (expandedThinking[item.id] = !thinkOpen)}>
+                        <button class="activity-toggle" onclick={() => (openMap[`t:${item.id}`] = !thinkOpen)}>
                           <span class="activity-title {thinkingLive ? 'shimmer-text' : ''}">
                             {thinkingLabel(item, thinkingLive)}
                           </span>
@@ -707,7 +705,7 @@
                       {@const stepsOpen = isStepsOpen(item, item.steps)}
                       {@const stepMeta = summarizeStepsMeta(item.steps)}
                       <div class="activity-group steps-group">
-                        <button class="activity-toggle" onclick={() => (expandedSteps[item.id] = !stepsOpen)}>
+                        <button class="activity-toggle" onclick={() => (openMap[`s:${item.id}`] = !stepsOpen)}>
                           <span class="activity-title {stepMeta.active ? 'shimmer-text' : ''}">
                             {stepMeta.active ? stepMeta.active.title : i18n.t.stepsSummary(stepMeta.done, stepMeta.total)}
                           </span>
@@ -721,13 +719,7 @@
                             {#each item.steps as step, sIdx (sIdx)}
                               <div class="step-row step-{step.status}">
                                 <span class="step-ico">
-                                  {#if step.status === 'done'}
-                                    <Icon name="check" size={14} />
-                                  {:else if step.status === 'failed'}
-                                    <Icon name="close" size={14} />
-                                  {:else}
-                                    <Icon name="circle" size={14} />
-                                  {/if}
+                                  <Icon name={step.status === 'done' ? 'check' : step.status === 'failed' ? 'close' : 'circle'} size={14} />
                                 </span>
                                 <span class="step-title {step.status === 'in_progress' ? 'shimmer-text' : ''}">{step.title}</span>
                               </div>
@@ -741,7 +733,7 @@
                       {@const open = isGroupOpen(item.id, item.tools)}
                       {@const meta = summarizeToolGroup(item.tools)}
                       <div class="activity-group">
-                        <button class="activity-toggle" onclick={() => (expandedGroups[item.id] = !open)}>
+                        <button class="activity-toggle" onclick={() => (openMap[`g:${item.id}`] = !open)}>
                           <span class="activity-title {meta.running ? 'shimmer-text' : ''}">{meta.label}</span>
                           {#if meta.failed > 0}
                             <span class="activity-failed">· {i18n.t.failedSteps(meta.failed)}</span>
@@ -754,7 +746,7 @@
                               {@const kind = classifyTool(tool.action_label)}
                               <div class="rail-item">
                                 <div class="rail-row">
-                                  <button class="rail-btn" onclick={() => (expandedTools[tool.tool_id] = !expandedTools[tool.tool_id])}>
+                                  <button class="rail-btn" onclick={() => (openMap[`x:${tool.tool_id}`] = !openMap[`x:${tool.tool_id}`])}>
                                     <span class="rail-kind-ico kind-{tool.status}">
                                       <Icon name={TOOL_ICONS[kind]} size={14} />
                                     </span>
@@ -765,7 +757,7 @@
                                       <span class="rail-failed-tag">{i18n.t.stepFailed}</span>
                                     {/if}
                                     {#if tool.tail_lines.length}
-                                      <span class="rail-hint mono">{expandedTools[tool.tool_id] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}</span>
+                                      <span class="rail-hint mono">{openMap[`x:${tool.tool_id}`] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}</span>
                                     {/if}
                                   </button>
                                   {#if tool.log_file_path && onOpenLocalPath}
@@ -775,7 +767,7 @@
                                     </button>
                                   {/if}
                                 </div>
-                                {#if expandedTools[tool.tool_id] && tool.tail_lines.length}
+                                {#if openMap[`x:${tool.tool_id}`] && tool.tail_lines.length}
                                   <pre class="rail-log mono" transition:macosSlide={{ duration: 160 }}>{tool.tail_lines.join('\n')}</pre>
                                 {/if}
                               </div>
@@ -786,18 +778,10 @@
                     {/if}
 
                     {#if compactSummary && item.turn_summary}
-                      {@const filesOpen = Boolean(expandedFiles[item.id])}
                       {@const changed = item.turn_summary.changed_files}
-                      {@const stats = totalDiffStats(changed)}
                       <div class="activity-group">
-                        <button class="activity-toggle" onclick={() => (expandedFiles[item.id] = !filesOpen)}>
-                          <span class="activity-title">{i18n.t.modifiedFiles(changed.length)}</span>
-                          {#if stats.hasStats}
-                            <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
-                          {/if}
-                          <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
-                        </button>
-                        {#if filesOpen}
+                        {@render filesTrigger(item.id, changed, 'activity-toggle', 'activity-title')}
+                        {#if openMap[`f:${item.id}`]}
                           <div class="activity-rail">{@render fileRows(changed)}</div>
                         {/if}
                       </div>
@@ -805,19 +789,7 @@
                   </div>
                 {/if}
 
-                {#if toolImages.length > 0}
-                  <div class="turn-images">
-                    {#each toolImages as imgPath}
-                      <button type="button" class="img-thumb-card" title={folderName(imgPath)} onclick={() => onPreviewImage?.(imgPath)}>
-                        {#if imgDataUrls[imgPath]}
-                          <img class="img-thumb" src={imgDataUrls[imgPath]} alt={folderName(imgPath)} loading="lazy" />
-                        {:else}
-                          <span class="img-thumb-fallback"><Icon name="image" size={16} /></span>
-                        {/if}
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
+                {#if toolImages.length > 0}{@render imageGrid(toolImages, 'turn-images')}{/if}
 
                 {#if item.text}
                   <div class="assistant-prose"><LiteMarkdown text={item.text} onOpenUrl={onOpenPreview} {onOpenLocalPath} {onPreviewImage} /></div>
@@ -855,19 +827,11 @@
                 {/if}
 
                 {#if hasSummary && !compactSummary && item.turn_summary}
-                  {@const filesOpen = Boolean(expandedFiles[item.id])}
                   {@const changed = item.turn_summary.changed_files}
-                  {@const stats = totalDiffStats(changed)}
                   <div class="summary-bar">
                     <div class="summary-top">
                       {#if changed.length}
-                        <button class="summary-files-btn" onclick={() => (expandedFiles[item.id] = !filesOpen)}>
-                          <span class="summary-label">{i18n.t.modifiedFiles(changed.length)}</span>
-                          {#if stats.hasStats}
-                            <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
-                          {/if}
-                          <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
-                        </button>
+                        {@render filesTrigger(item.id, changed, 'summary-files-btn', 'summary-label')}
                       {:else}
                         <span class="summary-preview-label">{i18n.t.previewReady}</span>
                       {/if}
@@ -878,7 +842,7 @@
                         </button>
                       {/if}
                     </div>
-                    {#if filesOpen && changed.length}
+                    {#if openMap[`f:${item.id}`] && changed.length}
                       {@render fileRows(changed)}
                     {/if}
                   </div>
@@ -886,14 +850,7 @@
 
                 {#if item.text && !(isRunning && item.id === lastAssistantId)}
                   <div class="msg-actions {item.id === lastAssistantId ? 'is-latest' : ''}">
-                    <button
-                      class="action-ico-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
-                      title={copiedMsgId === item.id ? i18n.t.copied : i18n.t.copyReply}
-                      aria-label={i18n.t.copyReply}
-                      onclick={() => copyMessage(item.id, item.text)}
-                    >
-                      <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={14} />
-                    </button>
+                    {@render copyBtn(item.id, item.text, i18n.t.copyReply)}
                     {#if onQuoteSelection || onQuickPrompt}
                       <button
                         class="action-ico-btn"

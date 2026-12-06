@@ -19,8 +19,12 @@
     showPalette: boolean;
     agentFilter: CliType | null;
     showAgentFilter: boolean;
+    onAgentFilter: (next: CliType | null) => void;
+    onShowAgentFilter: (next: boolean) => void;
     showUsage: boolean;
     usage: UsageOverview | null;
+    pinnedIds: Record<string, boolean>;
+    archivedIds: Record<string, boolean>;
     onCollapse: () => void;
     onOpenPalette: () => void;
     onOpenSettings: () => void;
@@ -30,6 +34,9 @@
     onSelectTask: (id: string) => void;
     onCloseTask: (e: MouseEvent, id: string) => void;
     onRenameTask: (id: string, title: string) => void;
+    onTogglePin: (id: string) => void;
+    onToggleArchive: (id: string) => void;
+    onForkTask: (id: string) => void;
   }
 
   let {
@@ -41,10 +48,14 @@
     selectedCli,
     unreadTaskIds,
     showPalette,
-    agentFilter = $bindable(),
-    showAgentFilter = $bindable(),
+    agentFilter,
+    showAgentFilter,
+    onAgentFilter,
+    onShowAgentFilter,
     showUsage,
     usage,
+    pinnedIds,
+    archivedIds,
     onCollapse,
     onOpenPalette,
     onOpenSettings,
@@ -54,6 +65,9 @@
     onSelectTask,
     onCloseTask,
     onRenameTask,
+    onTogglePin,
+    onToggleArchive,
+    onForkTask,
   }: Props = $props();
 
   const PROJECT_CAP = 5;
@@ -62,13 +76,14 @@
   let collapsedProjects = $state<Record<string, boolean>>({});
   let expandedProjectRows = $state<Record<string, boolean>>({});
   let showAllProjects = $state(false);
+  let showArchived = $state(false);
   let renamingId = $state<string | null>(null);
   let renameDraft = $state('');
   let scrollEl: HTMLDivElement | undefined = $state();
 
   $effect(() => {
     void activeTaskId;
-    window.requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
       scrollEl?.querySelector<HTMLElement>('.session-row.active')?.scrollIntoView({ block: 'nearest' });
     });
   });
@@ -80,11 +95,15 @@
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
   const filterableClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
   const filteredTasks = $derived(agentFilter ? tasks.filter((t) => t.cli_type === agentFilter) : tasks);
+  const activePool = $derived(filteredTasks.filter((t) => !archivedIds[t.task_id]));
+  const pinnedTasks = $derived(sortByUrgency(activePool.filter((t) => Boolean(pinnedIds[t.task_id]))));
+  const unpinnedPool = $derived(activePool.filter((t) => !pinnedIds[t.task_id]));
+  const archivedTasks = $derived(sortByUrgency(filteredTasks.filter((t) => Boolean(archivedIds[t.task_id]))));
 
   // Bucket 1: Projects — conversations that belong to a concrete project directory.
   const projectGroups = $derived.by(() => {
     const byDir = new Map<string, TaskSummary[]>();
-    for (const t of filteredTasks) {
+    for (const t of unpinnedPool) {
       const dir = t.project_dir.trim();
       if (!dir) continue;
       (byDir.get(dir) ?? byDir.set(dir, []).get(dir)!).push(t);
@@ -110,7 +129,7 @@
   const visibleProjects = $derived(showAllProjects ? projectGroups : projectGroups.slice(0, PROJECT_CAP));
 
   // Bucket 2: Conversations — standalone conversations with NO project (outside-of-project / $HOME / new general chat).
-  const standaloneTasks = $derived(sortByUrgency(filteredTasks.filter((t) => !t.project_dir.trim())));
+  const standaloneTasks = $derived(sortByUrgency(unpinnedPool.filter((t) => !t.project_dir.trim())));
   const showStandaloneDraft = $derived(!activeTask && !draftDir.trim() && (!agentFilter || agentFilter === selectedCli));
 
   function toggleProject(dir: string) {
@@ -128,7 +147,7 @@
   }
 
   function focusSelect(node: HTMLInputElement) {
-    window.requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
       node.focus();
       node.select();
     });
@@ -146,10 +165,20 @@
             : 'idle';
 </script>
 
+{#snippet draftRow()}
+  <div class="session-row active is-draft-row">
+    <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
+    <span class="row-label">{i18n.t.draftTitle}</span>
+    <span class="row-time-static">{i18n.t.justNow}</span>
+  </div>
+{/snippet}
+
 {#snippet sessionRow(task: TaskSummary)}
   {@const dot = dotClass(task)}
+  {@const isPinned = Boolean(pinnedIds[task.task_id])}
+  {@const isArchived = Boolean(archivedIds[task.task_id])}
   <div
-    class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+    class="session-row {task.task_id === activeTaskId ? 'active' : ''} {isArchived ? 'is-archived' : ''}"
     role="button"
     tabindex="0"
     title={`${task.title} · ${task.project_dir ? folderName(task.project_dir) : i18n.t.noProject} · ${cliGroupName(task.cli_type)} (${i18n.t.doubleClickRename})`}
@@ -171,7 +200,8 @@
         use:focusSelect
         class="row-rename"
         type="text"
-        bind:value={renameDraft}
+        value={renameDraft}
+        oninput={(e) => (renameDraft = e.currentTarget.value)}
         onclick={(e) => e.stopPropagation()}
         onblur={() => commitRename(task.task_id)}
         onkeydown={(e) => {
@@ -183,22 +213,38 @@
       <span class="row-label">{task.title}</span>
     {/if}
 
-    <div class="row-right {task.external ? 'is-readonly' : ''}">
+    <div class="row-right">
       {#if task.status === 'waiting_approval'}
         <span class="row-meta is-waiting">{i18n.t.rowPending}</span>
       {:else}
         <span class="row-meta">{formatRelTime(task.updated_at)}</span>
       {/if}
-      {#if !task.external}
-        <button
-          class="row-action row-close"
-          title={i18n.t.closeTaskTitle}
-          aria-label={i18n.t.closeTaskAria}
-          onclick={(e) => onCloseTask(e, task.task_id)}
-        >
-          <Icon name="close" size={12} />
-        </button>
-      {/if}
+      <div class="row-acts">
+        {#each ([
+          ...(!isArchived
+            ? [
+                { ico: 'pin' as const, lbl: isPinned ? i18n.t.unpinTask : i18n.t.pinTask, cls: isPinned ? 'is-pinned' : '', run: () => onTogglePin(task.task_id) },
+                { ico: 'fork' as const, lbl: i18n.t.forkTask, cls: '', run: () => onForkTask(task.task_id) },
+              ]
+            : []),
+          { ico: 'archive' as const, lbl: isArchived ? i18n.t.unarchiveTask : i18n.t.archiveTask, cls: '', run: () => onToggleArchive(task.task_id) },
+          ...(!task.external
+            ? [{ ico: 'close' as const, lbl: i18n.t.closeTaskTitle, cls: '', run: (e: MouseEvent) => onCloseTask(e, task.task_id) }]
+            : []),
+        ]) as act (act.ico)}
+          <button
+            class="row-act-btn {act.cls}"
+            title={act.lbl}
+            aria-label={act.lbl}
+            onclick={(e) => {
+              e.stopPropagation();
+              act.run(e);
+            }}
+          >
+            <Icon name={act.ico} size={12} />
+          </button>
+        {/each}
+      </div>
     </div>
   </div>
 {/snippet}
@@ -223,7 +269,7 @@
           aria-expanded={showAgentFilter}
           onclick={(e) => {
             e.stopPropagation();
-            showAgentFilter = !showAgentFilter;
+            onShowAgentFilter(!showAgentFilter);
           }}
         >
           {#if agentFilter}
@@ -242,13 +288,13 @@
               role="menu"
               tabindex={-1}
               onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.key === 'Escape' && (showAgentFilter = false)}
+              onkeydown={(e) => e.key === 'Escape' && onShowAgentFilter(false)}
             >
               <button
                 class="filter-item {agentFilter === null ? 'is-selected' : ''}"
                 onclick={() => {
-                  agentFilter = null;
-                  showAgentFilter = false;
+                  onAgentFilter(null);
+                  onShowAgentFilter(false);
                 }}
               >
                 <span>{i18n.t.filterAllAgents}</span>
@@ -258,8 +304,8 @@
                 <button
                   class="filter-item {agentFilter === c.cli_type ? 'is-selected' : ''}"
                   onclick={() => {
-                    agentFilter = agentFilter === c.cli_type ? null : c.cli_type;
-                    showAgentFilter = false;
+                    onAgentFilter(agentFilter === c.cli_type ? null : c.cli_type);
+                    onShowAgentFilter(false);
                   }}
                 >
                   <span class="filter-item-left">
@@ -284,6 +330,19 @@
     </div>
 
     <div class="sidebar-scroll" bind:this={scrollEl}>
+      {#if pinnedTasks.length > 0}
+        <section class="side-section">
+          <div class="section-head">
+            <span class="section-label">{i18n.t.sectionPinned}</span>
+          </div>
+          <div class="section-list">
+            {#each pinnedTasks as task (task.task_id)}
+              {@render sessionRow(task)}
+            {/each}
+          </div>
+        </section>
+      {/if}
+
       {#if projectGroups.length > 0}
         <section class="side-section">
           <div class="section-head">
@@ -325,13 +384,7 @@
 
                 {#if open}
                   <div class="project-rows" transition:macosSlide={{ duration: 180 }}>
-                    {#if proj.hasDraft}
-                      <div class="session-row active is-draft-row">
-                        <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
-                        <span class="row-label">{i18n.t.draftTitle}</span>
-                        <span class="row-time-static">{i18n.t.justNow}</span>
-                      </div>
-                    {/if}
+                    {#if proj.hasDraft}{@render draftRow()}{/if}
                     {#each shownTasks as task (task.task_id)}
                       {@render sessionRow(task)}
                     {/each}
@@ -368,13 +421,7 @@
         </div>
 
         <div class="section-list">
-          {#if showStandaloneDraft}
-            <div class="session-row active is-draft-row">
-              <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
-              <span class="row-label">{i18n.t.draftTitle}</span>
-              <span class="row-time-static">{i18n.t.justNow}</span>
-            </div>
-          {/if}
+          {#if showStandaloneDraft}{@render draftRow()}{/if}
 
           {#each standaloneTasks as task (task.task_id)}
             {@render sessionRow(task)}
@@ -385,6 +432,21 @@
           {/if}
         </div>
       </section>
+
+      {#if archivedTasks.length > 0}
+        <section class="side-section">
+          <button class="more-toggle" onclick={() => (showArchived = !showArchived)}>
+            {showArchived ? i18n.t.hideArchived : i18n.t.showArchived(archivedTasks.length)}
+          </button>
+          {#if showArchived}
+            <div class="section-list" transition:macosSlide={{ duration: 160 }}>
+              {#each archivedTasks as task (task.task_id)}
+                {@render sessionRow(task)}
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
     </div>
 
     <div class="sidebar-bottom-fade" aria-hidden="true"></div>
@@ -401,7 +463,7 @@
         title={i18n.t.usageTitle}
         onclick={(e) => {
           e.stopPropagation();
-          showAgentFilter = false;
+          onShowAgentFilter(false);
           onToggleUsage();
         }}
       >
@@ -598,6 +660,7 @@
   .session-row:hover { background: var(--bg-surface-hover); }
   .session-row.active { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); font-weight: 500; }
   .session-row.is-draft-row { color: var(--text-secondary); }
+  .session-row.is-archived .row-label { color: var(--text-muted); }
 
   .ico-slot {
     width: 16px;
@@ -667,12 +730,23 @@
     flex-shrink: 0;
     transition: opacity 130ms ease, background-color 130ms ease, color 130ms ease;
   }
-  .row-close { position: absolute; right: 0; }
   .row-action:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .project-head:hover .row-action, .project-head:focus-within .row-action { opacity: 1; }
-  .session-row:hover .row-right:not(.is-readonly) .row-meta,
-  .session-row:focus-within .row-right:not(.is-readonly) .row-meta { opacity: 0; }
-  .session-row:hover .row-close, .session-row:focus-within .row-close { opacity: 1; }
+  .row-acts { display: none; align-items: center; gap: 1px; }
+  .row-act-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .row-act-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .row-act-btn.is-pinned { color: var(--accent); }
+  .session-row:hover .row-meta, .session-row:focus-within .row-meta { display: none; }
+  .session-row:hover .row-acts, .session-row:focus-within .row-acts { display: inline-flex; }
 
   .more-toggle {
     align-self: flex-start;

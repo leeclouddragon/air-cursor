@@ -78,24 +78,11 @@
       <span class="usage-title">{i18n.t.usageTitle}</span>
       <div class="usage-head-right">
         <div class="usage-seg" role="radiogroup" aria-label={i18n.t.usageTitle}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={range === 'today'}
-            class="usage-seg-btn {range === 'today' ? 'is-active' : ''}"
-            onclick={() => (range = 'today')}
-          >
-            {i18n.t.usageToday}
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={range === 'week'}
-            class="usage-seg-btn {range === 'week' ? 'is-active' : ''}"
-            onclick={() => (range = 'week')}
-          >
-            {i18n.t.usageWeek}
-          </button>
+          {#each (['today', 'week'] as const) as r (r)}
+            <button type="button" role="radio" aria-checked={range === r} class="usage-seg-btn {range === r ? 'is-active' : ''}" onclick={() => (range = r)}>
+              {r === 'today' ? i18n.t.usageToday : i18n.t.usageWeek}
+            </button>
+          {/each}
         </div>
         <button
           class="usage-refresh"
