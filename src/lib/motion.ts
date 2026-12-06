@@ -200,21 +200,20 @@ export function macosSlide(
  */
 export function macosPageSlide(
   _node: Element,
-  params: { direction?: 1 | -1; duration?: number } = {}
+  params: { direction?: 1 | -1; duration?: number; distance?: number } = {}
 ): TransitionConfig {
   const reduced = prefersReducedMotion();
   const dir = params.direction ?? 1;
-  const duration = reduced ? 80 : (params.duration ?? 220);
-  const travel = reduced ? 0 : 14 * dir;
+  const duration = reduced ? 80 : (params.duration ?? 180);
+  const travel = reduced ? 0 : (params.distance ?? 10) * dir;
 
   return {
     duration,
     easing: reduced ? (t: number) => t : easeCrisp220,
     css: (t) => {
       const tx = (1 - t) * travel;
-      const scale = reduced ? 1 : 0.985 + 0.015 * clamp01(t);
-      const opacity = clamp01(t * 1.4);
-      return `transform: translate3d(${tx.toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)}); opacity: ${opacity.toFixed(3)};`;
+      const opacity = clamp01(t * 1.45);
+      return `transform: translate3d(${tx.toFixed(2)}px, 0, 0); opacity: ${opacity.toFixed(3)};`;
     },
   };
 }

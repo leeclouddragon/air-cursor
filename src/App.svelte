@@ -710,14 +710,14 @@
   function autoResizeComposer() {
     if (!textareaEl) return;
     if (!draftText) {
-      textareaEl.style.height = '24px';
+      textareaEl.style.height = '26px';
       return;
     }
     // Measure accurate content height (works seamlessly for CJK, emoji, and wrapped text)
     const prevTransition = textareaEl.style.transition;
     textareaEl.style.transition = 'none';
-    textareaEl.style.height = '24px';
-    const measured = Math.min(176, Math.max(24, textareaEl.scrollHeight));
+    textareaEl.style.height = '26px';
+    const measured = Math.min(184, Math.max(26, textareaEl.scrollHeight));
     textareaEl.style.height = `${measured}px`;
     void textareaEl.offsetHeight;
     textareaEl.style.transition = prevTransition;
@@ -1224,7 +1224,7 @@
     const attach = [...pendingAttachments];
     draftText = '';
     pendingAttachments = [];
-    if (textareaEl) textareaEl.style.height = '24px';
+    if (textareaEl) textareaEl.style.height = '26px';
 
     const pendingId = crypto.randomUUID();
     items = [
@@ -1639,7 +1639,7 @@
               aria-label="Sidebar grouping"
               data-glass-host=""
             >
-              <GlassLens value={sidebarMode} />
+              <GlassLens value={sidebarMode} compact />
               <button
                 type="button"
                 role="radio"
@@ -1682,7 +1682,7 @@
 
         <div class="sidebar-scroll">
           {#key sidebarMode}
-            <div class="sidebar-view" in:macosPageSlide={{ direction: sidebarSlideDir, duration: 200 }}>
+            <div class="sidebar-view" in:macosPageSlide={{ direction: sidebarSlideDir, duration: 160, distance: 8 }}>
               {#if sidebarMode === 'projects'}
                 <!-- Single Calm View: By Project -->
                 <div class="group-list">
@@ -1697,15 +1697,17 @@
                         onclick={() => toggleProjectGroup(proj.dir)}
                         onkeydown={(e) => e.key === 'Enter' && toggleProjectGroup(proj.dir)}
                       >
-                        <svg
-                          class="group-chev {isExpanded ? 'is-open' : ''}"
-                          viewBox="0 0 12 12"
-                          width="10"
-                          height="10"
-                          fill="none"
-                        >
-                          <path d="M4.3 2.8L7.6 6L4.3 9.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-                        </svg>
+                        <span class="group-ico">
+                          <svg
+                            class="group-chev {isExpanded ? 'is-open' : ''}"
+                            viewBox="0 0 12 12"
+                            width="11"
+                            height="11"
+                            fill="none"
+                          >
+                            <path d="M4.3 2.8L7.6 6L4.3 9.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                        </span>
                         <span class="group-title">{proj.name}</span>
 
                         <div class="row-right">
@@ -2148,7 +2150,7 @@
                     activeTask?.preview_url &&
                     handleOpenPreview(activeTask.preview_url)}
                 >
-                  <span>{i18n.t.openPreview.replace(/\s*↗$/, '')}</span>
+                  <span>{i18n.t.openPreview}</span>
                   <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
                     <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
@@ -2283,6 +2285,9 @@
               <VirtualMessageList
                 {items}
                 taskId={activeTask.task_id}
+                cliType={activeTask.cli_type}
+                cliName={cliGroupName(activeTask.cli_type)}
+                modelLabel={currentModelLabel}
                 hasOlder={nextCursor !== null}
                 taskTitle={activeTask.title}
                 projectDir={activeTask.project_dir}
@@ -2355,7 +2360,7 @@
                     class="draft-chip"
                     onclick={() => handleQuickPrompt(chip.prompt)}
                   >
-                    <span>{chip.label.replace(/\s*↗$/, '')}</span>
+                    <span>{chip.label}</span>
                     <svg class="chip-arrow" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none">
                       <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
@@ -2851,12 +2856,12 @@
     border-radius: 10px;
   }
 
-  /* Fluid Spring Sidebar Wrapper */
+  /* Fluid Spring Sidebar Wrapper — 6px top + 1px border + 34px chrome = exact 24.0px traffic-light axis */
   .sidebar-wrap {
-    width: 266px;
+    width: 276px;
     flex-shrink: 0;
     height: 100%;
-    padding: 7px 0 7px 7px;
+    padding: 6px 0 6px 6px;
     overflow: hidden;
     transition:
       width 360ms var(--ease-spring-smooth),
@@ -2870,7 +2875,7 @@
 
   /* macOS Tahoe Floating Rounded Sidebar Island */
   .sidebar {
-    width: 259px;
+    width: 270px;
     height: 100%;
     background: var(--bg-sidebar);
     border: 1px solid var(--border);
@@ -2894,8 +2899,8 @@
   }
 
   .sidebar-chrome {
-    height: 38px;
-    padding: 0 9px 0 72px;
+    height: 34px;
+    padding: 0 10px 0 78px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2910,8 +2915,8 @@
   }
 
   .chrome-btn {
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
     border-radius: 7px;
     color: var(--text-muted);
     display: inline-flex;
@@ -2926,7 +2931,7 @@
   }
 
   .sidebar-top-controls {
-    padding: 2px 9px 8px;
+    padding: 4px 10px 8px;
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -2935,14 +2940,15 @@
 
   .nav-row {
     width: 100%;
-    height: 31px;
-    padding: 0 9px;
+    height: 34px;
+    padding: 0 10px;
     border-radius: 9px;
     display: flex;
     align-items: center;
     gap: 8px;
     color: var(--text-primary);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
   }
 
@@ -2958,13 +2964,14 @@
 
   .nav-kbd {
     margin-left: auto;
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-faint);
   }
 
   .waiting-banner {
     width: 100%;
-    padding: 6.5px 10px;
+    padding: 7px 10px;
     border-radius: 9px;
     border: 1px solid var(--border-strong);
     background: var(--bg-sidebar-elevated);
@@ -2972,7 +2979,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
   }
 
@@ -2986,7 +2994,7 @@
     gap: 7px;
   }
 
-  /* Segmented Liquid Glass Lens Switcher Row */
+  /* Segmented Liquid Glass Lens Switcher Row — level 32px height, zero vertical swell */
   .seg-row {
     display: flex;
     align-items: center;
@@ -2997,21 +3005,24 @@
     position: relative;
     isolation: isolate;
     flex: 1;
+    height: 32px;
     display: grid;
     grid-template-columns: 1fr 1fr;
-    padding: 2.5px;
+    align-items: center;
+    padding: 3px;
     border-radius: 999px;
     background: var(--glass-track-bg);
   }
 
   .seg-opt {
     position: relative;
-    height: 25px;
+    height: 26px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: 1;
     font-weight: 500;
     color: var(--text-muted);
     transition: color 180ms ease;
@@ -3043,9 +3054,9 @@
   }
 
   .seg-folder-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
     color: var(--text-muted);
     display: inline-flex;
     align-items: center;
@@ -3061,7 +3072,7 @@
   .sidebar-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 2px 9px 10px;
+    padding: 2px 10px 10px;
   }
 
   .sidebar-view {
@@ -3072,24 +3083,24 @@
   .group-list {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
 
   .side-group {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
 
   .group-head {
-    height: 29px;
-    padding: 0 6px 0 8px;
+    height: 32px;
+    padding: 0 7px 0 8px;
     border-radius: 8px;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     cursor: pointer;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     transition: background-color 140ms ease, color 140ms ease;
   }
 
@@ -3159,7 +3170,8 @@
   .group-title {
     flex: 1;
     min-width: 0;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: inherit;
     overflow: hidden;
@@ -3170,13 +3182,13 @@
   .group-children {
     display: flex;
     flex-direction: column;
-    gap: 1.5px;
+    gap: 2px;
     padding-left: 4px;
   }
 
   .session-row {
-    height: 30px;
-    padding: 0 6px 0 8px;
+    height: 34px;
+    padding: 0 7px 0 8px;
     border-radius: 8px;
     display: flex;
     align-items: center;
@@ -3210,8 +3222,8 @@
   .row-label {
     flex: 1;
     min-width: 0;
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 400;
     color: var(--text-primary);
     overflow: hidden;
@@ -3226,20 +3238,22 @@
   .row-rename {
     flex: 1;
     min-width: 0;
-    padding: 1px 5px;
+    padding: 1px 6px;
     border-radius: 5px;
     border: 1px solid var(--border-focus);
     background: var(--bg-code);
     color: var(--text-primary);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     outline: none;
   }
 
   .row-pill,
   .row-time-static {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-faint);
-    max-width: 68px;
+    max-width: 74px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3253,14 +3267,15 @@
     align-items: center;
     justify-content: flex-end;
     min-width: 22px;
-    height: 20px;
+    height: 22px;
     flex-shrink: 0;
   }
 
   .row-meta {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-faint);
-    max-width: 64px;
+    max-width: 70px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3272,8 +3287,8 @@
   .row-action {
     position: absolute;
     right: 0;
-    width: 20px;
-    height: 20px;
+    width: 22px;
+    height: 22px;
     border-radius: 6px;
     color: var(--text-muted);
     display: inline-flex;
@@ -3318,18 +3333,19 @@
     border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
 
   .repo-row {
     width: 100%;
-    height: 28px;
+    height: 32px;
     padding: 0 7px 0 8px;
     border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-muted);
     text-align: left;
   }
@@ -3340,7 +3356,7 @@
   }
 
   .repo-row .row-label {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
     color: inherit;
   }
 
@@ -3364,9 +3380,10 @@
   }
 
   .repo-more {
-    padding: 5px 8px;
+    padding: 6px 8px;
     text-align: left;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-faint);
   }
 
@@ -3434,7 +3451,8 @@
   }
 
   .mem-num {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     font-weight: 500;
   }
 
@@ -3445,7 +3463,8 @@
   }
 
   .lang-btn {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     font-weight: 500;
   }
 
@@ -3463,7 +3482,8 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-secondary);
   }
 
@@ -3536,7 +3556,7 @@
   }
 
   .main-chrome.with-lights {
-    padding-left: 80px;
+    padding-left: 86px;
   }
 
   .main-chrome-left {
@@ -3551,7 +3571,7 @@
     position: relative;
     isolation: isolate;
     height: 30px;
-    padding: 0 12px;
+    padding: 0 13px;
     border-radius: 999px;
     background: var(--glass-btn-bg);
     border: 1px solid var(--glass-fallback-border);
@@ -3560,10 +3580,11 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     min-width: 0;
-    max-width: min(380px, 100%);
+    max-width: min(420px, 100%);
   }
 
   .tab-pill-title {
@@ -3593,12 +3614,13 @@
 
   .main-chrome :global(.glass-top-pill) {
     height: 30px;
-    padding: 0 12px;
+    padding: 0 13px;
     border-radius: 999px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: var(--text-secondary);
-    gap: 4px;
+    gap: 5px;
   }
 
   .main-chrome :global(.glass-top-pill:hover) {
@@ -3637,13 +3659,14 @@
 
   .more-item {
     width: 100%;
-    padding: 6.5px 10px;
+    padding: 7px 10px;
     border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-primary);
     text-align: left;
   }
@@ -3653,7 +3676,8 @@
   }
 
   .more-kbd {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
   }
 
@@ -3663,12 +3687,13 @@
     left: 50%;
     transform: translateX(-50%);
     width: min(680px, calc(100% - 48px));
-    padding: 8px 14px;
+    padding: 9px 14px;
     border-radius: 12px;
     background: var(--bg-error);
     border: 1px solid var(--red-border);
     color: var(--red);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3730,10 +3755,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
+    padding: 5px 12px;
     border-radius: 999px;
     color: var(--text-muted);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .draft-dir-link:hover {
@@ -3764,13 +3790,14 @@
 
   .engine-opt {
     position: relative;
-    height: 34px;
-    padding: 0 15px;
+    height: 36px;
+    padding: 0 16px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: var(--text-muted);
     transition: color 180ms ease;
@@ -3813,11 +3840,12 @@
   }
 
   .draft-chip {
-    padding: 6px 12px;
+    padding: 7px 14px;
     border-radius: 999px;
     background: var(--bg-surface);
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -3870,12 +3898,13 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 9px;
+    padding: 3px 10px;
     border-radius: 999px;
     background: var(--glass-fallback-bg);
     border: 1px solid var(--border-strong);
     color: var(--text-secondary);
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
   }
 
   .att-remove {
@@ -3903,15 +3932,15 @@
 
   .composer-input {
     width: 100%;
-    height: 24px;
-    max-height: 176px;
+    height: 26px;
+    max-height: 184px;
     resize: none;
     border: none;
     outline: none;
     background: transparent;
     color: var(--text-primary);
     font-size: var(--fs-body);
-    line-height: 24px;
+    line-height: var(--lh-body);
     letter-spacing: var(--ls-body);
     padding: 0 2px;
     transition: height 180ms var(--ease-spring-crisp);
@@ -3953,13 +3982,14 @@
   }
 
   .dir-chip {
-    height: 27px;
-    padding: 0 9px;
+    height: 30px;
+    padding: 0 10px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-size: var(--fs-xs);
+    gap: 5px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-muted);
     white-space: nowrap;
   }
@@ -3974,13 +4004,14 @@
   }
 
   .cli-select-btn {
-    height: 28px;
-    padding: 0 10px;
+    height: 30px;
+    padding: 0 11px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: var(--fs-xs);
+    gap: 6px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-primary);
     white-space: nowrap;
   }
@@ -4023,7 +4054,7 @@
   }
 
   .cfg-popover-wrap :global(.cfg-popover) {
-    width: 256px;
+    width: 276px;
     padding: 6px;
     border-radius: 16px;
     overflow: hidden;
@@ -4037,14 +4068,15 @@
 
   .cfg-row {
     width: 100%;
-    height: 34px;
+    height: 36px;
     padding: 0 10px;
     border-radius: 9px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-primary);
     text-align: left;
     cursor: pointer;
@@ -4089,7 +4121,7 @@
 
   .cfg-back {
     width: 100%;
-    height: 31px;
+    height: 34px;
     padding: 0 8px;
     margin-bottom: 3px;
     border-radius: 8px;
@@ -4097,7 +4129,8 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: var(--text-muted);
     text-align: left;
@@ -4112,20 +4145,21 @@
     display: flex;
     flex-direction: column;
     gap: 1.5px;
-    max-height: 236px;
+    max-height: 248px;
     overflow-y: auto;
   }
 
   .cfg-opt {
     width: 100%;
-    height: 32px;
+    height: 34px;
     padding: 0 10px;
     border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-primary);
     text-align: left;
   }
@@ -4164,14 +4198,15 @@
   }
 
   .cli-mb {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
   }
 
   /* Tinted Liquid Glass Send / Stop Action Orb */
   .pill-right :global(.pill-send) {
-    width: 31px;
-    height: 31px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: var(--send-bg);
     color: var(--send-fg);
@@ -4190,7 +4225,7 @@
 
   .pill-right :global(.pill-stop) {
     background: var(--red-solid);
-    color: #ffffff;
+    color: var(--on-solid);
   }
 
   .pill-right :global(.pill-stop:hover) {
@@ -4212,13 +4247,15 @@
 
   .slash-item {
     width: 100%;
-    padding: 7px 10px;
+    padding: 8px 10px;
     border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 10px;
     text-align: left;
     color: var(--text-primary);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .slash-item:hover,
@@ -4229,11 +4266,12 @@
   .slash-cmd {
     font-weight: 600;
     color: var(--text-primary);
-    min-width: 84px;
+    min-width: 92px;
   }
 
   .slash-desc {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-secondary);
   }
 
@@ -4250,7 +4288,8 @@
   .zoom-hud-wrap :global(.zoom-hud) {
     padding: 6px 14px;
     border-radius: 999px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     font-weight: 500;
     color: var(--text-primary);
   }
@@ -4268,7 +4307,7 @@
   }
 
   .palette-sheet {
-    width: min(540px, calc(100% - 32px));
+    width: min(560px, calc(100% - 32px));
   }
 
   .palette-sheet :global(.palette-box) {
@@ -4298,6 +4337,7 @@
     background: transparent;
     color: var(--text-primary);
     font-size: var(--fs-body);
+    line-height: var(--lh-body);
     outline: none;
   }
 
@@ -4306,19 +4346,20 @@
   }
 
   .palette-list {
-    max-height: 340px;
+    max-height: 360px;
     overflow-y: auto;
     padding: 6px;
     display: flex;
     flex-direction: column;
-    gap: 1.5px;
+    gap: 2px;
   }
 
   .palette-empty {
     padding: 20px;
     text-align: center;
     color: var(--text-muted);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .palette-item {
@@ -4330,7 +4371,8 @@
     gap: 10px;
     text-align: left;
     color: var(--text-primary);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .palette-item:hover,
@@ -4339,8 +4381,9 @@
   }
 
   .palette-tag {
-    font-size: var(--fs-2xs);
-    padding: 1.5px 6.5px;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    padding: 2px 7px;
     border-radius: 5px;
     background: var(--bg-surface);
     color: var(--text-muted);
@@ -4356,7 +4399,8 @@
   }
 
   .palette-meta {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
     flex-shrink: 0;
   }

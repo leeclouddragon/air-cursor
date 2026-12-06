@@ -71,12 +71,12 @@
   });
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_tabindex -->
+<!-- svelte-ignore a11y_no_static_element_interactions, a11y_no_noninteractive_tabindex -->
 <div
   data-glass-host=""
   class="lg-card lg-shadow-{shadow} {className}"
   {role}
-  {tabindex}
+  tabindex={role ? tabindex : undefined}
   aria-label={ariaLabel}
   {onclick}
   {onkeydown}

@@ -166,18 +166,31 @@ export function getColumns(width: number): number {
 }
 \`\`\`
 
-> Click **Preview ↗** above or open [http://localhost:5173](http://localhost:5173) to inspect the live page.`,
+> Inspect [PricingGrid.svelte](/Users/demo/Projects/landing-v2/src/components/PricingGrid.svelte:42) or open [http://localhost:5173](http://localhost:5173) to verify the live page.`,
       tools: [
         {
+          tool_id: 'tool-0',
+          action_label: 'Read src/components/PricingGrid.svelte',
+          status: 'done',
+          tail_lines: ['148 lines read'],
+          log_file_path: '~/.air-cursor/logs/task-1/tool-0.log',
+        },
+        {
           tool_id: 'tool-1',
-          action_label: 'Updated pricing grid & responsive tokens (2 files)',
+          action_label: 'Edit src/components/PricingGrid.svelte, src/styles/tokens.css',
           status: 'done',
           tail_lines: [
-            'Updated src/components/PricingGrid.svelte',
-            'Updated src/styles/tokens.css',
-            'vite build check passed in 340ms',
+            'Updated src/components/PricingGrid.svelte (+22 -9)',
+            'Updated src/styles/tokens.css (+6 -2)',
           ],
           log_file_path: '~/.air-cursor/logs/task-1/tool-1.log',
+        },
+        {
+          tool_id: 'tool-2',
+          action_label: '$ bun run build',
+          status: 'done',
+          tail_lines: ['vite build passed in 340ms (0 warnings)'],
+          log_file_path: '~/.air-cursor/logs/task-1/tool-2.log',
         },
       ],
       turn_summary: {
@@ -285,7 +298,7 @@ export const mockEngine = {
     const cli = CLI_CATALOG.find((c) => c.cli_type === cli_type);
     const summary: TaskSummary = {
       task_id: id,
-      title: title?.trim() || `${folder} Task`,
+      title: title?.trim() || folder,
       project_dir: project_dir.trim() || '~/Projects/app',
       cli_type,
       status: 'idle',

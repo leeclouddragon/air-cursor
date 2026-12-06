@@ -119,6 +119,12 @@ impl StorageEngine {
                 )
                 .map_err(err)?;
         }
+        if user_ver < 3 {
+            backfill_placeholder_titles(&migration).map_err(err)?;
+            migration
+                .execute_batch("PRAGMA user_version=3;")
+                .map_err(err)?;
+        }
         migration.commit().map_err(err)?;
         // A restarted app has no in-flight children.
         db.execute(
@@ -222,7 +228,7 @@ impl StorageEngine {
             let folder = Path::new(&dir).file_name().and_then(|s|s.to_str()).unwrap_or("project");
             let auto_title = title.as_deref().is_none_or(|s|s.trim().is_empty());
             let title = title.map(|s|s.trim().to_owned()).filter(|s|!s.is_empty())
-                .unwrap_or_else(||format!("{folder} Task"));
+                .unwrap_or_else(|| folder.to_owned());
             // Preserve the public task-{hex} format. Its numeric suffix is the
             // stable exclusive cursor, including for tasks created in the same ms.
             db.query_row(
@@ -284,6 +290,17 @@ impl StorageEngine {
         if !path.is_absolute() {
             return Err("需要绝对路径".into());
         }
+        let cleaned_buf;
+        let path = if !path.exists() {
+            if let Some(stripped) = strip_line_col_suffix(path) {
+                cleaned_buf = stripped;
+                &cleaned_buf
+            } else {
+                path
+            }
+        } else {
+            path
+        };
         let target = path.canonicalize().map_err(err)?;
         let log_root = self
             .logs
@@ -390,10 +407,13 @@ impl StorageEngine {
             db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,seq+1,format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now])?;
             db.execute("UPDATE tasks SET status=?,updated=?,rollback=rollback OR ? WHERE id=?",params![json(&TaskStatus::Running)?,now,snapshot,task])?;
             let auto_title = if seq==1 && !text.trim().is_empty() {
-                let title:String=text.trim().graphemes(true).take(20)
-                    .map(|g| if g.chars().all(char::is_whitespace) {" "} else {g}).collect();
-                let updated=db.execute("UPDATE tasks SET title=?,auto_title=0 WHERE id=? AND auto_title=1",params![title,task])?;
-                (updated==1).then_some(title)
+                let title = distill_session_title(&text);
+                if !title.is_empty() {
+                    let updated=db.execute("UPDATE tasks SET title=?,auto_title=0 WHERE id=? AND auto_title=1",params![title,task])?;
+                    (updated==1).then_some(title)
+                } else {
+                    None
+                }
             }else{None};
             Ok((ChatItem{id,seq,role:MessageRole::User,text,thinking:None,attachments,tools:None,approval:None,turn_summary:None,created_at:now},auto_title))
         })
@@ -539,6 +559,245 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
     })
 }
 
+fn strip_line_col_suffix(path: &Path) -> Option<PathBuf> {
+    let raw = path.to_str()?;
+    let trimmed = raw.split('#').next().unwrap_or(raw);
+    let mut candidate = trimmed;
+    for _ in 0..2 {
+        let Some((head, tail)) = candidate.rsplit_once(':') else {
+            break;
+        };
+        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            candidate = head;
+        } else {
+            break;
+        }
+    }
+    if candidate != raw {
+        Some(PathBuf::from(candidate))
+    } else {
+        None
+    }
+}
+
+fn is_placeholder_title(title: &str, dir: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let folder = Path::new(dir)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    if folder.is_empty() {
+        return false;
+    }
+    t.eq_ignore_ascii_case(folder)
+        || t == format!("{folder} 任务")
+        || t.eq_ignore_ascii_case(&format!("{folder} Task"))
+        || t == "新任务"
+        || t.eq_ignore_ascii_case("New Task")
+}
+
+/// Strip markdown links `[label](url)` -> `label` and formatting noise for clean titles/summaries.
+pub(crate) fn strip_markdown_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let close_idx = i + 1 + close_br;
+                if close_idx + 1 < chars.len() && chars[close_idx + 1] == '(' {
+                    if let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')') {
+                        for &c in &chars[i + 1..close_idx] {
+                            out.push(c);
+                        }
+                        i = close_idx + 2 + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let c = chars[i];
+        if c != '*' && c != '`' && c != '~' {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn grapheme_cols(g: &str) -> usize {
+    if g.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+/// Distill a concise, scannable, human-distinguishable session title from the first user prompt.
+/// Display-width bounded to 40 columns (20 CJK/emoji graphemes or ~38 ASCII chars).
+pub(crate) fn distill_session_title(raw: &str) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("```") && !line.starts_with('@'))
+        .unwrap_or_else(|| raw.trim());
+
+    let stripped = strip_markdown_inline(first_line);
+    let clean = stripped
+        .trim_start_matches(|c: char| {
+            c == '#' || c == '>' || c == '-' || c == '•' || c.is_whitespace()
+        })
+        .trim();
+
+    let mut collapsed = String::with_capacity(clean.len());
+    let mut prev_ws = false;
+    for g in clean.graphemes(true) {
+        if g.chars().all(char::is_whitespace) {
+            if !prev_ws {
+                collapsed.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            collapsed.push_str(g);
+            prev_ws = false;
+        }
+    }
+    let mut text = collapsed.trim();
+
+    const FILLERS: &[&str] = &[
+        "请帮我", "请你帮我", "帮我", "请你", "能不能帮我", "能不能", "麻烦帮我", "麻烦",
+        "我想让你", "我想", "请问", "可以帮我",
+        "Please help me ", "Please ", "Can you please ", "Can you ", "Could you ",
+        "Help me ", "I want you to ", "I need you to ", "I'd like you to ",
+    ];
+    let mut stripped_filler = false;
+    for prefix in FILLERS {
+        let rest = if prefix.is_ascii() {
+            text.get(..prefix.len())
+                .filter(|head| head.eq_ignore_ascii_case(prefix))
+                .map(|_| &text[prefix.len()..])
+        } else {
+            text.strip_prefix(prefix)
+        };
+        if let Some(after) = rest.map(str::trim) {
+            if after.graphemes(true).count() >= 5 {
+                text = after;
+                stripped_filler = true;
+                break;
+            }
+        }
+    }
+
+    for sep in ['。', '？', '！', '\n'] {
+        if let Some((head, _)) = text.split_once(sep) {
+            let h = head.trim();
+            if h.graphemes(true).count() >= 6 {
+                text = h;
+                break;
+            }
+        }
+    }
+    for sep in [". ", "? ", "! "] {
+        if let Some((head, _)) = text.split_once(sep) {
+            let h = head.trim();
+            if h.graphemes(true).count() >= 10 {
+                text = h;
+                break;
+            }
+        }
+    }
+
+    text = text.trim_end_matches(['。', '.', '，', ',', '：', ':', ';', '；']);
+    if text.is_empty() {
+        return String::new();
+    }
+
+    const MAX_COLS: usize = 40;
+    let total_cols: usize = text.graphemes(true).map(grapheme_cols).sum();
+    if total_cols > MAX_COLS {
+        // Prefer breaking cleanly at a clause comma rather than mid-word in Chinese/English
+        for sep in ['，', ','] {
+            if let Some((head, _)) = text.split_once(sep) {
+                let h = head.trim();
+                let h_cols: usize = h.graphemes(true).map(grapheme_cols).sum();
+                if (12..=MAX_COLS).contains(&h_cols) {
+                    text = h;
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let mut cols = 0usize;
+    let mut truncated = false;
+    for g in text.graphemes(true) {
+        let w = grapheme_cols(g);
+        if cols + w > MAX_COLS {
+            truncated = true;
+            break;
+        }
+        out.push_str(g);
+        cols += w;
+    }
+
+    if truncated && out.is_ascii() {
+        if let Some((head, _)) = out.rsplit_once(' ') {
+            if head.len() >= 18 {
+                out = head.trim_end().to_owned();
+            }
+        }
+    }
+
+    let mut final_title = out.trim().to_owned();
+    if stripped_filler {
+        let mut chars = final_title.chars();
+        if let Some(first) = chars.next() {
+            if first.is_ascii_lowercase() {
+                final_title = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+            }
+        }
+    }
+    final_title
+}
+
+fn backfill_placeholder_titles(db: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = db.prepare("SELECT id, title, dir, auto_title, summary FROM tasks")?;
+    let rows: Vec<(String, String, String, i64, Option<String>)> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+
+    let mut first_user = db.prepare(
+        "SELECT text FROM messages WHERE task=?1 AND role='\"user\"' AND trim(text) != '' ORDER BY seq ASC LIMIT 1",
+    )?;
+    let mut update = db.prepare("UPDATE tasks SET title=?1, auto_title=0 WHERE id=?2")?;
+
+    for (id, title, dir, auto_title, summary) in rows {
+        if auto_title == 0 && !is_placeholder_title(&title, &dir) {
+            continue;
+        }
+        let prompt: Option<String> = first_user.query_row([&id], |r| r.get(0)).optional()?;
+        let source = prompt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(summary.as_deref());
+        if let Some(src) = source {
+            let distilled = distill_session_title(src);
+            if !distilled.is_empty() && !is_placeholder_title(&distilled, &dir) {
+                update.execute(params![distilled, id])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +870,21 @@ mod tests {
             .unwrap();
         assert_eq!(db.local_path(&log).unwrap(), log);
         assert_eq!(db.local_path(&project).unwrap(), project);
+        let code_file = project.join("checkpoint.rs");
+        fs::write(&code_file, "fn main() {}\n").unwrap();
+        assert_eq!(
+            db.local_path(&PathBuf::from(format!("{}:352", code_file.display())))
+                .unwrap(),
+            code_file
+        );
+        assert_eq!(
+            db.local_path(&PathBuf::from(format!("{}:352:12", code_file.display())))
+                .unwrap(),
+            code_file
+        );
+        assert!(db
+            .local_path(&PathBuf::from(format!("{}:352", outside.display())))
+            .is_err());
         std::os::unix::fs::symlink(&outside, project.join("link")).unwrap();
         std::os::unix::fs::symlink(&outside, db.logs.join("link")).unwrap();
         for denied in [
@@ -670,5 +944,66 @@ mod tests {
             .get_messages(&task.task_id, page.next_cursor, 80)
             .unwrap();
         assert_eq!(older.items.last().unwrap().seq, 4920);
+    }
+
+    #[test]
+    fn distill_title_and_v3_backfill_upgrade_placeholder_sessions() {
+        assert_eq!(
+            distill_session_title("请帮我把「退回这轮」改成只撤销本轮改动，顺便检查一下边界。"),
+            "把「退回这轮」改成只撤销本轮改动"
+        );
+        assert_eq!(
+            distill_session_title("Please fix the [CSV export](/tmp/export.ts:42) encoding bug. Thanks!"),
+            "Fix the CSV export encoding bug"
+        );
+        assert_eq!(
+            distill_session_title("## Add keyboard shortcut for sidebar toggle"),
+            "Add keyboard shortcut for sidebar toggle"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v2.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE messages ADD COLUMN thinking TEXT;
+            ALTER TABLE tasks ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE tasks ADD COLUMN model TEXT;
+            ALTER TABLE tasks ADD COLUMN effort TEXT;
+            ALTER TABLE tasks ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version=2;",
+        )
+        .unwrap();
+        // Legacy placeholder tasks: folder name, `{folder} 任务`, and a manual custom title
+        conn.execute(
+            "INSERT INTO tasks (id,title,dir,cli,status,updated,auto_title) VALUES ('t1','air-cursor','/tmp/air-cursor',?,?,1,0)",
+            params![json(&CliType::Codex).unwrap(), json(&TaskStatus::Idle).unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id,title,dir,cli,status,updated,auto_title) VALUES ('t2','codebase 任务','/tmp/codebase',?,?,2,0)",
+            params![json(&CliType::Claude).unwrap(), json(&TaskStatus::Idle).unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id,title,dir,cli,status,updated,auto_title) VALUES ('t3','Custom Manual Name','/tmp/air-cursor',?,?,3,0)",
+            params![json(&CliType::Agy).unwrap(), json(&TaskStatus::Idle).unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO messages (task,seq,id,role,text,created) VALUES ('t1',1,'m1',?,'帮我优化侧栏字号对齐并清理报错',1)",
+            params![json(&MessageRole::User).unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO messages (task,seq,id,role,text,created) VALUES ('t2',1,'m2',?,'Can you audit memory leaks in the worker pool?',2)",
+            params![json(&MessageRole::User).unwrap()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO messages (task,seq,id,role,text,created) VALUES ('t3',1,'m3',?,'This prompt must not overwrite manual title',3)",
+            params![json(&MessageRole::User).unwrap()],
+        ).unwrap();
+        drop(conn);
+
+        let db = StorageEngine::open(&path).unwrap();
+        assert_eq!(db.get_task("t1").unwrap().title, "优化侧栏字号对齐并清理报错");
+        assert_eq!(db.get_task("t2").unwrap().title, "Audit memory leaks in the worker pool?");
+        assert_eq!(db.get_task("t3").unwrap().title, "Custom Manual Name");
     }
 }

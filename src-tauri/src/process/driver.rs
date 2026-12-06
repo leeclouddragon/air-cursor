@@ -356,19 +356,16 @@ impl Driver {
             });
             self.status(TaskStatus::Error);
         } else {
+            let preview_url = extract_preview_url(&turn.last_text);
             let summary = TurnSummaryCard {
                 changed_files: turn
                     .changed
                     .into_iter()
                     .map(ChangedFile::without_counts)
                     .collect(),
-                plain_summary: if turn.last_text.trim().is_empty() {
-                    "本轮已结束".into()
-                } else {
-                    turn.last_text.trim().to_owned()
-                },
+                plain_summary: extract_plain_summary(&turn.last_text),
                 snapshot_id: turn.snapshot,
-                preview_url: None,
+                preview_url,
             };
             self.emit(TaskStreamPayload::TurnCompleted {
                 message_id: turn.message,
@@ -676,9 +673,10 @@ impl Driver {
                         } else {
                             ToolRunStatus::Done
                         };
+                        let label = format_codex_tool_label(&i, &self.task.project_dir);
                         self.tool(
                             &i.id,
-                            i.command.as_deref().or(i.tool.as_deref()).or(Some(&i.kind)),
+                            Some(&label),
                             status,
                             i.aggregated_output.as_deref(),
                             true,
@@ -814,7 +812,12 @@ impl Driver {
                             }
                         }
                         "tool_use" => {
-                            self.tool(&b.id, Some(&b.name), ToolRunStatus::Running, None, false)?
+                            let label = format_claude_tool_label(
+                                &b.name,
+                                b.input,
+                                &self.task.project_dir,
+                            );
+                            self.tool(&b.id, Some(&label), ToolRunStatus::Running, None, false)?
                         }
                         "tool_result" => {
                             let status = if b.is_error {
@@ -912,7 +915,17 @@ impl Driver {
                                 Some("failed") => ToolRunStatus::Failed,
                                 _ => ToolRunStatus::Running,
                             };
-                            self.tool(&u.tool_call_id, u.title.as_deref(), status, None, false)?;
+                            let clean_title = u
+                                .title
+                                .as_deref()
+                                .map(|t| trim_project_prefix(t, &self.task.project_dir));
+                            self.tool(
+                                &u.tool_call_id,
+                                clean_title.as_deref(),
+                                status,
+                                None,
+                                false,
+                            )?;
                             if let Some(raw) = u.content {
                                 for b in parse::<Vec<Block>>(Some(raw))? {
                                     if let Some(inner) = b.content {
@@ -963,4 +976,167 @@ impl Driver {
         }
         Ok(())
     }
+}
+
+fn trim_project_prefix(raw: &str, project_dir: &str) -> String {
+    let trimmed = raw.trim();
+    if project_dir.is_empty() {
+        return trimmed.to_owned();
+    }
+    let with_slash = if project_dir.ends_with('/') {
+        project_dir.to_owned()
+    } else {
+        format!("{project_dir}/")
+    };
+    trimmed.replace(&with_slash, "")
+}
+
+fn unwrap_shell_command(raw: &str, project_dir: &str) -> String {
+    let mut s = raw.trim();
+    for prefix in [
+        "/bin/zsh -lc ",
+        "/bin/bash -lc ",
+        "zsh -lc ",
+        "bash -lc ",
+        "/bin/sh -c ",
+        "sh -c ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+            if (s.starts_with('\'') && s.ends_with('\''))
+                || (s.starts_with('"') && s.ends_with('"'))
+            {
+                s = &s[1..s.len() - 1];
+            }
+            break;
+        }
+    }
+    let clean = trim_project_prefix(s, project_dir);
+    let single_line = clean.lines().next().unwrap_or(&clean).trim();
+    truncate_chars(single_line, 88)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_codex_tool_label(item: &Item<'_>, project_dir: &str) -> String {
+    match item.kind.as_ref() {
+        "commandExecution" => {
+            if let Some(cmd) = item.command.as_deref().filter(|s| !s.trim().is_empty()) {
+                format!("$ {}", unwrap_shell_command(cmd, project_dir))
+            } else {
+                "Run command".into()
+            }
+        }
+        "fileChange" => {
+            if !item.changes.is_empty() {
+                let names: Vec<String> = item
+                    .changes
+                    .iter()
+                    .take(3)
+                    .map(|c| trim_project_prefix(&c.path, project_dir))
+                    .collect();
+                let suffix = if item.changes.len() > 3 {
+                    format!(" +{}", item.changes.len() - 3)
+                } else {
+                    String::new()
+                };
+                format!("Edit {}{}", names.join(", "), suffix)
+            } else {
+                "Edit files".into()
+            }
+        }
+        "webSearch" => {
+            if let Some(q) = item.command.as_deref().or(item.tool.as_deref()) {
+                format!("Search web {}", truncate_chars(q.trim(), 72))
+            } else {
+                "Web search".into()
+            }
+        }
+        _ => item
+            .command
+            .as_deref()
+            .or(item.tool.as_deref())
+            .map(|s| trim_project_prefix(s, project_dir))
+            .unwrap_or_else(|| item.kind.to_string()),
+    }
+}
+
+fn format_claude_tool_label(name: &str, raw_input: Raw<'_>, project_dir: &str) -> String {
+    let val: Option<Value> = raw_input.and_then(|r| serde_json::from_str(r.get()).ok());
+    let str_field = |keys: &[&str]| -> Option<String> {
+        let obj = val.as_ref()?.as_object()?;
+        for k in keys {
+            if let Some(s) = obj.get(*k).and_then(Value::as_str).map(str::trim) {
+                if !s.is_empty() {
+                    return Some(s.to_owned());
+                }
+            }
+        }
+        None
+    };
+
+    match name {
+        "Bash" => str_field(&["command"])
+            .map(|c| format!("$ {}", unwrap_shell_command(&c, project_dir)))
+            .unwrap_or_else(|| "Run command".into()),
+        "Read" | "View" => str_field(&["file_path", "path"])
+            .map(|p| format!("Read {}", trim_project_prefix(&p, project_dir)))
+            .unwrap_or_else(|| "Read file".into()),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => str_field(&["file_path", "path"])
+            .map(|p| format!("Edit {}", trim_project_prefix(&p, project_dir)))
+            .unwrap_or_else(|| format!("{name} file")),
+        "Grep" | "Glob" => str_field(&["pattern", "query"])
+            .map(|p| format!("Search {}", truncate_chars(&p, 64)))
+            .unwrap_or_else(|| "Search codebase".into()),
+        "WebSearch" | "WebFetch" => str_field(&["query", "url"])
+            .map(|q| format!("Web {}", truncate_chars(&q, 64)))
+            .unwrap_or_else(|| name.to_owned()),
+        _ => {
+            if let Some(arg) = str_field(&["file_path", "path", "command", "query", "pattern"]) {
+                format!("{name} {}", truncate_chars(&trim_project_prefix(&arg, project_dir), 64))
+            } else {
+                name.to_owned()
+            }
+        }
+    }
+}
+
+fn extract_plain_summary(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("```"))
+        .unwrap_or("");
+    if first.is_empty() {
+        return String::new();
+    }
+    let stripped = crate::storage::strip_markdown_inline(first);
+    let clean = stripped
+        .trim_start_matches(|c: char| c == '#' || c == '>' || c == '-' || c.is_whitespace())
+        .trim();
+    truncate_chars(clean, 120)
+}
+
+fn extract_preview_url(text: &str) -> Option<String> {
+    for token in text.split_whitespace() {
+        let cleaned = token
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '`' | '"' | '\'' | ',' | '.' | '。' | ';'));
+        if cleaned.starts_with("http://localhost:")
+            || cleaned.starts_with("http://127.0.0.1:")
+            || cleaned.starts_with("https://localhost:")
+        {
+            return Some(cleaned.to_owned());
+        }
+    }
+    None
 }

@@ -95,11 +95,7 @@
   }
 
   .cli-svg-claude {
-    color: #d97757;
-  }
-
-  :global(:root[data-theme='dark']) .cli-svg-claude {
-    color: #e68868;
+    color: var(--brand-claude);
   }
 
   .cli-svg-other {

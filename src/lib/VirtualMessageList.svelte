@@ -1,15 +1,22 @@
 <script lang="ts">
-  // 90/100 克制优雅消息流：120Hz 阻尼弹簧滚动 + 零抖动虚拟滚动锚定 + 液态玻璃浮动微控件 + 平滑折叠轨
+  // 95/100 Restrained macOS Agent Conversation Stream:
+  // - 120Hz damped spring scrolling & rock-steady virtualized scroll anchoring
+  // - Categorized Codex / Claude Code / Agy CLI execution traces with live step status
+  // - Clean compact Changed-Files & Checkpoint bar (never duplicates prose markdown)
   import { onDestroy, onMount, tick } from 'svelte';
+  import CliIcon from './CliIcon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
-  import { i18n } from './i18n.svelte';
+  import { i18n, type StepCounts } from './i18n.svelte';
   import { GlassButton, GlassSwap } from './liquid-glass';
   import { createSpringScroll, macosPop, macosSlide } from './motion';
-  import type { ChatItem, ToolActivityCard } from './types';
+  import type { ChatItem, CliType, FileChange, ToolActivityCard } from './types';
 
   interface Props {
     items: ChatItem[];
     taskId?: string;
+    cliType?: CliType;
+    cliName?: string;
+    modelLabel?: string;
     hasOlder: boolean;
     taskTitle?: string;
     projectDir?: string;
@@ -29,6 +36,9 @@
   let {
     items,
     taskId = '',
+    cliType,
+    cliName = '',
+    modelLabel = '',
     hasOlder,
     taskTitle = '',
     projectDir = '',
@@ -46,6 +56,8 @@
   }: Props = $props();
 
   const OVERSCAN = 6;
+
+  type ToolKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'other';
 
   let viewportEl: HTMLDivElement | undefined = $state();
   let scrollTop = $state(0);
@@ -80,14 +92,105 @@
     }
   );
 
+  function classifyTool(label: string): ToolKind {
+    const t = label.trim();
+    const lower = t.toLowerCase();
+    if (
+      t.startsWith('$ ') ||
+      lower.startsWith('run ') ||
+      lower.startsWith('bash') ||
+      lower.startsWith('exec ') ||
+      lower.startsWith('shell')
+    ) {
+      return 'shell';
+    }
+    if (
+      lower.startsWith('edit ') ||
+      lower.startsWith('edited ') ||
+      lower.startsWith('write ') ||
+      lower.startsWith('updated ') ||
+      lower.startsWith('patch ') ||
+      lower.startsWith('create ') ||
+      lower.startsWith('delete ') ||
+      t.startsWith('修改') ||
+      t.startsWith('更新') ||
+      t.startsWith('通过 ')
+    ) {
+      return 'edit';
+    }
+    if (
+      lower.startsWith('read ') ||
+      lower.startsWith('inspect ') ||
+      lower.startsWith('view ') ||
+      lower.startsWith('open ') ||
+      t.startsWith('读取')
+    ) {
+      return 'read';
+    }
+    if (
+      lower.startsWith('search ') ||
+      lower.startsWith('grep ') ||
+      lower.startsWith('glob ') ||
+      lower.startsWith('find ') ||
+      lower.startsWith('list ') ||
+      t.startsWith('搜索')
+    ) {
+      return 'search';
+    }
+    if (
+      lower.startsWith('web ') ||
+      lower.startsWith('fetch ') ||
+      lower.startsWith('browse ')
+    ) {
+      return 'web';
+    }
+    return 'other';
+  }
+
+  function displayToolLabel(label: string, kind: ToolKind): string {
+    const trimmed = label.trim();
+    if (kind === 'shell' && trimmed.startsWith('$ ')) {
+      return trimmed.slice(2);
+    }
+    return trimmed;
+  }
+
+  function totalDiffStats(files: FileChange[]): { additions: number; deletions: number; hasStats: boolean } {
+    let additions = 0;
+    let deletions = 0;
+    let hasStats = false;
+    for (const f of files) {
+      if (f.additions !== null) {
+        additions += f.additions;
+        hasStats = true;
+      }
+      if (f.deletions !== null) {
+        deletions += f.deletions;
+        hasStats = true;
+      }
+    }
+    return { additions, deletions, hasStats };
+  }
+
+  function resolveProjectFile(filePath: string): string {
+    if (filePath.startsWith('/') || filePath.startsWith('~/') || !projectDir) {
+      return filePath;
+    }
+    return `${projectDir.replace(/\/+$/, '')}/${filePath.replace(/^\/+/, '')}`;
+  }
+
   function estimateRowHeight(item: ChatItem): number {
-    const lines = Math.max(1, Math.ceil((item.text?.length ?? 0) / 72));
-    const base = item.role === 'user' ? 68 : 76;
-    const textH = Math.min(480, lines * 25);
-    const toolH = item.tools?.length ? 40 : 0;
-    const thinkH = item.thinking ? 34 : 0;
-    const appH = item.approval ? 130 : 0;
-    const sumH = item.turn_summary ? 86 : 0;
+    const lines = Math.max(1, Math.ceil((item.text?.length ?? 0) / 68));
+    const base = item.role === 'user' ? 72 : 80;
+    const textH = Math.min(500, lines * 26);
+    const toolH = item.tools?.length ? 42 : 0;
+    const thinkH = item.thinking ? 36 : 0;
+    const appH = item.approval ? 136 : 0;
+    const hasSummaryCard = Boolean(
+      item.turn_summary &&
+        (item.turn_summary.changed_files.length > 0 || item.turn_summary.preview_url)
+    );
+    const sumH = hasSummaryCard ? 54 : 0;
     return base + textH + toolH + thinkH + appH + sumH;
   }
 
@@ -133,8 +236,6 @@
 
         const prev = measuredHeights.get(id);
         if (prev !== h) {
-          // Scroll anchor compensation: if an item above the visible top edge changes height
-          // while the user is reading history (not stuck to bottom), keep viewport rock-steady.
           if (!stickToBottom && !springScroll.isActive) {
             const idx = idToIndex.get(id);
             if (idx !== undefined) {
@@ -269,7 +370,7 @@
     onMountedCountChange?.(visibleItems.length);
   });
 
-  // Reset scroll & seen baseline cleanly when switching tasks
+  // Reset scroll & seen baseline cleanly when switching threads
   $effect(() => {
     const tid = taskId;
     if (tid !== lastTaskId) {
@@ -299,7 +400,6 @@
     void lastThinkLen;
     void lastToolsLen;
 
-    // Mark only tail additions (1-2 new items) as live-entering
     if (len > 0 && seenIds.size > 0) {
       const added: string[] = [];
       for (let i = Math.max(0, len - 3); i < len; i++) {
@@ -434,7 +534,7 @@
 
   function formatDateStamp(ts: number): string {
     try {
-      return new Intl.DateTimeFormat('en-US', {
+      return new Intl.DateTimeFormat(i18n.locale === 'zh' ? 'zh-CN' : 'en-US', {
         month: 'short',
         day: 'numeric',
         hour: 'numeric',
@@ -448,9 +548,22 @@
   function groupSummary(tools: ToolActivityCard[]): string {
     const running = tools.find((t) => t.status === 'running');
     if (running) return running.action_label;
-    const failed = tools.filter((t) => t.status === 'failed').length;
     if (tools.length === 1) return tools[0].action_label;
-    return i18n.t.stepsRunning(tools.length, failed);
+    const counts: StepCounts = {
+      read: 0,
+      edit: 0,
+      shell: 0,
+      search: 0,
+      web: 0,
+      other: 0,
+      total: tools.length,
+      failed: 0,
+    };
+    for (const tool of tools) {
+      if (tool.status === 'failed') counts.failed += 1;
+      counts[classifyTool(tool.action_label)] += 1;
+    }
+    return i18n.t.summarizeSteps(counts);
   }
 
   function normalizeThinking(raw: string): string {
@@ -464,6 +577,35 @@
   }
 </script>
 
+{#snippet toolKindIcon(kind: ToolKind)}
+  {#if kind === 'shell'}
+    <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+      <path d="M2.8 4.2L5.6 7L2.8 9.8M6.8 9.8h4.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  {:else if kind === 'edit'}
+    <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+      <path d="M9.7 2.4l1.9 1.9-6.4 6.4-2.4.6.6-2.4 6.3-6.5z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+    </svg>
+  {:else if kind === 'read'}
+    <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+      <path d="M3.2 2.2h4.7l2.9 2.9v6.7a.8.8 0 0 1-.8.8H3.2a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+      <path d="M7.7 2.3v2.9h2.9" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+    </svg>
+  {:else if kind === 'search'}
+    <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+      <circle cx="6.2" cy="6.2" r="3.6" stroke="currentColor" stroke-width="1.25" />
+      <path d="M9 9l2.6 2.6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+    </svg>
+  {:else if kind === 'web'}
+    <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.2" />
+      <path d="M2.4 7h9.2M7 2.2c1.4 1.3 2.1 3 2.1 4.8S8.4 10.5 7 11.8C5.6 10.5 4.9 8.8 4.9 7S5.6 3.5 7 2.2z" stroke="currentColor" stroke-width="1.15" />
+    </svg>
+  {:else}
+    <span class="rail-dot-inner"></span>
+  {/if}
+{/snippet}
+
 <div class="stream-host">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -474,13 +616,24 @@
     ontouchstart={handleUserScrollIntent}
   >
     <div class="stream-col">
-      <!-- Restrained Codex/Cursor-style quiet thread meta line (Less is More) -->
+      <!-- Whisper-quiet Codex/Cursor thread metadata stamp -->
       {#if hasOlder}
         <div class="older-bar">
           <button class="btn-older" onclick={onLoadOlder}>{i18n.t.loadEarlier}</button>
         </div>
       {:else if items.length > 0}
         <div class="thread-stamp">
+          {#if cliType}
+            <span class="stamp-agent">
+              <CliIcon type={cliType} size={12.5} />
+              <span>{cliName || cliType}</span>
+            </span>
+            {#if modelLabel}
+              <span class="stamp-dot" aria-hidden="true">·</span>
+              <span>{modelLabel}</span>
+            {/if}
+            <span class="stamp-dot" aria-hidden="true">·</span>
+          {/if}
           <span>{formatDateStamp(items[0]?.created_at ?? createdAt)}</span>
           {#if projectDir}
             <span class="stamp-dot" aria-hidden="true">·</span>
@@ -501,7 +654,7 @@
 
       {#if items.length === 0}
         <div class="welcome-prose">
-          <h2 class="welcome-title">{taskTitle || basename(projectDir) || 'New Chat'}</h2>
+          <h2 class="welcome-title">{taskTitle || basename(projectDir) || i18n.t.newTask}</h2>
           <p class="welcome-lead">{i18n.t.welcomeLead}</p>
           {#if onQuickPrompt}
             <div class="quick-links">
@@ -510,7 +663,7 @@
                   class="quick-link"
                   onclick={() => onQuickPrompt?.(chip.prompt)}
                 >
-                  <span>{chip.label.replace(/\s*↗$/, '')}</span>
+                  <span>{chip.label}</span>
                   <svg class="quick-arrow" viewBox="0 0 12 12" width="11" height="11" fill="none">
                     <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
@@ -598,7 +751,7 @@
                       </svg>
                     </button>
                     {#if thinkOpen}
-                      <div class="thinking-rail" transition:macosSlide={{ duration: 240 }}>
+                      <div class="thinking-rail" transition:macosSlide={{ duration: 220 }}>
                         <LiteMarkdown
                           text={normalizeThinking(item.thinking)}
                           onOpenUrl={onOpenPreview}
@@ -639,8 +792,9 @@
                     </button>
 
                     {#if open}
-                      <div class="activity-rail" transition:macosSlide={{ duration: 240 }}>
+                      <div class="activity-rail" transition:macosSlide={{ duration: 220 }}>
                         {#each item.tools as tool (tool.tool_id)}
+                          {@const kind = classifyTool(tool.action_label)}
                           <div class="rail-item">
                             <div class="rail-row">
                               <button
@@ -648,9 +802,13 @@
                                 onclick={() => toggleTool(tool.tool_id)}
                               >
                                 <span
-                                  class="rail-dot dot-{tool.status} {tool.status === 'running' ? 'is-pulsing' : ''}"
-                                ></span>
-                                <span class="rail-label">{tool.action_label}</span>
+                                  class="rail-kind-ico kind-{tool.status} {tool.status === 'running' ? 'is-pulsing' : ''}"
+                                >
+                                  {@render toolKindIcon(kind)}
+                                </span>
+                                <span class="rail-label {kind === 'shell' ? 'mono rail-shell' : ''}">
+                                  {displayToolLabel(tool.action_label, kind)}
+                                </span>
                                 {#if tool.tail_lines.length > 0}
                                   <span class="rail-hint mono">
                                     {expandedTools[tool.tool_id]
@@ -661,18 +819,21 @@
                               </button>
                               {#if tool.log_file_path && onOpenLocalPath}
                                 <button
-                                  class="rail-open-log mono"
+                                  class="rail-open-log"
                                   title={i18n.t.openFullLog}
                                   onclick={() => onOpenLocalPath?.(tool.log_file_path!)}
                                 >
-                                  {i18n.t.logLink}
+                                  <span>{i18n.t.logLink}</span>
+                                  <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                                    <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
+                                  </svg>
                                 </button>
                               {/if}
                             </div>
                             {#if expandedTools[tool.tool_id] && tool.tail_lines.length > 0}
                               <pre
                                 class="rail-log mono"
-                                transition:macosSlide={{ duration: 220 }}
+                                transition:macosSlide={{ duration: 200 }}
                               >{tool.tail_lines.join('\n')}</pre>
                             {/if}
                           </div>
@@ -704,7 +865,10 @@
                       <span class="approval-badge">{i18n.t.approvalBadge}</span>
                       <span class="approval-reason">{item.approval.reason}</span>
                     </div>
-                    <code class="approval-cmd mono">{item.approval.command}</code>
+                    <div class="approval-cmd-wrap">
+                      <span class="approval-prompt mono" aria-hidden="true">$</span>
+                      <code class="approval-cmd mono">{item.approval.command}</code>
+                    </div>
                     {#if item.approval.resolved === 'pending'}
                       <div class="approval-actions">
                         <GlassButton
@@ -722,29 +886,44 @@
                         </button>
                       </div>
                     {:else}
-                      <div class="approval-resolved mono">
-                        {item.approval.resolved === 'allowed'
-                          ? i18n.t.approvedMsg
-                          : i18n.t.deniedMsg}
+                      <div class="approval-resolved {item.approval.resolved === 'allowed' ? 'is-allowed' : 'is-denied'}">
+                        {#if item.approval.resolved === 'allowed'}
+                          <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none">
+                            <path d="M3 7.4l2.7 2.7 5.3-5.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                          <span>{i18n.t.approvedMsg}</span>
+                        {:else}
+                          <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none">
+                            <path d="M3.8 3.8l6.4 6.4M10.2 3.8l-6.4 6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                          </svg>
+                          <span>{i18n.t.deniedMsg}</span>
+                        {/if}
                       </div>
                     {/if}
                   </div>
                 {/if}
 
-                {#if item.turn_summary}
+                {#if item.turn_summary && (item.turn_summary.changed_files.length > 0 || item.turn_summary.preview_url)}
                   {@const filesOpen = Boolean(expandedFiles[item.id])}
+                  {@const changed = item.turn_summary.changed_files}
+                  {@const stats = totalDiffStats(changed)}
                   <div class="summary-bar">
                     <div class="summary-top">
-                      <button
-                        class="summary-files-btn"
-                        onclick={() => toggleFiles(item.id)}
-                        disabled={item.turn_summary.changed_files.length === 0}
-                      >
-                        <span class="dot dot-done"></span>
-                        <span class="summary-count">
-                          {i18n.t.modifiedFiles(item.turn_summary.changed_files.length)}
-                        </span>
-                        {#if item.turn_summary.changed_files.length > 0}
+                      {#if changed.length > 0}
+                        <button
+                          class="summary-files-btn"
+                          onclick={() => toggleFiles(item.id)}
+                        >
+                          <span class="dot dot-done"></span>
+                          <span class="summary-count">
+                            {i18n.t.modifiedFiles(changed.length)}
+                          </span>
+                          {#if stats.hasStats}
+                            <span class="summary-stats mono">
+                              <span class="stat-add">+{stats.additions}</span>
+                              <span class="stat-del">-{stats.deletions}</span>
+                            </span>
+                          {/if}
                           <svg
                             class="chev-svg {filesOpen ? 'is-open' : ''}"
                             viewBox="0 0 12 12"
@@ -760,8 +939,13 @@
                               stroke-linejoin="round"
                             />
                           </svg>
-                        {/if}
-                      </button>
+                        </button>
+                      {:else}
+                        <span class="summary-preview-label">
+                          <span class="dot dot-done"></span>
+                          <span>{i18n.t.previewReady}</span>
+                        </span>
+                      {/if}
 
                       <div class="summary-actions">
                         {#if canRollback && onRollback && item.id === lastAssistantId && !isRunning}
@@ -774,55 +958,68 @@
                             class="btn-preview btn-sm"
                             onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}
                           >
-                            {i18n.t.openPreview}
+                            <span>{i18n.t.openPreview}</span>
+                            <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                              <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
                           </button>
                         {/if}
                       </div>
                     </div>
 
-                    {#if item.turn_summary.plain_summary}
-                      <div class="summary-text">{item.turn_summary.plain_summary}</div>
-                    {/if}
-
-                    {#if filesOpen && item.turn_summary.changed_files.length > 0}
-                      <div class="file-list mono" transition:macosSlide={{ duration: 240 }}>
-                        {#each item.turn_summary.changed_files as file}
+                    {#if filesOpen && changed.length > 0}
+                      <div class="file-list" transition:macosSlide={{ duration: 220 }}>
+                        {#each changed as file}
                           {@const diffKey = `${item.id}:${file.path}`}
                           {@const diffState = openDiffs[diffKey]}
                           <div class="file-entry">
-                            <button
-                              class="file-row"
-                              title={item.turn_summary.snapshot_id
-                                ? i18n.t.clickDiffTitle(file.path)
-                                : file.path}
-                              onclick={() =>
-                                toggleFileDiff(
-                                  item.id,
-                                  item.turn_summary!.snapshot_id,
-                                  file.path
-                                )}
-                            >
-                              <span class="file-mark">M</span>
-                              <span class="file-path">{file.path}</span>
-                              {#if file.additions !== null || file.deletions !== null}
-                                <span class="file-stats">
-                                  {#if file.additions !== null}
-                                    <span class="stat-add">+{file.additions}</span>
-                                  {/if}
-                                  {#if file.deletions !== null}
-                                    <span class="stat-del">-{file.deletions}</span>
-                                  {/if}
-                                </span>
+                            <div class="file-row-wrap">
+                              <button
+                                class="file-row mono"
+                                title={item.turn_summary.snapshot_id
+                                  ? i18n.t.clickDiffTitle(file.path)
+                                  : file.path}
+                                onclick={() =>
+                                  toggleFileDiff(
+                                    item.id,
+                                    item.turn_summary!.snapshot_id,
+                                    file.path
+                                  )}
+                              >
+                                <span class="file-mark">M</span>
+                                <span class="file-path">{file.path}</span>
+                                {#if file.additions !== null || file.deletions !== null}
+                                  <span class="file-stats">
+                                    {#if file.additions !== null}
+                                      <span class="stat-add">+{file.additions}</span>
+                                    {/if}
+                                    {#if file.deletions !== null}
+                                      <span class="stat-del">-{file.deletions}</span>
+                                    {/if}
+                                  </span>
+                                {/if}
+                              </button>
+                              {#if onOpenLocalPath}
+                                <button
+                                  class="file-open-btn"
+                                  title={i18n.t.openFileTitle(file.path)}
+                                  aria-label={i18n.t.openFileTitle(file.path)}
+                                  onclick={() => onOpenLocalPath?.(resolveProjectFile(file.path))}
+                                >
+                                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                                    <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
+                                  </svg>
+                                </button>
                               {/if}
-                            </button>
+                            </div>
                             {#if diffState}
-                              <div transition:macosSlide={{ duration: 220 }}>
+                              <div transition:macosSlide={{ duration: 200 }}>
                                 {#if diffState.loading}
                                   <div class="diff-status">{i18n.t.loadingDiff}</div>
                                 {:else if diffState.error}
                                   <div class="diff-status diff-err">{diffState.error}</div>
                                 {:else if diffState.text}
-                                  <pre class="diff-pre">{#each diffState.text.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
+                                  <pre class="diff-pre mono">{#each diffState.text.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
                                 {/if}
                               </div>
                             {/if}
@@ -938,8 +1135,7 @@
   .viewport {
     flex: 1;
     overflow-y: auto;
-    /* Full-bleed scroll underneath floating Liquid Glass topbar & bottom composer */
-    padding: 66px 28px 154px;
+    padding: 66px 28px 158px;
     contain: strict;
     overscroll-behavior-y: auto;
   }
@@ -950,27 +1146,38 @@
     width: 100%;
   }
 
-  /* Quiet Codex/Cursor-grade thread timestamp header */
+  /* Quiet Codex/Cursor-grade thread context stamp */
   .thread-stamp {
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-wrap: wrap;
     gap: 6px;
-    padding: 2px 0 26px;
-    font-size: var(--fs-2xs);
-    color: var(--text-faint);
-    letter-spacing: 0.01em;
+    padding: 2px 0 28px;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    color: var(--text-muted);
+    letter-spacing: var(--ls-meta);
+  }
+
+  .stamp-agent {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-secondary);
+    font-weight: 500;
   }
 
   .stamp-dot {
-    opacity: 0.6;
+    color: var(--text-faint);
   }
 
   .stamp-path {
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
-    padding: 1px 6px;
-    border-radius: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
   }
 
   .stamp-path:hover {
@@ -985,8 +1192,9 @@
   }
 
   .btn-older {
-    font-size: var(--fs-xs);
-    padding: 4px 13px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    padding: 5px 14px;
     border-radius: 999px;
     background: var(--bg-surface);
     color: var(--text-muted);
@@ -1004,7 +1212,7 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 10px;
+    gap: 12px;
   }
 
   .welcome-title {
@@ -1016,13 +1224,14 @@
   }
 
   .welcome-lead {
-    font-size: var(--fs-base);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
     color: var(--text-muted);
-    max-width: 440px;
+    max-width: 480px;
   }
 
   .quick-links {
-    margin-top: 10px;
+    margin-top: 8px;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -1030,11 +1239,12 @@
   }
 
   .quick-link {
-    padding: 6px 13px;
+    padding: 7px 14px;
     border-radius: 999px;
     background: var(--bg-surface);
     color: var(--text-secondary);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -1056,7 +1266,7 @@
   }
 
   .row-wrap {
-    padding-bottom: 24px;
+    padding-bottom: 26px;
   }
 
   @keyframes turn-enter {
@@ -1111,9 +1321,10 @@
   }
 
   .turn-act-btn {
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: 6px;
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
   }
 
@@ -1132,7 +1343,7 @@
     background: var(--bg-user-bubble);
     border: 1px solid var(--border);
     border-radius: 18px;
-    padding: 10px 15px;
+    padding: 11px 16px;
     color: var(--text-primary);
   }
 
@@ -1147,17 +1358,18 @@
   .attach-list {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 6px;
     margin-bottom: 6px;
   }
 
   .attach-chip {
-    padding: 1px 8px;
+    padding: 2px 9px;
     border-radius: 999px;
     background: var(--bg-canvas);
     border: 1px solid var(--border);
     color: var(--text-secondary);
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
   }
 
   .sys-row {
@@ -1167,13 +1379,13 @@
 
   .sys-pill {
     max-width: 100%;
-    padding: 7px 13px;
+    padding: 8px 14px;
     border-radius: var(--radius-md);
     background: var(--bg-error);
     border: 1px solid var(--red-border);
     color: var(--red);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -1182,7 +1394,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: 11px;
+    gap: 12px;
   }
 
   /* Restrained floating top-right message pill with spring hover reveal */
@@ -1217,8 +1429,8 @@
   }
 
   .float-act-btn {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     display: inline-flex;
     align-items: center;
@@ -1252,19 +1464,19 @@
   .activity-group {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
   }
 
   .activity-toggle {
     align-self: flex-start;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 3px 8px 3px 2px;
+    gap: 8px;
+    padding: 3px 9px 3px 3px;
     border-radius: var(--radius-sm);
     color: var(--text-muted);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .activity-toggle:hover {
@@ -1280,7 +1492,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 560px;
+    max-width: 580px;
   }
 
   .activity-rail {
@@ -1311,22 +1523,52 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 3px 6px;
+    padding: 4px 7px;
     text-align: left;
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .rail-btn:hover {
     background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .rail-kind-ico {
+    width: 15px;
+    height: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+
+  .rail-kind-ico.kind-running {
+    color: var(--dot-running);
+  }
+
+  .rail-kind-ico.kind-failed {
+    color: var(--red);
+  }
+
+  .rail-dot-inner {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
 
   .rail-open-log {
-    padding: 2px 6px;
+    padding: 3px 7px;
     border-radius: var(--radius-sm);
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     flex-shrink: 0;
   }
 
@@ -1342,10 +1584,10 @@
   }
 
   .thinking-rail :global(.md) {
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-muted);
-    gap: 6px;
+    gap: 7px;
   }
 
   .thinking-rail :global(.md strong) {
@@ -1357,13 +1599,6 @@
     background: var(--dot-idle);
   }
 
-  .rail-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
   .rail-label {
     flex: 1;
     min-width: 0;
@@ -1372,21 +1607,27 @@
     white-space: nowrap;
   }
 
+  .rail-shell {
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+  }
+
   .rail-hint {
     color: var(--text-faint);
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     flex-shrink: 0;
   }
 
   .rail-log {
     margin: 0 0 4px 14px;
-    padding: 8px 11px;
+    padding: 9px 12px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
     overflow-x: auto;
     white-space: pre-wrap;
   }
@@ -1399,19 +1640,24 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-muted);
   }
 
   .dot {
-    width: 6px;
-    height: 6px;
+    width: 6.5px;
+    height: 6.5px;
     border-radius: 50%;
     flex-shrink: 0;
   }
 
   .dot-running {
     background: var(--dot-running);
+  }
+
+  .dot-waiting {
+    background: var(--dot-waiting);
   }
 
   .dot-done {
@@ -1440,13 +1686,13 @@
 
   .approval-card {
     margin-top: 4px;
-    padding: 13px 15px;
+    padding: 14px 16px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 10px;
   }
 
   .approval-head {
@@ -1457,24 +1703,40 @@
   }
 
   .approval-badge {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 600;
     color: var(--text-primary);
     flex-shrink: 0;
   }
 
   .approval-reason {
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-secondary);
   }
 
-  .approval-cmd {
-    display: block;
-    padding: 8px 11px;
+  .approval-cmd-wrap {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 9px 12px;
     border-radius: var(--radius-md);
     background: var(--bg-code);
     border: 1px solid var(--border);
+  }
+
+  .approval-prompt {
+    color: var(--text-faint);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    user-select: none;
+    flex-shrink: 0;
+  }
+
+  .approval-cmd {
+    flex: 1;
+    min-width: 0;
     color: var(--text-primary);
     font-size: var(--fs-code);
     line-height: var(--lh-code);
@@ -1491,20 +1753,34 @@
 
   .approval-actions :global(.btn-sm-pill),
   .btn-sm-pill {
-    height: 30px;
-    padding: 0 14px;
-    font-size: var(--fs-xs);
+    height: 32px;
+    padding: 0 15px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     border-radius: 999px;
   }
 
   .approval-resolved {
-    font-size: var(--fs-xs);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     color: var(--text-muted);
   }
 
+  .approval-resolved.is-allowed {
+    color: var(--green);
+  }
+
+  .approval-resolved.is-denied {
+    color: var(--red);
+  }
+
+  /* Compact, whisper-quiet Checkpoint & Changed Files bar (zero duplicated prose) */
   .summary-bar {
-    margin-top: 4px;
-    padding: 10px 13px;
+    margin-top: 2px;
+    padding: 8px 12px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border);
     background: var(--bg-surface);
@@ -1522,17 +1798,39 @@
   }
 
   .summary-files-btn {
-    padding: 2px 6px 2px 2px;
+    padding: 3px 8px 3px 4px;
+    border-radius: var(--radius-sm);
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    font-size: var(--fs-sm);
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: var(--text-primary);
   }
 
-  .summary-files-btn:hover:not(:disabled) {
+  .summary-files-btn:hover {
     background: var(--bg-surface-hover);
+  }
+
+  .summary-preview-label {
+    padding: 3px 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .summary-stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    font-weight: 500;
   }
 
   .summary-actions {
@@ -1541,19 +1839,12 @@
     gap: 6px;
   }
 
-  .summary-text {
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
-    color: var(--text-secondary);
-  }
-
   .file-list {
-    margin-top: 2px;
     padding-top: 6px;
     border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
 
   .file-entry {
@@ -1562,19 +1853,43 @@
     gap: 4px;
   }
 
+  .file-row-wrap {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .file-row {
-    width: 100%;
-    padding: 4px 6px;
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
     border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
     color: var(--text-secondary);
     text-align: left;
   }
 
   .file-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .file-open-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm);
+    color: var(--text-faint);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .file-open-btn:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
@@ -1596,7 +1911,8 @@
     display: inline-flex;
     gap: 5px;
     flex-shrink: 0;
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
   }
 
   .stat-add {
@@ -1609,7 +1925,8 @@
 
   .diff-status {
     padding: 4px 8px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
   }
 
@@ -1618,14 +1935,14 @@
   }
 
   .diff-pre {
-    padding: 8px 0;
+    padding: 9px 0;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
-    max-height: 300px;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    max-height: 320px;
     overflow: auto;
     white-space: pre;
   }
@@ -1633,7 +1950,7 @@
   .diff-line {
     display: inline-block;
     min-width: 100%;
-    padding: 0 10px;
+    padding: 0 12px;
   }
 
   .dl-add {
@@ -1652,9 +1969,14 @@
   }
 
   .btn-sm {
-    padding: 3px 10px;
-    font-size: var(--fs-xs);
+    height: 28px;
+    padding: 0 11px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .btn-subtle {
@@ -1677,13 +1999,13 @@
   .btn-preview:hover {
     background: var(--green-solid);
     border-color: var(--green-solid);
-    color: #ffffff;
+    color: var(--on-solid);
   }
 
   /* Clear Liquid Glass Jump-to-Bottom droplet hovering above floating composer */
   .jump-wrap {
     position: absolute;
-    bottom: 132px;
+    bottom: 136px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 25;

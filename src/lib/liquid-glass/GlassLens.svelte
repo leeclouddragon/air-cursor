@@ -19,14 +19,16 @@
   interface Props {
     value: string | number | null;
     disabled?: boolean;
+    /** Flat-height optical slide with zero vertical bounce (ideal for sidebar segmented tabs) */
+    compact?: boolean;
   }
 
-  let { value, disabled = false }: Props = $props();
+  let { value, disabled = false, compact = false }: Props = $props();
 
   const OPTION_UNITS = 80;
   const OPTICS = (OPTION_UNITS * 1.35) / 120;
-  const TRAVEL_W = 0.12;
-  const TRAVEL_H = 0.35;
+  const TRAVEL_W = 0.08;
+  const TRAVEL_H = 0.12;
   const HOLD = 100;
   const GRACE = 80;
 
@@ -334,14 +336,16 @@
         const p = clamp(press.x, -0.12, 1.15);
         const pc = clamp(press.x);
         const frost = 1 - pc;
-        const padX = 16;
+        const padX = compact ? 10 : 16;
         const tall = Math.max(target.h, mh.x);
-        const padTop = Math.round(tall * 0.3 + 6);
-        const padBottom = Math.round(tall * 1.1 + 8);
+        const padTop = compact ? Math.round(tall * 0.12 + 4) : Math.round(tall * 0.22 + 6);
+        const padBottom = compact ? Math.round(tall * 0.48 + 6) : Math.round(tall * 0.9 + 8);
         const box = root.getBoundingClientRect();
         const unit = (mh.x / OPTION_UNITS) * s;
-        const swell = 1 + TRAVEL_H * p;
-        const hx = (mw.x / 2) * (1 + TRAVEL_W * p) * s;
+        const travelH = compact ? 0 : TRAVEL_H;
+        const travelW = compact ? 0.025 : TRAVEL_W;
+        const swell = 1 + travelH * p;
+        const hx = (mw.x / 2) * (1 + travelW * p) * s;
         const hy = (mh.x / 2) * swell * s;
         const bevel = lerp(OPTION_UNITS * 0.42, 62 * OPTICS, pc);
         const pill = target.r === null;
@@ -360,9 +364,9 @@
           bodyX: 0,
           bevel: pill ? bevel : Math.min(bevel, (radius / unit) * 1.2),
           band: pill ? undefined : bevel * 0.35,
-          shadow: 0.12 * lerp(0.55, 1, pc),
-          shadowSoftness: 34 * OPTICS * lerp(0.6, 1, pc),
-          shadowOffset: 22 * OPTICS * lerp(0.5, 1, pc),
+          shadow: (compact ? 0.08 : 0.12) * lerp(0.55, 1, pc),
+          shadowSoftness: (compact ? 22 : 34) * OPTICS * lerp(0.6, 1, pc),
+          shadowOffset: (compact ? 12 : 22) * OPTICS * lerp(0.5, 1, pc),
           strength: pc,
           color,
           surface,
@@ -376,9 +380,9 @@
                 engine.wake();
               });
             },
-            refract: lerp(6, 37, pc) * OPTICS * lerp(0.06, 1, pc),
-            magnify: 0.12 * pc,
-            dispersion: 0.12 * pc,
+            refract: lerp(6, compact ? 22 : 37, pc) * OPTICS * lerp(0.06, 1, pc),
+            magnify: (compact ? 0.04 : 0.1) * pc,
+            dispersion: (compact ? 0.05 : 0.12) * pc,
             blurCenter: lerp(0.35, 4, frost),
             blurEdge: lerp(2.2, 4, frost),
             frost,

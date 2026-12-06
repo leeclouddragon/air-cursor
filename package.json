@@ -9,7 +9,8 @@
     "build": "vite build",
     "app:build": "vite build && cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol",
     "preview": "vite preview",
-    "check": "tsc --noEmit"
+    "lint": "bun run scripts/ui-lint.ts",
+    "check": "bun run lint && tsc --noEmit"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0"

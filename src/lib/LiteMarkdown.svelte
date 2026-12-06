@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 极简高雅 GFM Markdown 渲染器（增量块缓存 + LRU 语法高亮 + 无抖动流式渲染）
+  // High-craft GFM Markdown renderer (incremental block cache + LRU syntax highlight + inline local file pills)
   import {
     highlightCodeLines,
     parseMarkdown,
@@ -21,6 +21,35 @@
 
   const blocks = $derived(parseMarkdown(text));
 
+  interface LocalFileLinkInfo {
+    isLocal: boolean;
+    cleanPath: string;
+    lineSuffix: string | null;
+    fileName: string;
+  }
+
+  function inspectLocalLink(href: string): LocalFileLinkInfo {
+    const isFileUri = href.startsWith('file://');
+    const isLocal = isFileUri || href.startsWith('/') || href.startsWith('~/');
+    if (!isLocal) {
+      return { isLocal: false, cleanPath: href, lineSuffix: null, fileName: '' };
+    }
+    let decoded = href;
+    if (isFileUri) {
+      try {
+        decoded = decodeURIComponent(href.slice('file://'.length));
+      } catch {
+        decoded = href.slice('file://'.length);
+      }
+    }
+    const lineMatch = decoded.match(/^(.+?)(?::(\d+(?::\d+)?)|#L(\d+(?:-L?\d+)?))$/);
+    const cleanPath = lineMatch ? lineMatch[1] : decoded;
+    const lineSuffix = lineMatch ? lineMatch[2] || lineMatch[3] || null : null;
+    const parts = cleanPath.replace(/\/+$/, '').split('/');
+    const fileName = parts[parts.length - 1] || cleanPath;
+    return { isLocal: true, cleanPath, lineSuffix, fileName };
+  }
+
   async function copyCode(idx: number, code: string) {
     try {
       await navigator.clipboard.writeText(code);
@@ -40,12 +69,9 @@
       else window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
-    if (href.startsWith('file://') && onOpenLocalPath) {
-      onOpenLocalPath(decodeURIComponent(href.slice('file://'.length)));
-      return;
-    }
-    if ((href.startsWith('/') || href.startsWith('~/')) && onOpenLocalPath) {
-      onOpenLocalPath(href);
+    const info = inspectLocalLink(href);
+    if (info.isLocal && onOpenLocalPath) {
+      onOpenLocalPath(info.cleanPath);
     }
   }
 </script>
@@ -61,14 +87,35 @@
     {:else if tok.kind === 'strike'}
       <del>{@render renderInline(tok.children)}</del>
     {:else if tok.kind === 'link'}
-      <a
-        class="md-link"
-        href={tok.href}
-        title={tok.href}
-        onclick={(e) => handleLinkClick(e, tok.href)}
-      >
-        {tok.label}
-      </a>
+      {@const local = inspectLocalLink(tok.href)}
+      {#if local.isLocal}
+        <a
+          class="md-file-pill"
+          href={tok.href}
+          title={local.lineSuffix
+            ? `${local.cleanPath}:${local.lineSuffix}`
+            : local.cleanPath}
+          onclick={(e) => handleLinkClick(e, tok.href)}
+        >
+          <svg class="md-file-ico" viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+            <path d="M3.2 2.2h4.7l2.9 2.9v6.7a.8.8 0 0 1-.8.8H3.2a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" />
+            <path d="M7.7 2.3v2.9h2.9" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" />
+          </svg>
+          <span class="md-file-label">{tok.label}</span>
+          {#if local.lineSuffix && !tok.label.includes(`:${local.lineSuffix}`)}
+            <span class="md-file-line mono">:{local.lineSuffix}</span>
+          {/if}
+        </a>
+      {:else}
+        <a
+          class="md-link"
+          href={tok.href}
+          title={tok.href}
+          onclick={(e) => handleLinkClick(e, tok.href)}
+        >
+          {tok.label}
+        </a>
+      {/if}
     {:else}
       {tok.value}
     {/if}
@@ -200,7 +247,7 @@
   .md {
     display: flex;
     flex-direction: column;
-    gap: 11px;
+    gap: 12px;
     color: var(--text-primary);
     font-size: var(--fs-body);
     line-height: var(--lh-body);
@@ -241,7 +288,7 @@
   .md-h5,
   .md-h6 {
     font-size: var(--fs-body);
-    line-height: var(--lh-base);
+    line-height: var(--lh-body);
     color: var(--text-secondary);
   }
 
@@ -255,7 +302,7 @@
     padding-left: 22px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
   }
 
   .md-list :global(.md-list) {
@@ -287,7 +334,7 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    color: #ffffff;
+    color: var(--on-solid);
   }
 
   .md-check.is-checked {
@@ -318,12 +365,60 @@
     border-bottom-color: var(--accent);
   }
 
+  /* Restrained macOS/Cursor inline local file citation pill */
+  .md-file-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    margin: 0 1px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    text-decoration: none;
+    vertical-align: baseline;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .md-file-pill:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    color: var(--accent);
+  }
+
+  .md-file-ico {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .md-file-pill:hover .md-file-ico {
+    color: var(--accent);
+  }
+
+  .md-file-label {
+    font-weight: 500;
+  }
+
+  .md-file-line {
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    color: var(--text-muted);
+  }
+
   .md-inline-code {
-    padding: 1.5px 5.5px;
+    padding: 1.5px 6px;
     border-radius: 5.5px;
     background: var(--bg-inline-code);
     color: var(--text-primary);
-    font-size: 0.88em;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
   }
 
   /* GFM Table */
@@ -338,13 +433,13 @@
   .md-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
   }
 
   .md-table th,
   .md-table td {
-    padding: 9px 13px;
+    padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     vertical-align: top;
   }
@@ -381,10 +476,11 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 6px 10px 6px 13px;
+    padding: 7px 11px 7px 14px;
     border-bottom: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
   }
 
   .md-code-lang {
@@ -397,7 +493,8 @@
     background: transparent;
     padding: 2px 8px;
     border-radius: 6px;
-    font-size: var(--fs-2xs);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
     color: var(--text-muted);
   }
 
@@ -411,7 +508,7 @@
   }
 
   .md-pre {
-    padding: 12px 14px;
+    padding: 13px 15px;
     overflow-x: auto;
     white-space: pre;
     color: var(--text-primary);
@@ -448,8 +545,8 @@
   .hl-line {
     display: inline-block;
     min-width: 100%;
-    margin: 0 -14px;
-    padding: 0 14px;
+    margin: 0 -15px;
+    padding: 0 15px;
   }
 
   .hl-add {

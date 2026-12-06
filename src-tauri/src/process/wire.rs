@@ -129,6 +129,7 @@ pub(super) struct Block<'a> {
     pub id: Text<'a>,
     #[serde(borrow)]
     pub tool_use_id: Text<'a>,
+    pub input: Raw<'a>,
     pub content: Raw<'a>,
     pub is_error: bool,
 }
