@@ -204,7 +204,10 @@ export const mockEngine = {
     return () => listeners.delete(fn);
   },
   detectClis: async () => CLI_CATALOG,
-  listTasks: async () => [...tasks.values()].sort((a, b) => b.updated_at - a.updated_at),
+  listTasks: async () =>
+    [...tasks.values()]
+      .filter((t) => (messages.get(t.task_id)?.length ?? 0) > 0)
+      .sort((a, b) => b.updated_at - a.updated_at),
 
   async createTask(
     project_dir: string,

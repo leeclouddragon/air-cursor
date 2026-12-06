@@ -1,25 +1,20 @@
 <script lang="ts">
   // 120Hz virtualized conversation stream with categorized CLI traces, inline diffs & checkpoint bar.
   import { onDestroy, onMount, tick } from 'svelte';
-  import CliIcon from './CliIcon.svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
   import { i18n, type StepCounts } from './i18n.svelte';
-  import { folderName, shortPath } from './helpers';
+  import { folderName } from './helpers';
   import { GlassSurface, GlassSwap } from './liquid-glass';
   import { createSpringScroll, macosPop, macosSlide } from './motion';
-  import type { ChatItem, CliType, FileChange, ToolActivityCard } from './types';
+  import type { ChatItem, FileChange, ToolActivityCard } from './types';
 
   interface Props {
     items: ChatItem[];
     taskId?: string;
-    cliType?: CliType;
-    cliName?: string;
-    modelLabel?: string;
     hasOlder: boolean;
     taskTitle?: string;
     projectDir?: string;
-    createdAt?: number;
     isRunning?: boolean;
     canRollback?: boolean;
     onLoadOlder: () => void;
@@ -35,13 +30,9 @@
   let {
     items,
     taskId = '',
-    cliType,
-    cliName = '',
-    modelLabel = '',
     hasOlder,
     taskTitle = '',
     projectDir = '',
-    createdAt = Date.now(),
     isRunning = false,
     canRollback = false,
     onLoadOlder,
@@ -315,14 +306,6 @@
     }
   }
 
-  function formatDateStamp(ts: number): string {
-    try {
-      return new Intl.DateTimeFormat(i18n.locale === 'zh' ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(ts));
-    } catch {
-      return '';
-    }
-  }
-
   function groupSummary(tools: ToolActivityCard[]): string {
     const running = tools.find((t) => t.status === 'running');
     if (running) return running.action_label;
@@ -351,23 +334,6 @@
     <div class="stream-col">
       {#if hasOlder}
         <div class="older-bar"><button class="btn-older" onclick={onLoadOlder}>{i18n.t.loadEarlier}</button></div>
-      {:else if items.length > 0}
-        <div class="thread-stamp">
-          {#if cliType}
-            <span class="stamp-agent"><CliIcon type={cliType} size={12.5} /><span>{cliName || cliType}</span></span>
-            {#if modelLabel}<span class="stamp-dot" aria-hidden="true">·</span><span>{modelLabel}</span>{/if}
-            <span class="stamp-dot" aria-hidden="true">·</span>
-          {/if}
-          <span>{formatDateStamp(items[0]?.created_at ?? createdAt)}</span>
-          {#if projectDir}
-            <span class="stamp-dot" aria-hidden="true">·</span>
-            {#if onOpenLocalPath}
-              <button class="stamp-path mono" title={i18n.t.openInFinder} onclick={() => onOpenLocalPath?.(projectDir)}>{shortPath(projectDir)}</button>
-            {:else}
-              <span class="stamp-path mono">{shortPath(projectDir)}</span>
-            {/if}
-          {/if}
-        </div>
       {/if}
 
       {#if items.length === 0}
@@ -604,6 +570,12 @@
           </div>
         {/each}
 
+        {#if isRunning && items.at(-1)?.role === 'user'}
+          <div class="row-wrap is-live-enter">
+            <div class="thinking-hint"><span class="dot dot-running is-pulsing"></span><span>{i18n.t.workingHint}</span></div>
+          </div>
+        {/if}
+
         <div style="height: {bottomSpacer}px" aria-hidden="true"></div>
       {/if}
     </div>
@@ -633,13 +605,8 @@
 
 <style>
   .stream-host { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .viewport { flex: 1; overflow-y: auto; padding: 66px 28px 158px; contain: strict; overscroll-behavior-y: auto; }
+  .viewport { flex: 1; overflow-y: auto; padding: 56px 28px 152px; contain: strict; overscroll-behavior-y: auto; }
   .stream-col { max-width: var(--stream-max-width); margin: 0 auto; width: 100%; }
-  .thread-stamp { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 2px 0 28px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); letter-spacing: var(--ls-meta); }
-  .stamp-agent { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-weight: 500; }
-  .stamp-dot { color: var(--text-faint); }
-  .stamp-path { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); padding: 2px 7px; border-radius: 6px; }
-  .stamp-path:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .older-bar { display: flex; justify-content: center; padding: 4px 0 22px; }
   .btn-older { font-size: var(--fs-ui); line-height: var(--lh-ui); padding: 5px 14px; border-radius: 999px; background: var(--bg-surface); color: var(--text-muted); }
   .btn-older:hover { background: var(--bg-surface-hover); color: var(--text-primary); }

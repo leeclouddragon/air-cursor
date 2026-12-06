@@ -196,7 +196,14 @@ impl StorageEngine {
 
     pub fn list_tasks(&self, cursor: Option<u64>, limit: usize) -> Result<Vec<TaskSummary>> {
         let db = self.reader.lock().unwrap();
-        let mut sql = db.prepare_cached("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE seq < ? ORDER BY seq DESC LIMIT ?").map_err(err)?;
+        let mut sql = db
+            .prepare_cached(
+                "SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode
+                 FROM tasks
+                 WHERE seq < ? AND EXISTS (SELECT 1 FROM messages WHERE messages.task = tasks.id)
+                 ORDER BY seq DESC LIMIT ?",
+            )
+            .map_err(err)?;
         let rows = sql
             .query_map(params![bound(cursor), limit], task_row)
             .map_err(err)?;
@@ -903,9 +910,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = StorageEngine::open(&tmp.path().join("state.sqlite3")).unwrap();
         let first = db.create_task("a".into(), CliType::Codex, None).unwrap();
+        db.begin_turn(&first.task_id, 1, "first".into(), None, false)
+            .unwrap();
         let second = db.create_task("b".into(), CliType::Agy, None).unwrap();
+        db.begin_turn(&second.task_id, 1, "second".into(), None, false)
+            .unwrap();
+        let empty = db.create_task("c".into(), CliType::Claude, None).unwrap();
         let latest = db.list_tasks(None, 1).unwrap().pop().unwrap();
         assert_eq!(latest.task_id, second.task_id);
+        assert!(db.get_task(&empty.task_id).is_ok());
         let cursor =
             u64::from_str_radix(latest.task_id.strip_prefix("task-").unwrap(), 16).unwrap();
         db.remove_task(&latest.task_id).unwrap();
@@ -988,6 +1001,10 @@ mod tests {
             params![json(&CliType::Agy).unwrap(), json(&TaskStatus::Idle).unwrap()],
         ).unwrap();
         conn.execute(
+            "INSERT INTO tasks (id,title,dir,cli,status,updated,auto_title) VALUES ('t4','orca','/tmp/orca',?,?,4,0)",
+            params![json(&CliType::Claude).unwrap(), json(&TaskStatus::Idle).unwrap()],
+        ).unwrap();
+        conn.execute(
             "INSERT INTO messages (task,seq,id,role,text,created) VALUES ('t1',1,'m1',?,'帮我优化侧栏字号对齐并清理报错',1)",
             params![json(&MessageRole::User).unwrap()],
         ).unwrap();
@@ -1005,5 +1022,10 @@ mod tests {
         assert_eq!(db.get_task("t1").unwrap().title, "优化侧栏字号对齐并清理报错");
         assert_eq!(db.get_task("t2").unwrap().title, "Audit memory leaks in the worker pool?");
         assert_eq!(db.get_task("t3").unwrap().title, "Custom Manual Name");
+        assert!(db.get_task("t4").is_ok(), "0-message row must not be deleted on open");
+        assert!(
+            !db.list_tasks(None, 50).unwrap().iter().any(|t| t.task_id == "t4"),
+            "0-message tasks must not be shown in task list"
+        );
     }
 }

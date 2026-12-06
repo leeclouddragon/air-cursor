@@ -1,19 +1,16 @@
 <script lang="ts">
-  // macOS Tahoe Floating Rounded Sidebar Island (Projects / Agents unified zero-bounce view).
+  // Restrained macOS Tahoe Floating Sidebar Island (zero footer clutter, zero ghost chrome).
   import { i18n } from './i18n.svelte';
   import { cliGroupName, folderName, formatRelTime, sortByUrgency } from './helpers';
-  import { GlassLens, GlassSurface } from './liquid-glass';
-  import { macosPageSlide, macosPop, macosPopover, macosSlide } from './motion';
+  import { GlassLens } from './liquid-glass';
+  import { macosPageSlide, macosPop, macosSlide } from './motion';
   import CliIcon from './CliIcon.svelte';
   import Icon from './Icon.svelte';
-  import type { CliInfo, CliType, SystemMetrics, TaskSummary } from './types';
-
-  const CODEX_BASELINE_MB = 1503;
+  import type { CliInfo, CliType, TaskSummary } from './types';
 
   interface Props {
     collapsed: boolean;
     mode: 'projects' | 'agents';
-    theme: 'light' | 'dark';
     clis: CliInfo[];
     repos: string[];
     tasks: TaskSummary[];
@@ -21,30 +18,18 @@
     draftDir: string | null;
     selectedCli: CliType;
     unreadTaskIds: Record<string, boolean>;
-    canGoBack: boolean;
-    canGoForward: boolean;
     showPalette: boolean;
-    showMetricsPopover: boolean;
-    metrics: SystemMetrics;
-    mountedDomRows: number;
-    totalCount: number;
-    displayHz: number;
     onCollapse: () => void;
     onOpenPalette: () => void;
-    onBack: () => void;
-    onForward: () => void;
     onStartDraft: (dir: string | null, cli?: CliType) => void;
-    onPickFolder: () => void;
     onSelectTask: (id: string) => void;
     onCloseTask: (e: MouseEvent, id: string) => void;
     onRenameTask: (id: string, title: string) => void;
-    onToggleTheme: () => void;
   }
 
   let {
     collapsed,
     mode = $bindable(),
-    theme,
     clis,
     repos,
     tasks,
@@ -52,24 +37,13 @@
     draftDir,
     selectedCli,
     unreadTaskIds,
-    canGoBack,
-    canGoForward,
     showPalette,
-    showMetricsPopover = $bindable(),
-    metrics,
-    mountedDomRows,
-    totalCount,
-    displayHz,
     onCollapse,
     onOpenPalette,
-    onBack,
-    onForward,
     onStartDraft,
-    onPickFolder,
     onSelectTask,
     onCloseTask,
     onRenameTask,
-    onToggleTheme,
   }: Props = $props();
 
   let slideDir = $state<1 | -1>(1);
@@ -81,7 +55,6 @@
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
   const currentDir = $derived(activeTask?.project_dir ?? draftDir);
   const waitingTasks = $derived(tasks.filter((t) => t.status === 'waiting_approval'));
-  const savedPercent = $derived(Math.max(0, Math.round((1 - metrics.total_mb / CODEX_BASELINE_MB) * 100)));
 
   const projectGroups = $derived.by(() => {
     const byDir = new Map<string, TaskSummary[]>();
@@ -224,14 +197,6 @@
           <Icon name="search" size={14} />
         </button>
       </div>
-      <div class="chrome-pair">
-        <button class="chrome-btn" disabled={!canGoBack} title={i18n.t.prevTask} aria-label={i18n.t.prevTask} onclick={onBack}>
-          <Icon name="back" size={14} />
-        </button>
-        <button class="chrome-btn" disabled={!canGoForward} title={i18n.t.nextTask} aria-label={i18n.t.nextTask} onclick={onForward}>
-          <Icon name="forward" size={14} />
-        </button>
-      </div>
     </header>
 
     <div class="sidebar-top-controls">
@@ -255,18 +220,13 @@
         </button>
       {/if}
 
-      <div class="seg-row">
-        <div class="glass-seg" role="radiogroup" aria-label="Sidebar grouping">
-          <GlassLens value={mode} compact />
-          <button type="button" role="radio" aria-checked={mode === 'projects'} class="seg-opt {mode === 'projects' ? 'is-selected' : ''}" onclick={() => setMode('projects')}>
-            <span class="seg-label">{i18n.t.sectionProjects}</span>
-          </button>
-          <button type="button" role="radio" aria-checked={mode === 'agents'} class="seg-opt {mode === 'agents' ? 'is-selected' : ''}" onclick={() => setMode('agents')}>
-            <span class="seg-label">{i18n.t.sectionAgents}</span>
-          </button>
-        </div>
-        <button class="seg-folder-btn" title={i18n.t.pickProjectFolder} aria-label={i18n.t.pickProjectFolder} onclick={onPickFolder}>
-          <Icon name="folder-plus" size={15} />
+      <div class="glass-seg" role="radiogroup" aria-label="Sidebar grouping">
+        <GlassLens value={mode} compact />
+        <button type="button" role="radio" aria-checked={mode === 'projects'} class="seg-opt {mode === 'projects' ? 'is-selected' : ''}" onclick={() => setMode('projects')}>
+          <span class="seg-label">{i18n.t.sectionProjects}</span>
+        </button>
+        <button type="button" role="radio" aria-checked={mode === 'agents'} class="seg-opt {mode === 'agents' ? 'is-selected' : ''}" onclick={() => setMode('agents')}>
+          <span class="seg-label">{i18n.t.sectionAgents}</span>
         </button>
       </div>
     </div>
@@ -289,7 +249,6 @@
                   <span class="ico-slot"><Icon name="chevron-right" size={11} class="group-chev {open ? 'is-open' : ''}" /></span>
                   <span class="group-title">{proj.name}</span>
                   <div class="row-right">
-                    {#if proj.tasks.length}<span class="row-meta mono">{proj.tasks.length}</span>{/if}
                     <button
                       class="row-action"
                       title={i18n.t.newTaskInProject(proj.name)}
@@ -352,7 +311,7 @@
                   <span class="ico-slot"><CliIcon type={g.cliType} size={14} /></span>
                   <span class="group-title">{g.label}</span>
                   <div class="row-right">
-                    {#if g.tasks.length}<span class="row-meta mono">{g.tasks.length}</span>{:else if !g.available}<span class="row-meta">{i18n.t.notInstalled}</span>{/if}
+                    {#if !g.available}<span class="row-meta">{i18n.t.notInstalled}</span>{/if}
                     {#if g.available}
                       <button
                         class="row-action"
@@ -388,48 +347,6 @@
         </div>
       {/key}
     </div>
-
-    <footer class="sidebar-footer">
-      {#if showMetricsPopover}
-        <div class="metrics-pop-wrap" transition:macosPopover={{ origin: 'bottom left', y: 8, duration: 220 }}>
-          <GlassSurface
-            class="metrics-popover mono"
-            shadow="float"
-            role="dialog"
-            tabindex={-1}
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
-          >
-            <div class="mp-row mp-head"><span>{i18n.t.memPopoverTitle}</span><span class="mp-green">{metrics.total_mb} MB</span></div>
-            <div class="mp-row"><span>{i18n.t.memShellCli(metrics.active_clis)}</span><span>{metrics.app_mb}M + {metrics.cli_mb}M</span></div>
-            <div class="mp-row"><span>{i18n.t.memVsCodex}</span><span class="mp-green">{i18n.t.memSavedPct(savedPercent)}</span></div>
-            <div class="mp-row"><span>{i18n.t.memDomRows}</span><span>{mountedDomRows} / {totalCount}</span></div>
-            <div class="mp-row"><span>{i18n.t.memDisplayRate}</span><span>{displayHz >= 100 ? `${displayHz} Hz ProMotion` : `${displayHz} Hz`}</span></div>
-          </GlassSurface>
-        </div>
-      {/if}
-
-      <button
-        class="mem-status {showMetricsPopover ? 'is-open' : ''}"
-        title={i18n.t.memStatusTitle}
-        onclick={(e) => {
-          e.stopPropagation();
-          showMetricsPopover = !showMetricsPopover;
-        }}
-      >
-        <span class="dot dot-unread"></span>
-        <span class="mem-num mono">{Math.round(metrics.total_mb)} MB</span>
-      </button>
-
-      <div class="chrome-pair">
-        <button class="chrome-btn lang-btn mono" title={i18n.t.langToggleTitle} aria-label={i18n.t.langToggleTitle} onclick={() => i18n.toggle()}>
-          {i18n.t.langBadge}
-        </button>
-        <button class="chrome-btn" title={theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight} aria-label={i18n.t.toggleThemeAria} onclick={onToggleTheme}>
-          <Icon name={theme === 'light' ? 'moon' : 'sun'} size={14} />
-        </button>
-      </div>
-    </footer>
   </aside>
 </div>
 
@@ -439,7 +356,7 @@
   .sidebar-wrap.is-collapsed { width: 0; padding-left: 0; }
   .sidebar { width: 270px; height: 100%; background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--sidebar-shadow); display: flex; flex-direction: column; position: relative; user-select: none; transition: transform 340ms var(--ease-spring-smooth), opacity 220ms ease; }
   .sidebar-wrap.is-collapsed .sidebar { transform: translate3d(-16px, 0, 0) scale(0.985); opacity: 0; pointer-events: none; }
-  .sidebar-chrome { height: 34px; padding: 0 10px 0 78px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+  .sidebar-chrome { height: 34px; padding: 0 10px 0 78px; display: flex; align-items: center; justify-content: flex-start; flex-shrink: 0; }
   .chrome-pair { display: inline-flex; align-items: center; gap: 2px; }
   .chrome-btn { width: 28px; height: 28px; border-radius: 7px; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; }
   .chrome-btn:hover:not(:disabled), .chrome-btn.is-on { background: var(--bg-surface-hover); color: var(--text-primary); }
@@ -450,14 +367,11 @@
   .waiting-banner { width: 100%; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--bg-sidebar-elevated); color: var(--text-primary); display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; }
   .waiting-banner:hover { background: var(--bg-active); }
   .waiting-left { display: flex; align-items: center; gap: 7px; }
-  .seg-row { display: flex; align-items: center; gap: 6px; }
-  .glass-seg { position: relative; isolation: isolate; flex: 1; height: 32px; display: grid; grid-template-columns: 1fr 1fr; align-items: center; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); }
+  .glass-seg { position: relative; isolation: isolate; width: 100%; height: 32px; display: grid; grid-template-columns: 1fr 1fr; align-items: center; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); }
   .seg-opt { position: relative; height: 26px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-ui); line-height: 1; font-weight: 500; color: var(--text-muted); transition: color 180ms ease; }
   .seg-opt:hover, .seg-opt.is-selected { color: var(--text-primary); }
   .seg-label { position: relative; z-index: 2; }
-  .seg-folder-btn { width: 32px; height: 32px; border-radius: 9px; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-  .seg-folder-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .sidebar-scroll { flex: 1; overflow-y: auto; padding: 2px 10px 10px; }
+  .sidebar-scroll { flex: 1; overflow-y: auto; padding: 2px 10px 14px; }
   .group-list { display: flex; flex-direction: column; gap: 6px; }
   .side-group { display: flex; flex-direction: column; gap: 2px; }
   .group-head { height: 32px; padding: 0 7px 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-muted); transition: background-color 140ms ease, color 140ms ease; }
@@ -502,15 +416,6 @@
   .repo-row:hover :global(.repo-plus) { opacity: 1; }
   .repo-more { padding: 6px 8px; text-align: left; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); }
   .repo-more:hover { color: var(--text-secondary); }
-  .sidebar-footer { height: 42px; padding: 0 9px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; position: relative; }
-  .mem-status { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; color: var(--text-muted); }
-  .mem-status:hover, .mem-status.is-open { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .mem-num, .lang-btn { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; }
-  .metrics-pop-wrap { position: absolute; left: 8px; right: 8px; bottom: 48px; z-index: 40; }
-  .metrics-pop-wrap :global(.metrics-popover) { border-radius: 14px; padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-secondary); }
-  .mp-row { display: flex; justify-content: space-between; gap: 8px; }
-  .mp-head { color: var(--text-primary); font-weight: 600; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-  .mp-green { color: var(--green); }
   @media (prefers-reduced-motion: reduce) {
     .sidebar-wrap, .sidebar, .row-meta, .row-action { transition: none; }
   }

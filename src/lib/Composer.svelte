@@ -202,14 +202,16 @@
             <Icon name="plus" size={14} />
           </button>
 
-          <button
-            class="dir-chip mono"
-            title={activeTask ? i18n.t.openDirInFinder : i18n.t.switchProjectFolder}
-            onclick={onDirClick}
-          >
-            <span>{currentDir ? folderName(currentDir) : i18n.t.chooseDir}</span>
-            {#if !activeTask}<Icon name="chevron-down" size={11} />{/if}
-          </button>
+          {#if !activeTask}
+            <button
+              class="dir-chip mono"
+              title={i18n.t.switchProjectFolder}
+              onclick={onDirClick}
+            >
+              <span>{currentDir ? folderName(currentDir) : i18n.t.chooseDir}</span>
+              <Icon name="chevron-down" size={11} />
+            </button>
+          {/if}
         </div>
 
         <div class="pill-right">
@@ -428,8 +430,8 @@
   .pill-right :global(.pill-send) { width: 32px; height: 32px; border-radius: 50%; background: var(--send-bg); color: var(--send-fg); flex-shrink: 0; }
   .pill-right :global(.pill-send:disabled) { opacity: 1; background: var(--send-disabled-bg); color: var(--send-disabled-fg); }
   .pill-right :global(.pill-send:hover:not(:disabled)) { background: var(--send-hover); }
-  .pill-right :global(.pill-stop) { background: var(--red-solid); color: var(--on-solid); }
-  .pill-right :global(.pill-stop:hover) { background: var(--red-solid-hover); }
+  .pill-right :global(.pill-stop) { background: var(--send-bg); color: var(--send-fg); }
+  .pill-right :global(.pill-stop:hover) { background: var(--send-hover); }
   .slash-wrap :global(.slash-menu) { border-radius: 14px; padding: 5px; display: flex; flex-direction: column; gap: 1px; }
   .slash-item { width: 100%; padding: 8px 10px; border-radius: 8px; display: flex; align-items: center; gap: 10px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .slash-item:hover, .slash-item.active { background: var(--bg-surface-hover); }

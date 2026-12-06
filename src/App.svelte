@@ -48,7 +48,6 @@
   let sidebarMode = $state<'projects' | 'agents'>('projects');
   let showPalette = $state(false);
   let paletteQuery = $state('');
-  let showMetricsPopover = $state(false);
   let showMoreMenu = $state(false);
   let showCliMenu = $state(false);
   let cliPrefs = $state<Record<string, CliPrefs>>({});
@@ -62,9 +61,6 @@
   let items = $state<ChatItem[]>([]);
   let nextCursor = $state<number | null>(null);
   let totalCount = $state(0);
-  let mountedDomRows = $state(0);
-  let navHistory = $state<string[]>([]);
-  let navIndex = $state(-1);
   let unreadTaskIds = $state<Record<string, boolean>>({});
   let metrics = $state<SystemMetrics>({ app_mb: 92.4, cli_mb: 0, total_mb: 92.4, active_clis: 0, swap_used_mb: 0 });
 
@@ -295,7 +291,7 @@
   });
 
   function closeMenus() {
-    showCliMenu = showMoreMenu = showMetricsPopover = false;
+    showCliMenu = showMoreMenu = false;
   }
 
   function onPinchWheel(e: WheelEvent) {
@@ -317,7 +313,7 @@
     composerRef?.focus();
   }
 
-  async function selectTask(taskId: string, push = true) {
+  async function selectTask(taskId: string) {
     streamSmoother.flush();
     clearError();
     activeTaskId = taskId;
@@ -325,10 +321,6 @@
       const next = { ...unreadTaskIds };
       delete next[taskId];
       unreadTaskIds = next;
-    }
-    if (push && navHistory[navIndex] !== taskId) {
-      navHistory = [...navHistory.slice(0, navIndex + 1), taskId];
-      navIndex = navHistory.length - 1;
     }
     store.set(K_TASK, taskId);
     try {
@@ -340,14 +332,6 @@
     } catch (err) {
       showError(err, i18n.t.errLoadHistory);
     }
-  }
-
-  async function stepHistory(delta: -1 | 1) {
-    const idx = navIndex + delta;
-    if (idx < 0 || idx >= navHistory.length) return;
-    navIndex = idx;
-    const id = navHistory[idx];
-    if (tasks.some((t) => t.task_id === id)) await selectTask(id, false);
   }
 
   async function loadOlder() {
@@ -391,6 +375,13 @@
     }
     if (task_id !== activeTaskId) {
       if (payload.kind === 'turn_completed') unreadTaskIds = { ...unreadTaskIds, [task_id]: true };
+      return;
+    }
+    if (payload.kind === 'text_delta' && !payload.delta) {
+      if (findMsgTail(payload.message_id) < 0) {
+        totalCount++;
+        items = [...items, { id: payload.message_id, seq: ev.seq, role: 'assistant', text: '', created_at: ev.timestamp }];
+      }
       return;
     }
     if (payload.kind === 'thinking_delta' || payload.kind === 'text_delta') {
@@ -493,8 +484,9 @@
     const pendingId = crypto.randomUUID();
     items = [...items, { id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user', text, attachments: attach.length ? attach : undefined, created_at: Date.now() }];
     sending = true;
+    let target = activeTask;
+    let created = false;
     try {
-      let target = activeTask;
       if (!target) {
         const cli = clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ?? clis.find((c) => c.available)?.cli_type ?? selectedCli;
         const info = clis.find((c) => c.cli_type === cli);
@@ -504,10 +496,9 @@
           effort: prefs.effort ?? info?.default_effort ?? null,
           fast_mode: Boolean(info?.supports_fast && prefs.fast_mode),
         });
+        created = true;
         tasks = [target, ...tasks];
         activeTaskId = target.task_id;
-        navHistory = [...navHistory.slice(0, navIndex + 1), target.task_id];
-        navIndex = navHistory.length - 1;
         store.set(K_TASK, target.task_id);
         refreshMetrics();
       }
@@ -525,6 +516,10 @@
       }
     } catch (err) {
       items = items.filter((m) => m.id !== pendingId);
+      if (created && target) {
+        tasks = tasks.filter((t) => t.task_id !== target!.task_id);
+        if (activeTaskId === target.task_id) activeTaskId = null;
+      }
       if (!draftText) {
         draftText = text;
         pendingAttachments = attach;
@@ -653,7 +648,6 @@
     <Sidebar
       collapsed={sidebarCollapsed}
       bind:mode={sidebarMode}
-      {theme}
       {clis}
       {repos}
       {tasks}
@@ -661,27 +655,16 @@
       {draftDir}
       {selectedCli}
       {unreadTaskIds}
-      canGoBack={navIndex > 0}
-      canGoForward={navIndex >= 0 && navIndex < navHistory.length - 1}
       {showPalette}
-      bind:showMetricsPopover
-      {metrics}
-      {mountedDomRows}
-      totalCount={totalCount || items.length}
-      {displayHz}
       onCollapse={() => (sidebarCollapsed = true)}
       onOpenPalette={() => {
         showPalette = true;
         paletteQuery = '';
       }}
-      onBack={() => stepHistory(-1)}
-      onForward={() => stepHistory(1)}
       onStartDraft={startDraft}
-      onPickFolder={handlePickFolder}
       onSelectTask={(id) => selectTask(id)}
       onCloseTask={handleCloseTask}
       onRenameTask={handleRename}
-      onToggleTheme={toggleTheme}
     />
 
     <main class="main-pane">
@@ -695,15 +678,12 @@
                 <Icon name="sidebar" size={14} />
               </GlassSurface>
             </div>
-          {/if}
-
-          {#if activeTask}
-            <div transition:macosPop={{ y: -3, scale: 0.94, duration: 200 }}>
-              <GlassSurface variant="pill" shadow="subtle" class="active-tab-pill">
+            {#if activeTask}
+              <div class="collapsed-title" transition:macosPop={{ y: -2, scale: 0.96, duration: 180 }}>
                 <CliIcon type={currentCliType} size={14} />
                 <span class="tab-pill-title"><GlassSwap text={activeTask.title} /></span>
-              </GlassSurface>
-            </div>
+              </div>
+            {/if}
           {/if}
         </div>
 
@@ -747,6 +727,9 @@
                   <button class="more-item" disabled={!currentDir} onclick={() => { showMoreMenu = false; if (currentDir) openLocal(currentDir); }}>
                     <span>{i18n.t.openInFinder}</span>
                   </button>
+                  <button class="more-item" onclick={() => { showMoreMenu = false; handlePickFolder(); }}>
+                    <span>{i18n.t.palettePickFolder}</span>
+                  </button>
                   <button class="more-item" onclick={() => { showMoreMenu = false; showPalette = true; paletteQuery = ''; }}>
                     <span>{i18n.t.commandPalette}</span><span class="mono more-kbd">⌘K</span>
                   </button>
@@ -764,6 +747,11 @@
                   <button class="more-item" onclick={() => { showMoreMenu = false; toggleTheme(); }}>
                     <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
                   </button>
+                  <div class="menu-sep"></div>
+                  <div class="menu-foot mono">
+                    <span>{Math.round(metrics.total_mb)} MB</span>
+                    <span>{displayHz}Hz</span>
+                  </div>
                 </GlassSurface>
               </div>
             {/if}
@@ -785,13 +773,9 @@
               <VirtualMessageList
                 {items}
                 taskId={activeTask.task_id}
-                cliType={activeTask.cli_type}
-                cliName={cliGroupName(activeTask.cli_type)}
-                modelLabel={currentModelLabel}
                 hasOlder={nextCursor !== null}
                 taskTitle={activeTask.title}
                 projectDir={activeTask.project_dir}
-                createdAt={activeTask.updated_at}
                 isRunning={sending || activeTask.status === 'running'}
                 canRollback={activeTask.can_rollback}
                 onLoadOlder={loadOlder}
@@ -801,7 +785,6 @@
                 onLoadFileDiff={(snap, path) => activeTask ? ipc.getFileDiff(activeTask.task_id, snap, path) : Promise.reject(new Error(i18n.t.errNoActiveTask))}
                 onRollback={handleRollback}
                 onQuickPrompt={(p) => { draftText = p; composerRef?.focus(); }}
-                onMountedCountChange={(n) => (mountedDomRows = n)}
               />
             </div>
           {/key}
@@ -906,8 +889,9 @@
   .main-chrome.with-lights { padding-left: 86px; }
   .main-chrome-left { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
   .main-chrome-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
-  .main-chrome :global(.active-tab-pill) { height: 30px; padding: 0 13px; border-radius: 999px; color: var(--text-primary); gap: 7px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; min-width: 0; max-width: min(420px, 100%); }
+  .collapsed-title { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; min-width: 0; max-width: min(380px, 100%); padding-left: 4px; }
   .tab-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); white-space: nowrap; }
   .main-chrome :global(.glass-icon-btn) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
   .main-chrome :global(.glass-icon-btn:hover), .main-chrome :global(.glass-icon-btn.is-on) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-pill) { height: 30px; padding: 0 13px; border-radius: 999px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); gap: 5px; }
