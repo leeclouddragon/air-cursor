@@ -1,27 +1,28 @@
 <script lang="ts">
-  // Restrained macOS Tahoe Floating Sidebar Island (zero footer clutter, zero ghost chrome).
+  // Restrained macOS Tahoe Sidebar — Projects (repo-bound sessions) + Conversations (no-project standalone sessions).
   import { i18n } from './i18n.svelte';
   import { cliGroupName, folderName, formatRelTime, sortByUrgency } from './helpers';
-  import { GlassLens } from './liquid-glass';
-  import { macosPageSlide, macosPop, macosSlide } from './motion';
+  import { GlassSurface } from './liquid-glass';
+  import { macosPopover, macosSlide } from './motion';
   import CliIcon from './CliIcon.svelte';
   import Icon from './Icon.svelte';
   import type { CliInfo, CliType, TaskSummary } from './types';
 
   interface Props {
     collapsed: boolean;
-    mode: 'projects' | 'agents';
     clis: CliInfo[];
-    repos: string[];
     tasks: TaskSummary[];
     activeTaskId: string | null;
-    draftDir: string | null;
+    draftDir: string;
     selectedCli: CliType;
     unreadTaskIds: Record<string, boolean>;
     showPalette: boolean;
+    agentFilter: CliType | null;
+    showAgentFilter: boolean;
     onCollapse: () => void;
     onOpenPalette: () => void;
-    onStartDraft: (dir: string | null, cli?: CliType) => void;
+    onPickFolder: () => void;
+    onStartDraft: (dir: string, cli?: CliType) => void;
     onSelectTask: (id: string) => void;
     onCloseTask: (e: MouseEvent, id: string) => void;
     onRenameTask: (id: string, title: string) => void;
@@ -29,37 +30,48 @@
 
   let {
     collapsed,
-    mode = $bindable(),
     clis,
-    repos,
     tasks,
     activeTaskId,
     draftDir,
     selectedCli,
     unreadTaskIds,
     showPalette,
+    agentFilter = $bindable(),
+    showAgentFilter = $bindable(),
     onCollapse,
     onOpenPalette,
+    onPickFolder,
     onStartDraft,
     onSelectTask,
     onCloseTask,
     onRenameTask,
   }: Props = $props();
 
-  let slideDir = $state<1 | -1>(1);
-  let showAllIdleRepos = $state(false);
-  let collapsedGroups = $state<Record<string, boolean>>({});
+  const PROJECT_CAP = 5;
+  const PROJECT_ROWS_CAP = 3;
+
+  let collapsedProjects = $state<Record<string, boolean>>({});
+  let expandedProjectRows = $state<Record<string, boolean>>({});
+  let showAllProjects = $state(false);
   let renamingId = $state<string | null>(null);
   let renameDraft = $state('');
 
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
-  const currentDir = $derived(activeTask?.project_dir ?? draftDir);
-  const waitingTasks = $derived(tasks.filter((t) => t.status === 'waiting_approval'));
+  const filterableClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
+  const filteredTasks = $derived(agentFilter ? tasks.filter((t) => t.cli_type === agentFilter) : tasks);
 
+  // Bucket 1: Projects — conversations that belong to a concrete project directory.
   const projectGroups = $derived.by(() => {
     const byDir = new Map<string, TaskSummary[]>();
-    for (const t of tasks) (byDir.get(t.project_dir) ?? byDir.set(t.project_dir, []).get(t.project_dir)!).push(t);
-    if (!activeTask && draftDir && !byDir.has(draftDir)) byDir.set(draftDir, []);
+    for (const t of filteredTasks) {
+      const dir = t.project_dir.trim();
+      if (!dir) continue;
+      (byDir.get(dir) ?? byDir.set(dir, []).get(dir)!).push(t);
+    }
+    if (!activeTask && draftDir.trim() && !byDir.has(draftDir.trim())) {
+      byDir.set(draftDir.trim(), []);
+    }
     return [...byDir.entries()]
       .map(([dir, list]) => {
         const sorted = sortByUrgency(list);
@@ -67,7 +79,7 @@
           dir,
           name: folderName(dir),
           tasks: sorted,
-          hasDraft: !activeTask && draftDir === dir,
+          hasDraft: !activeTask && draftDir.trim() === dir,
           waiting: sorted.filter((t) => t.status === 'waiting_approval').length,
           latest: sorted.length ? Math.max(...sorted.map((t) => t.updated_at)) : Date.now(),
         };
@@ -75,35 +87,18 @@
       .sort((a, b) => b.waiting - a.waiting || Number(b.hasDraft) - Number(a.hasDraft) || b.latest - a.latest);
   });
 
-  const agentGroups = $derived.by(() => {
-    const primary: CliType[] = ['codex', 'claude', 'agy'];
-    const types: CliType[] = [...primary, ...new Set(tasks.map((t) => t.cli_type).filter((c) => !primary.includes(c)))];
-    return types.map((cliType) => {
-      const info = clis.find((c) => c.cli_type === cliType);
-      return {
-        cliType,
-        label: cliGroupName(cliType),
-        available: info ? info.available : true,
-        tasks: sortByUrgency(tasks.filter((t) => t.cli_type === cliType)),
-        hasDraft: !activeTask && draftDir !== null && selectedCli === cliType,
-      };
-    });
-  });
+  const visibleProjects = $derived(showAllProjects ? projectGroups : projectGroups.slice(0, PROJECT_CAP));
 
-  const idleRepos = $derived.by(() => {
-    const active = new Set(projectGroups.map((g) => g.dir));
-    return repos.filter((r) => !active.has(r));
-  });
-  const visibleIdleRepos = $derived(showAllIdleRepos ? idleRepos : idleRepos.slice(0, 5));
+  // Bucket 2: Conversations — standalone conversations with NO project (outside-of-project / $HOME / new general chat).
+  const standaloneTasks = $derived(sortByUrgency(filteredTasks.filter((t) => !t.project_dir.trim())));
+  const showStandaloneDraft = $derived(!activeTask && !draftDir.trim() && (!agentFilter || agentFilter === selectedCli));
 
-  function setMode(next: 'projects' | 'agents') {
-    if (next === mode) return;
-    slideDir = next === 'agents' ? 1 : -1;
-    mode = next;
+  function toggleProject(dir: string) {
+    collapsedProjects = { ...collapsedProjects, [dir]: !collapsedProjects[dir] };
   }
 
-  function toggleGroup(key: string) {
-    collapsedGroups = { ...collapsedGroups, [key]: !collapsedGroups[key] };
+  function toggleProjectExpandRows(dir: string) {
+    expandedProjectRows = { ...expandedProjectRows, [dir]: !expandedProjectRows[dir] };
   }
 
   function commitRename(id: string) {
@@ -124,13 +119,13 @@
             : 'idle';
 </script>
 
-{#snippet sessionRow(task: TaskSummary, showAgentIcon: boolean)}
+{#snippet sessionRow(task: TaskSummary, nested: boolean)}
   {@const dot = dotClass(task)}
   <div
-    class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+    class="session-row {nested ? 'is-nested' : ''} {task.task_id === activeTaskId ? 'active' : ''}"
     role="button"
     tabindex="0"
-    title={`${task.title} · ${showAgentIcon ? cliGroupName(task.cli_type) : task.project_dir} (${i18n.t.doubleClickRename})`}
+    title={`${task.title} · ${task.project_dir ? folderName(task.project_dir) : i18n.t.noProject} · ${cliGroupName(task.cli_type)} (${i18n.t.doubleClickRename})`}
     onclick={() => onSelectTask(task.task_id)}
     ondblclick={(e) => {
       e.stopPropagation();
@@ -139,13 +134,9 @@
     }}
     onkeydown={(e) => e.key === 'Enter' && onSelectTask(task.task_id)}
   >
-    <span class="ico-slot" title={showAgentIcon ? cliGroupName(task.cli_type) : undefined}>
-      {#if showAgentIcon}
-        <CliIcon type={task.cli_type} size={14} />
-        {#if dot !== 'idle'}<span class="ico-pip pip-{dot}"></span>{/if}
-      {:else}
-        <span class="dot dot-{dot}"></span>
-      {/if}
+    <span class="ico-slot" title={cliGroupName(task.cli_type)}>
+      <CliIcon type={task.cli_type} size={13.5} />
+      {#if dot !== 'idle'}<span class="ico-pip pip-{dot}"></span>{/if}
     </span>
 
     {#if renamingId === task.task_id}
@@ -164,24 +155,22 @@
       <span class="row-label">{task.title}</span>
     {/if}
 
-    <div class="row-right">
-      <span class="row-meta {showAgentIcon ? '' : 'mono'}">
-        {#if showAgentIcon}
-          {formatRelTime(task.updated_at)}
-        {:else}
-          {task.title.trim().toLowerCase() !== folderName(task.project_dir).toLowerCase()
-            ? folderName(task.project_dir)
-            : formatRelTime(task.updated_at)}
-        {/if}
-      </span>
-      <button
-        class="row-action row-close"
-        title={i18n.t.closeTaskTitle}
-        aria-label={i18n.t.closeTaskAria}
-        onclick={(e) => onCloseTask(e, task.task_id)}
-      >
-        <Icon name="close" size={11} />
-      </button>
+    <div class="row-right {task.external ? 'is-readonly' : ''}">
+      {#if task.status === 'waiting_approval'}
+        <span class="row-meta is-waiting">{i18n.t.rowPending}</span>
+      {:else}
+        <span class="row-meta">{formatRelTime(task.updated_at)}</span>
+      {/if}
+      {#if !task.external}
+        <button
+          class="row-action row-close"
+          title={i18n.t.closeTaskTitle}
+          aria-label={i18n.t.closeTaskAria}
+          onclick={(e) => onCloseTask(e, task.task_id)}
+        >
+          <Icon name="close" size={11} />
+        </button>
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -197,226 +186,455 @@
           <Icon name="search" size={14} />
         </button>
       </div>
+
+      <div class="filter-wrap">
+        <button
+          class="chrome-btn {agentFilter || showAgentFilter ? 'is-on' : ''}"
+          title={i18n.t.filterAgentAria}
+          aria-label={i18n.t.filterAgentAria}
+          aria-expanded={showAgentFilter}
+          onclick={(e) => {
+            e.stopPropagation();
+            showAgentFilter = !showAgentFilter;
+          }}
+        >
+          {#if agentFilter}
+            <CliIcon type={agentFilter} size={13} />
+          {:else}
+            <Icon name="filter" size={13} />
+          {/if}
+        </button>
+
+        {#if showAgentFilter}
+          <div class="filter-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -4, duration: 180 }}>
+            <GlassSurface
+              class="filter-menu"
+              shadow="float"
+              role="menu"
+              tabindex={-1}
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.key === 'Escape' && (showAgentFilter = false)}
+            >
+              <button
+                class="filter-item {agentFilter === null ? 'is-selected' : ''}"
+                onclick={() => {
+                  agentFilter = null;
+                  showAgentFilter = false;
+                }}
+              >
+                <span>{i18n.t.filterAllAgents}</span>
+                {#if agentFilter === null}<Icon name="check" size={12} />{/if}
+              </button>
+              {#each filterableClis as c (c.cli_type)}
+                <button
+                  class="filter-item {agentFilter === c.cli_type ? 'is-selected' : ''}"
+                  onclick={() => {
+                    agentFilter = agentFilter === c.cli_type ? null : c.cli_type;
+                    showAgentFilter = false;
+                  }}
+                >
+                  <span class="filter-item-left">
+                    <CliIcon type={c.cli_type} size={13} />
+                    <span>{cliGroupName(c.cli_type)}</span>
+                  </span>
+                  {#if agentFilter === c.cli_type}<Icon name="check" size={12} />{/if}
+                </button>
+              {/each}
+            </GlassSurface>
+          </div>
+        {/if}
+      </div>
     </header>
 
     <div class="sidebar-top-controls">
-      <button class="nav-row {!activeTask && draftDir ? 'is-active-draft' : ''}" onclick={() => onStartDraft(currentDir)}>
-        <Icon name="compose" size={14} />
+      <button class="nav-row {!activeTask && !draftDir.trim() ? 'is-active-draft' : ''}" onclick={() => onStartDraft('', agentFilter ?? undefined)}>
+        <Icon name="plus" size={14} />
         <span>{i18n.t.newTask}</span>
         <span class="nav-kbd mono">⌘N</span>
       </button>
-
-      {#if waitingTasks.length > 0}
-        <button
-          class="waiting-banner"
-          transition:macosPop={{ y: -4, scale: 0.96, duration: 200 }}
-          onclick={() => onSelectTask(waitingTasks[0].task_id)}
-        >
-          <span class="waiting-left">
-            <span class="dot dot-waiting"></span>
-            <span>{i18n.t.waitingApprovalBanner(waitingTasks.length)}</span>
-          </span>
-          <Icon name="chevron-right" size={12} />
-        </button>
-      {/if}
-
-      <div class="glass-seg" role="radiogroup" aria-label="Sidebar grouping">
-        <GlassLens value={mode} compact />
-        <button type="button" role="radio" aria-checked={mode === 'projects'} class="seg-opt {mode === 'projects' ? 'is-selected' : ''}" onclick={() => setMode('projects')}>
-          <span class="seg-label">{i18n.t.sectionProjects}</span>
-        </button>
-        <button type="button" role="radio" aria-checked={mode === 'agents'} class="seg-opt {mode === 'agents' ? 'is-selected' : ''}" onclick={() => setMode('agents')}>
-          <span class="seg-label">{i18n.t.sectionAgents}</span>
-        </button>
-      </div>
     </div>
 
     <div class="sidebar-scroll">
-      {#key mode}
-        <div class="group-list" in:macosPageSlide={{ direction: slideDir, duration: 160, distance: 8 }}>
-          {#if mode === 'projects'}
-            {#each projectGroups as proj (proj.dir)}
-              {@const open = !collapsedGroups[`p:${proj.dir}`]}
-              <div class="side-group">
+      {#if projectGroups.length > 0}
+        <section class="side-section">
+          <div class="section-head">
+            <span class="section-label">{i18n.t.sectionProjects}</span>
+            <button class="section-btn" title={i18n.t.pickProjectFolder} aria-label={i18n.t.pickProjectFolder} onclick={onPickFolder}>
+              <Icon name="plus" size={12} />
+            </button>
+          </div>
+
+          <div class="project-list">
+            {#each visibleProjects as proj (proj.dir)}
+              {@const open = !collapsedProjects[proj.dir]}
+              {@const rowsExpanded = Boolean(expandedProjectRows[proj.dir])}
+              {@const shownTasks = rowsExpanded ? proj.tasks : proj.tasks.slice(0, PROJECT_ROWS_CAP)}
+              <div class="project-block">
                 <div
-                  class="group-head"
+                  class="project-head"
                   role="button"
                   tabindex="0"
                   title={proj.dir}
-                  onclick={() => toggleGroup(`p:${proj.dir}`)}
-                  onkeydown={(e) => e.key === 'Enter' && toggleGroup(`p:${proj.dir}`)}
+                  onclick={() => toggleProject(proj.dir)}
+                  onkeydown={(e) => e.key === 'Enter' && toggleProject(proj.dir)}
                 >
-                  <span class="ico-slot"><Icon name="chevron-right" size={11} class="group-chev {open ? 'is-open' : ''}" /></span>
-                  <span class="group-title">{proj.name}</span>
-                  <div class="row-right">
-                    <button
-                      class="row-action"
-                      title={i18n.t.newTaskInProject(proj.name)}
-                      aria-label={i18n.t.newTaskInProject(proj.name)}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        onStartDraft(proj.dir);
-                      }}
-                    >
-                      <Icon name="plus" size={12} />
-                    </button>
-                  </div>
+                  <span class="ico-slot"><Icon name="folder" size={13.5} class="proj-ico" /></span>
+                  <span class="row-label">{proj.name}</span>
+                  <button
+                    class="row-action"
+                    title={i18n.t.newTaskInProject(proj.name)}
+                    aria-label={i18n.t.newTaskInProject(proj.name)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      collapsedProjects = { ...collapsedProjects, [proj.dir]: false };
+                      onStartDraft(proj.dir, agentFilter ?? undefined);
+                    }}
+                  >
+                    <Icon name="plus" size={12} />
+                  </button>
                 </div>
+
                 {#if open}
-                  <div class="group-children" transition:macosSlide={{ duration: 200 }}>
+                  <div class="project-rows" transition:macosSlide={{ duration: 180 }}>
                     {#if proj.hasDraft}
-                      <div class="session-row active is-draft-row">
-                        <span class="ico-slot"><CliIcon type={selectedCli} size={14} /></span>
+                      <div class="session-row is-nested active is-draft-row">
+                        <span class="ico-slot"><CliIcon type={selectedCli} size={13.5} /></span>
                         <span class="row-label">{i18n.t.draftTitle}</span>
                         <span class="row-time-static">{i18n.t.justNow}</span>
                       </div>
                     {/if}
-                    {#each proj.tasks as task (task.task_id)}
+                    {#each shownTasks as task (task.task_id)}
                       {@render sessionRow(task, true)}
                     {/each}
+                    {#if proj.tasks.length > PROJECT_ROWS_CAP}
+                      <button class="more-toggle is-nested" onclick={() => toggleProjectExpandRows(proj.dir)}>
+                        {rowsExpanded ? i18n.t.showLess : i18n.t.showMore}
+                      </button>
+                    {/if}
                   </div>
                 {/if}
               </div>
             {/each}
 
-            {#if visibleIdleRepos.length > 0}
-              <div class="idle-repos">
-                {#each visibleIdleRepos as repo (repo)}
-                  <button class="repo-row" title={i18n.t.newTaskInProject(repo)} onclick={() => onStartDraft(repo)}>
-                    <Icon name="folder" size={14} class="repo-icon" />
-                    <span class="row-label">{folderName(repo)}</span>
-                    <Icon name="plus" size={12} class="repo-plus" />
-                  </button>
-                {/each}
-                {#if idleRepos.length > 5}
-                  <button class="repo-more" onclick={() => (showAllIdleRepos = !showAllIdleRepos)}>
-                    {showAllIdleRepos ? i18n.t.showLess : i18n.t.moreFolders(idleRepos.length - 5)}
-                  </button>
-                {/if}
-              </div>
+            {#if projectGroups.length > PROJECT_CAP}
+              <button class="more-toggle" onclick={() => (showAllProjects = !showAllProjects)}>
+                {showAllProjects ? i18n.t.showLess : i18n.t.moreProjects(projectGroups.length - PROJECT_CAP)}
+              </button>
             {/if}
-          {:else}
-            {#each agentGroups as g (g.cliType)}
-              {@const hasKids = g.tasks.length > 0 || g.hasDraft}
-              {@const open = hasKids && !collapsedGroups[`a:${g.cliType}`]}
-              <div class="side-group">
-                <div
-                  class="group-head {g.available ? '' : 'is-disabled'}"
-                  role="button"
-                  tabindex="0"
-                  title={hasKids ? i18n.t.agentTaskCount(g.label, g.tasks.length) : g.available ? i18n.t.startWithAgent(g.label) : i18n.t.agentNotInstalled(g.label)}
-                  onclick={() => (hasKids ? toggleGroup(`a:${g.cliType}`) : g.available && onStartDraft(currentDir, g.cliType))}
-                  onkeydown={(e) => e.key === 'Enter' && (hasKids ? toggleGroup(`a:${g.cliType}`) : g.available && onStartDraft(currentDir, g.cliType))}
-                >
-                  <span class="ico-slot"><CliIcon type={g.cliType} size={14} /></span>
-                  <span class="group-title">{g.label}</span>
-                  <div class="row-right">
-                    {#if !g.available}<span class="row-meta">{i18n.t.notInstalled}</span>{/if}
-                    {#if g.available}
-                      <button
-                        class="row-action"
-                        title={i18n.t.startWithAgent(g.label)}
-                        aria-label={i18n.t.startWithAgent(g.label)}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          onStartDraft(currentDir, g.cliType);
-                        }}
-                      >
-                        <Icon name="plus" size={12} />
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-                {#if open}
-                  <div class="group-children" transition:macosSlide={{ duration: 200 }}>
-                    {#if g.hasDraft && draftDir}
-                      <div class="session-row active is-draft-row">
-                        <span class="ico-slot"><span class="dot dot-draft"></span></span>
-                        <span class="row-label">{i18n.t.draftTitle}</span>
-                        <span class="row-time-static mono">{folderName(draftDir)}</span>
-                      </div>
-                    {/if}
-                    {#each g.tasks as task (task.task_id)}
-                      {@render sessionRow(task, false)}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/each}
+          </div>
+        </section>
+      {/if}
+
+      <section class="side-section">
+        <div class="section-head">
+          <span class="section-label">{i18n.t.sectionConversations}</span>
+          <button
+            class="section-btn"
+            title={i18n.t.newConversationNoProject}
+            aria-label={i18n.t.newConversationNoProject}
+            onclick={() => onStartDraft('', agentFilter ?? undefined)}
+          >
+            <Icon name="plus" size={12} />
+          </button>
+        </div>
+
+        <div class="section-list">
+          {#if showStandaloneDraft}
+            <div class="session-row active is-draft-row">
+              <span class="ico-slot"><CliIcon type={selectedCli} size={13.5} /></span>
+              <span class="row-label">{i18n.t.draftTitle}</span>
+              <span class="row-time-static">{i18n.t.justNow}</span>
+            </div>
+          {/if}
+
+          {#each standaloneTasks as task (task.task_id)}
+            {@render sessionRow(task, false)}
+          {/each}
+
+          {#if !showStandaloneDraft && standaloneTasks.length === 0}
+            <div class="empty-hint">{i18n.t.noConversationsInFilter}</div>
           {/if}
         </div>
-      {/key}
+      </section>
     </div>
   </aside>
 </div>
 
 <style>
-  /* 6px top + 1px border + 34px chrome = exact 24.0px traffic-light center axis */
-  .sidebar-wrap { width: 276px; flex-shrink: 0; height: 100%; padding: 6px 0 6px 6px; overflow: hidden; transition: width 340ms var(--ease-spring-smooth), padding 340ms var(--ease-spring-smooth); }
-  .sidebar-wrap.is-collapsed { width: 0; padding-left: 0; }
-  .sidebar { width: 270px; height: 100%; background: var(--bg-sidebar); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--sidebar-shadow); display: flex; flex-direction: column; position: relative; user-select: none; transition: transform 340ms var(--ease-spring-smooth), opacity 220ms ease; }
-  .sidebar-wrap.is-collapsed .sidebar { transform: translate3d(-16px, 0, 0) scale(0.985); opacity: 0; pointer-events: none; }
-  .sidebar-chrome { height: 34px; padding: 0 10px 0 78px; display: flex; align-items: center; justify-content: flex-start; flex-shrink: 0; }
-  .chrome-pair { display: inline-flex; align-items: center; gap: 2px; }
-  .chrome-btn { width: 28px; height: 28px; border-radius: 7px; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; }
-  .chrome-btn:hover:not(:disabled), .chrome-btn.is-on { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .sidebar-top-controls { padding: 4px 10px 8px; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
-  .nav-row { width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; }
-  .nav-row:hover, .nav-row.is-active-draft { background: var(--bg-surface-hover); }
-  .nav-kbd { margin-left: auto; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); }
-  .waiting-banner { width: 100%; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--bg-sidebar-elevated); color: var(--text-primary); display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; }
-  .waiting-banner:hover { background: var(--bg-active); }
-  .waiting-left { display: flex; align-items: center; gap: 7px; }
-  .glass-seg { position: relative; isolation: isolate; width: 100%; height: 32px; display: grid; grid-template-columns: 1fr 1fr; align-items: center; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); }
-  .seg-opt { position: relative; height: 26px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-ui); line-height: 1; font-weight: 500; color: var(--text-muted); transition: color 180ms ease; }
-  .seg-opt:hover, .seg-opt.is-selected { color: var(--text-primary); }
-  .seg-label { position: relative; z-index: 2; }
-  .sidebar-scroll { flex: 1; overflow-y: auto; padding: 2px 10px 14px; }
-  .group-list { display: flex; flex-direction: column; gap: 6px; }
-  .side-group { display: flex; flex-direction: column; gap: 2px; }
-  .group-head { height: 32px; padding: 0 7px 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-muted); transition: background-color 140ms ease, color 140ms ease; }
-  .group-head:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .group-head.is-disabled { opacity: 0.45; cursor: default; }
-  .group-head :global(.group-chev) { color: var(--text-faint); transform: rotate(0deg); transition: transform 220ms var(--ease-spring-crisp); }
-  .group-head :global(.group-chev.is-open) { transform: rotate(90deg); }
-  .ico-slot { position: relative; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-  .ico-pip { position: absolute; right: -2px; bottom: -2px; width: 5.5px; height: 5.5px; border-radius: 50%; border: 1.5px solid var(--bg-sidebar); }
-  .session-row.active .ico-pip { border-color: var(--bg-active); }
-  .pip-running, .dot-running { background: var(--dot-running); }
-  .pip-waiting, .dot-waiting { background: var(--dot-waiting); }
-  .pip-unread, .dot-unread { background: var(--dot-done); }
-  .pip-error, .dot-error { background: var(--dot-error); }
-  .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-  .dot-draft { border: 1.4px solid var(--dot-idle); }
-  .dot-idle { background: var(--dot-idle); }
-  .group-title { flex: 1; min-width: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .group-children { display: flex; flex-direction: column; gap: 2px; padding-left: 4px; }
-  .session-row { height: 34px; padding: 0 7px 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; transition: background-color 140ms ease, box-shadow 180ms ease, transform 200ms var(--ease-spring-crisp); }
+  /* Exact 24.0px traffic-light axis alignment: 6px outer pad + 1px border + 34px/2 = 24.0px. */
+  .sidebar-wrap {
+    width: 276px;
+    flex-shrink: 0;
+    padding: 6px 0 6px 6px;
+    display: flex;
+    overflow: hidden;
+    transition:
+      width 360ms var(--ease-spring-smooth),
+      padding 360ms var(--ease-spring-smooth),
+      opacity 220ms ease;
+  }
+  .sidebar-wrap.is-collapsed {
+    width: 0;
+    padding: 6px 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .sidebar {
+    width: 270px;
+    flex-shrink: 0;
+    height: 100%;
+    border-radius: 14px;
+    background: var(--bg-sidebar);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    backdrop-filter: blur(22px) saturate(150%);
+  }
+  .sidebar-chrome {
+    height: 34px;
+    padding: 0 8px 0 74px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .chrome-pair { display: flex; align-items: center; gap: 2px; }
+  .chrome-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+  }
+  .chrome-btn:hover, .chrome-btn.is-on { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+  .filter-wrap { position: relative; flex-shrink: 0; }
+  .filter-menu-wrap { position: absolute; right: 0; top: 32px; z-index: 45; }
+  .filter-menu-wrap :global(.filter-menu) {
+    min-width: 162px;
+    padding: 5px;
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .filter-item {
+    width: 100%;
+    padding: 6px 9px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    color: var(--text-secondary);
+    text-align: left;
+  }
+  .filter-item:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .filter-item.is-selected { color: var(--text-primary); font-weight: 500; }
+  .filter-item-left { display: inline-flex; align-items: center; gap: 7px; }
+
+  .sidebar-top-controls {
+    padding: 6px 10px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nav-row {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 500;
+  }
+  .nav-row:hover { background: var(--bg-surface-hover); }
+  .nav-row.is-active-draft { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); }
+  .nav-kbd { margin-left: auto; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); }
+
+  .sidebar-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .side-section { display: flex; flex-direction: column; gap: 3px; }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 2px 4px 2px 10px;
+    min-height: 22px;
+  }
+  .section-label {
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    font-weight: 500;
+    color: var(--text-muted);
+    user-select: none;
+  }
+  .section-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .section-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+  .project-list { display: flex; flex-direction: column; gap: 6px; }
+  .project-block { display: flex; flex-direction: column; gap: 1px; }
+  .project-rows, .section-list { display: flex; flex-direction: column; gap: 1px; }
+
+  .project-head {
+    width: 100%;
+    height: 30px;
+    padding: 0 6px 0 10px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .project-head:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .project-head :global(.proj-ico) { color: var(--text-muted); }
+
+  .session-row {
+    width: 100%;
+    height: 32px;
+    padding: 0 8px 0 10px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    color: var(--text-primary);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .session-row.is-nested { padding-left: 20px; }
   .session-row:hover { background: var(--bg-surface-hover); }
-  .session-row:active { transform: scale(0.985); }
-  .session-row.active { background: var(--bg-active); box-shadow: var(--active-row-shadow); }
-  .is-draft-row .row-label { font-style: italic; color: var(--text-secondary); }
-  .row-label { flex: 1; min-width: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 400; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-row.active .row-label { font-weight: 500; }
-  .row-rename { flex: 1; min-width: 0; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--border-focus); background: var(--bg-code); color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); outline: none; }
-  .row-time-static, .row-meta { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
-  .row-right { position: relative; display: inline-flex; align-items: center; justify-content: flex-end; min-width: 22px; height: 22px; flex-shrink: 0; }
-  .row-meta { transition: opacity 130ms ease, transform 200ms var(--ease-spring-crisp); }
-  .row-action { position: absolute; right: 0; width: 22px; height: 22px; border-radius: 6px; color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; opacity: 0; transform: scale(0.82); pointer-events: none; transition: opacity 130ms ease, transform 200ms var(--ease-spring-crisp), background-color 130ms ease, color 130ms ease; }
-  .group-head:hover .row-meta, .session-row:hover .row-meta { opacity: 0; transform: scale(0.86); }
-  .group-head:hover .row-action, .session-row:hover .row-action { opacity: 1; transform: scale(1); pointer-events: auto; }
+  .session-row.active { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); font-weight: 500; }
+  .session-row.is-draft-row { color: var(--text-secondary); }
+
+  .ico-slot {
+    width: 15px;
+    height: 15px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ico-pip {
+    position: absolute;
+    right: -2px;
+    bottom: -1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1.5px solid var(--bg-sidebar);
+  }
+  .pip-running { background: var(--dot-running); animation: soft-pulse 1.5s ease-in-out infinite; }
+  .pip-waiting { background: var(--dot-waiting); }
+  .pip-error { background: var(--dot-error); }
+  .pip-unread { background: var(--dot-done); }
+  @keyframes soft-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.84); } }
+
+  .row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-rename {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .row-right {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    min-width: 24px;
+    height: 22px;
+  }
+  .row-meta, .row-time-static {
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .row-meta.is-waiting { color: var(--amber); font-weight: 500; }
+
+  .row-action {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    opacity: 0;
+    flex-shrink: 0;
+    transition: opacity 130ms ease, background-color 130ms ease, color 130ms ease;
+  }
+  .row-close { position: absolute; right: 0; }
   .row-action:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .row-close:hover { background: var(--bg-error); color: var(--red); }
-  .idle-repos { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
-  .repo-row { width: 100%; height: 32px; padding: 0 7px 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); text-align: left; }
-  .repo-row:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .repo-row .row-label { color: inherit; }
-  .repo-row :global(.repo-icon) { color: var(--text-faint); }
-  .repo-row :global(.repo-plus) { opacity: 0; color: var(--text-muted); transition: opacity 130ms ease; }
-  .repo-row:hover :global(.repo-plus) { opacity: 1; }
-  .repo-more { padding: 6px 8px; text-align: left; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); }
-  .repo-more:hover { color: var(--text-secondary); }
+  .project-head:hover .row-action, .project-head:focus-within .row-action { opacity: 1; }
+  .session-row:hover .row-right:not(.is-readonly) .row-meta,
+  .session-row:focus-within .row-right:not(.is-readonly) .row-meta { opacity: 0; }
+  .session-row:hover .row-close, .session-row:focus-within .row-close { opacity: 1; }
+
+  .more-toggle {
+    align-self: flex-start;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    color: var(--text-muted);
+  }
+  .more-toggle.is-nested { padding-left: 20px; }
+  .more-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+
+  .empty-hint {
+    padding: 8px 10px;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
+    color: var(--text-faint);
+  }
   @media (prefers-reduced-motion: reduce) {
-    .sidebar-wrap, .sidebar, .row-meta, .row-action { transition: none; }
+    .sidebar-wrap, .pip-running { transition: none; animation: none; }
   }
 </style>

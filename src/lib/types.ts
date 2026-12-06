@@ -32,12 +32,12 @@ export interface TaskSummary {
   cli_type: CliType;
   status: TaskStatus;
   updated_at: number; // unix epoch ms
-  can_rollback: boolean;
   preview_url: string | null;
   last_summary: string | null;
   model?: string | null;
   effort?: string | null;
   fast_mode?: boolean;
+  external?: boolean;
 }
 
 export interface ToolActivityCard {
@@ -64,7 +64,6 @@ export interface ChangedFile {
 export interface TurnSummaryCard {
   changed_files: ChangedFile[];
   plain_summary: string;
-  snapshot_id: string | null;
   preview_url: string | null;
 }
 
@@ -121,7 +120,6 @@ export type TaskStreamPayload =
   | {
       kind: 'task_status_changed';
       status: TaskStatus;
-      can_rollback?: boolean;
       preview_url?: string | null;
     }
   | {

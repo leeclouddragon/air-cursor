@@ -81,16 +81,16 @@
   }
 
   export function resetHeight() {
-    if (textareaEl) textareaEl.style.height = '26px';
+    if (textareaEl) textareaEl.style.height = '24px';
   }
 
   function autoResize() {
     if (!textareaEl) return;
-    if (!draftText) return (textareaEl.style.height = '26px');
+    if (!draftText) return (textareaEl.style.height = '24px');
     const prev = textareaEl.style.transition;
     textareaEl.style.transition = 'none';
-    textareaEl.style.height = '26px';
-    textareaEl.style.height = `${Math.min(184, Math.max(26, textareaEl.scrollHeight))}px`;
+    textareaEl.style.height = '24px';
+    textareaEl.style.height = `${Math.min(184, Math.max(24, textareaEl.scrollHeight))}px`;
     void textareaEl.offsetHeight;
     textareaEl.style.transition = prev;
   }
@@ -193,7 +193,7 @@
         oninput={autoResize}
         onpaste={onPaste}
         onkeydown={onKeydown}
-        placeholder={currentDir ? i18n.t.composerPlaceholderReady : i18n.t.composerPlaceholderNoDir}
+        placeholder={i18n.t.composerPlaceholderReady}
       ></textarea>
 
       <div class="pill-toolbar">
@@ -208,7 +208,7 @@
               title={i18n.t.switchProjectFolder}
               onclick={onDirClick}
             >
-              <span>{currentDir ? folderName(currentDir) : i18n.t.chooseDir}</span>
+              <span>{currentDir ? folderName(currentDir) : i18n.t.noProject}</span>
               <Icon name="chevron-down" size={11} />
             </button>
           {/if}
@@ -388,17 +388,17 @@
   .composer-dock { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 28px 18px; pointer-events: none; z-index: 22; }
   .composer-col { max-width: var(--stream-max-width); margin: 0 auto; width: 100%; display: flex; flex-direction: column; gap: 7px; pointer-events: auto; }
   .attach-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 6px; }
-  .att-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--glass-fallback-bg); border: 1px solid var(--border-strong); color: var(--text-secondary); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .att-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--glass-fallback-bg); border: 1px solid var(--border-strong); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); }
   .att-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; color: var(--text-muted); }
   .att-remove:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .composer-col :global(.pill-box) { border-radius: 22px; padding: 13px 12px 10px 15px; display: flex; flex-direction: column; gap: 9px; }
-  .composer-input { width: 100%; height: 26px; max-height: 184px; resize: none; border: none; outline: none; background: transparent; color: var(--text-primary); font-size: var(--fs-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); padding: 0 2px; transition: height 180ms var(--ease-spring-crisp); }
+  .composer-input { width: 100%; height: 24px; max-height: 184px; resize: none; border: none; outline: none; background: transparent; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); padding: 0 2px; transition: height 180ms var(--ease-spring-crisp); }
   .composer-input::placeholder { color: var(--text-faint); }
   .pill-toolbar, .pill-left, .pill-right { display: flex; align-items: center; gap: 6px; }
   .pill-toolbar { justify-content: space-between; gap: 8px; }
   .pill-plus { width: 28px; height: 28px; border-radius: 50%; background: var(--bg-btn-subtle); color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
   .pill-plus:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .dir-chip, .cli-select-btn { height: 30px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-ui); line-height: var(--lh-ui); white-space: nowrap; }
+  .dir-chip, .cli-select-btn { height: 28px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-ui); line-height: var(--lh-ui); white-space: nowrap; }
   .dir-chip { color: var(--text-muted); }
   .dir-chip:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .cli-select-wrap { position: relative; }
@@ -412,8 +412,8 @@
   .cfg-popover-wrap { position: absolute; right: 0; bottom: 68px; z-index: 45; }
   .cfg-popover-wrap :global(.cfg-popover) { width: 276px; padding: 6px; border-radius: 16px; overflow: hidden; }
   .cfg-page { display: flex; flex-direction: column; gap: 2px; }
-  .cfg-row, .cfg-opt { width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; cursor: pointer; }
-  .cfg-row { height: 36px; }
+  .cfg-row, .cfg-opt { width: 100%; height: 32px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; cursor: pointer; }
+  .cfg-row { height: 34px; }
   .cfg-row:hover, .cfg-opt:hover:not(:disabled), .cfg-opt.selected { background: var(--bg-surface-hover); }
   .cfg-opt.selected { font-weight: 500; }
   .cfg-label { flex-shrink: 0; }
@@ -422,18 +422,18 @@
   .cfg-val-text { max-width: 132px; }
   .cfg-val :global(.cfg-chev-ico) { color: var(--text-faint); }
   .cfg-divider { height: 1px; background: var(--border); margin: 4px 8px; }
-  .cfg-back { width: 100%; height: 34px; padding: 0 8px; margin-bottom: 3px; border-radius: 8px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-muted); text-align: left; }
+  .cfg-back { width: 100%; height: 32px; padding: 0 8px; margin-bottom: 3px; border-radius: 8px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 6px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-muted); text-align: left; }
   .cfg-back:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
   .cfg-sublist { display: flex; flex-direction: column; gap: 2px; max-height: 248px; overflow-y: auto; }
   .cli-menu-left, .cfg-agent-right { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
-  .cli-mb { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .cli-mb { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .pill-right :global(.pill-send) { width: 32px; height: 32px; border-radius: 50%; background: var(--send-bg); color: var(--send-fg); flex-shrink: 0; }
   .pill-right :global(.pill-send:disabled) { opacity: 1; background: var(--send-disabled-bg); color: var(--send-disabled-fg); }
   .pill-right :global(.pill-send:hover:not(:disabled)) { background: var(--send-hover); }
   .pill-right :global(.pill-stop) { background: var(--send-bg); color: var(--send-fg); }
   .pill-right :global(.pill-stop:hover) { background: var(--send-hover); }
   .slash-wrap :global(.slash-menu) { border-radius: 14px; padding: 5px; display: flex; flex-direction: column; gap: 1px; }
-  .slash-item { width: 100%; padding: 8px 10px; border-radius: 8px; display: flex; align-items: center; gap: 10px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .slash-item { width: 100%; padding: 7px 10px; border-radius: 8px; display: flex; align-items: center; gap: 10px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .slash-item:hover, .slash-item.active { background: var(--bg-surface-hover); }
   .slash-cmd { font-weight: 600; min-width: 92px; }
   .slash-desc { color: var(--text-secondary); }

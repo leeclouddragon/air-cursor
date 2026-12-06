@@ -66,7 +66,6 @@ const CLI_CATALOG: CliInfo[] = [
 const listeners = new Set<Listener>();
 const tasks = new Map<string, TaskSummary>();
 const messages = new Map<string, ChatItem[]>();
-const snapshots = new Map<string, ChatItem[][]>();
 const timers = new Map<string, number[]>();
 let seq = 100;
 
@@ -91,12 +90,12 @@ const clearTimers = (id: string) => {
       cli_type: 'codex',
       status: 'idle',
       updated_at: now - 120_000,
-      can_rollback: true,
       preview_url: 'http://localhost:5173',
       last_summary: 'Aligned 3-column pricing grid spacing.',
       model: 'gpt-6.2-astra',
       effort: 'xhigh',
       fast_mode: false,
+      external: false,
     },
     {
       task_id: 'task-2',
@@ -105,12 +104,12 @@ const clearTimers = (id: string) => {
       cli_type: 'claude',
       status: 'waiting_approval',
       updated_at: now - 30_000,
-      can_rollback: true,
       preview_url: null,
       last_summary: 'Added UTF-8 BOM prefix.',
       model: 'opus',
       effort: 'high',
       fast_mode: false,
+      external: false,
     },
     {
       task_id: 'task-3',
@@ -119,12 +118,68 @@ const clearTimers = (id: string) => {
       cli_type: 'agy',
       status: 'running',
       updated_at: now - 12_000,
-      can_rollback: false,
       preview_url: null,
       last_summary: 'Inspecting hero SVG dimensions.',
       model: 'gemini-4-neon',
       effort: 'high',
       fast_mode: false,
+      external: false,
+    },
+    {
+      task_id: 'ext:codex:native-1',
+      title: 'Audit SQLite WAL checkpoint cadence',
+      project_dir: '~/Projects/air-cursor',
+      cli_type: 'codex',
+      status: 'idle',
+      updated_at: now - 3_600_000 * 5,
+      preview_url: null,
+      last_summary: null,
+      model: 'gpt-6.2-astra',
+      effort: 'high',
+      fast_mode: false,
+      external: true,
+    },
+    {
+      task_id: 'ext:agy:general-1',
+      title: 'GUI Coding Agent Memory Usage',
+      project_dir: '',
+      cli_type: 'agy',
+      status: 'idle',
+      updated_at: now - 3_600_000 * 19,
+      preview_url: null,
+      last_summary: null,
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fast_mode: false,
+      external: true,
+    },
+    {
+      task_id: 'ext:claude:general-2',
+      title: 'Disk Space Cleanup & Cloud Sync',
+      project_dir: '',
+      cli_type: 'claude',
+      status: 'idle',
+      updated_at: now - 86_400_000 * 9,
+      preview_url: null,
+      last_summary: null,
+      model: 'opus',
+      effort: 'high',
+      fast_mode: false,
+      external: true,
+    },
+    {
+      task_id: 'ext:agy:general-3',
+      title: 'Cow Hoof Trimming Game Concept',
+      project_dir: '',
+      cli_type: 'agy',
+      status: 'idle',
+      updated_at: now - 86_400_000 * 15,
+      preview_url: null,
+      last_summary: null,
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fast_mode: false,
+      external: true,
     },
   ];
   for (const t of seeded) tasks.set(t.task_id, t);
@@ -172,7 +227,6 @@ export function getColumns(width: number): number {
           { path: 'src/styles/tokens.css', additions: 28, deletions: 11 },
         ],
         plain_summary: 'Aligned pricing tiers into a 3-column responsive grid.',
-        snapshot_id: 'snap-01',
         preview_url: 'http://localhost:5173',
       },
       created_at: now - 120_000,
@@ -196,6 +250,26 @@ export function getColumns(width: number): number {
     { id: 'm-31', seq: 1, role: 'user', text: 'Align the hero brand icon with the subtitle and verify contrast in dark mode.', created_at: now - 25_000 },
     { id: 'm-32', seq: 2, role: 'assistant', text: 'Inspecting SVG dimensions and contrast variables in `Hero.svelte` now.', created_at: now - 12_000 },
   ]);
+
+  messages.set('ext:codex:native-1', [
+    { id: 'm-41', seq: 1, role: 'user', text: 'Check why SQLite WAL reads stall on startup.', created_at: now - 3_600_000 * 5 },
+    { id: 'm-42', seq: 2, role: 'assistant', text: 'Warming the WAL read-mark on open eliminates first-page recovery latency.', created_at: now - 3_600_000 * 5 + 4000 },
+  ]);
+
+  messages.set('ext:agy:general-1', [
+    { id: 'm-51', seq: 1, role: 'user', text: 'Compare memory footprint of local coding agent desktop shells.', created_at: now - 3_600_000 * 19 },
+    { id: 'm-52', seq: 2, role: 'assistant', text: 'WKWebView + Rust uses ~90 MB baseline compared to ~1.5 GB for multi-process Electron shells.', created_at: now - 3_600_000 * 19 + 4000 },
+  ]);
+
+  messages.set('ext:claude:general-2', [
+    { id: 'm-61', seq: 1, role: 'user', text: 'Help me find the largest folders on disk to archive.', created_at: now - 86_400_000 * 9 },
+    { id: 'm-62', seq: 2, role: 'assistant', text: 'Scanned top directories and listed the biggest reclaimable caches.', created_at: now - 86_400_000 * 9 + 4000 },
+  ]);
+
+  messages.set('ext:agy:general-3', [
+    { id: 'm-71', seq: 1, role: 'user', text: 'Outline a satisfying tactile mini-game loop.', created_at: now - 86_400_000 * 15 },
+    { id: 'm-72', seq: 2, role: 'assistant', text: 'Here is a crisp 3-stage core loop with haptic feedback milestones.', created_at: now - 86_400_000 * 15 + 4000 },
+  ]);
 })();
 
 export const mockEngine = {
@@ -216,21 +290,21 @@ export const mockEngine = {
     cfg?: { model?: string | null; effort?: string | null; fast_mode?: boolean }
   ): Promise<TaskSummary> {
     const id = `task-${Date.now().toString(36)}`;
-    const folder = project_dir.split('/').filter(Boolean).pop() || 'project';
+    const folder = project_dir.trim() ? project_dir.split('/').filter(Boolean).pop() || 'project' : 'New Conversation';
     const cli = CLI_CATALOG.find((c) => c.cli_type === cli_type);
     const task: TaskSummary = {
       task_id: id,
       title: title?.trim() || folder,
-      project_dir: project_dir.trim() || '~/Projects/app',
+      project_dir: project_dir.trim(),
       cli_type,
       status: 'idle',
       updated_at: Date.now(),
-      can_rollback: false,
       preview_url: null,
       last_summary: null,
       model: cfg?.model ?? cli?.default_model ?? null,
       effort: cfg?.effort ?? cli?.default_effort ?? null,
       fast_mode: cfg?.fast_mode ?? false,
+      external: false,
     };
     tasks.set(id, task);
     messages.set(id, []);
@@ -261,7 +335,6 @@ export const mockEngine = {
     clearTimers(id);
     tasks.delete(id);
     messages.delete(id);
-    snapshots.delete(id);
   },
 
   async getMessages(id: string, cursor: number | null, limit = 80): Promise<MessagePage> {
@@ -276,9 +349,6 @@ export const mockEngine = {
     if (!task) throw new Error('Thread not found');
     const list = messages.get(id) ?? [];
     if (list.length === 0 && text.trim()) await this.renameTask(id, text.trim().slice(0, 32));
-    const stack = snapshots.get(id) ?? [];
-    stack.push(structuredClone(list));
-    snapshots.set(id, stack);
 
     const nextSeq = (list.at(-1)?.seq ?? 0) + 1;
     const userItem: ChatItem = { id: `u-${Date.now()}`, seq: nextSeq, role: 'user', text, attachments: attachments?.length ? attachments : undefined, created_at: Date.now() };
@@ -286,6 +356,7 @@ export const mockEngine = {
     list.push(userItem, assistantItem);
     messages.set(id, list);
 
+    task.external = false;
     task.status = 'running';
     task.updated_at = Date.now();
     emit(id, { kind: 'task_status_changed', status: 'running' });
@@ -298,13 +369,12 @@ export const mockEngine = {
       const reply = 'Applied the requested changes and verified the local build cleanly.';
       assistantItem.text = reply;
       emit(id, { kind: 'text_delta', message_id: assistantItem.id, delta: reply });
-      const summary = { changed_files: [{ path: 'src/App.svelte', additions: 12, deletions: 4 }], plain_summary: reply, snapshot_id: `snap-${Date.now().toString(36)}`, preview_url: 'http://localhost:5173' };
+      const summary = { changed_files: [{ path: 'src/App.svelte', additions: 12, deletions: 4 }], plain_summary: reply, preview_url: 'http://localhost:5173' };
       assistantItem.turn_summary = summary;
       task.status = 'idle';
-      task.can_rollback = true;
       task.preview_url = summary.preview_url;
       emit(id, { kind: 'turn_completed', message_id: assistantItem.id, summary });
-      emit(id, { kind: 'task_status_changed', status: 'idle', can_rollback: true, preview_url: summary.preview_url });
+      emit(id, { kind: 'task_status_changed', status: 'idle', preview_url: summary.preview_url });
     }, 320);
     timers.set(id, [t1]);
     return structuredClone(userItem);
@@ -316,7 +386,7 @@ export const mockEngine = {
     if (target?.approval) target.approval.resolved = allow ? 'allowed' : 'denied';
     if (!task) return;
     task.status = 'idle';
-    emit(id, { kind: 'task_status_changed', status: 'idle', can_rollback: true });
+    emit(id, { kind: 'task_status_changed', status: 'idle' });
   },
 
   async stopTask(id: string) {
@@ -326,19 +396,6 @@ export const mockEngine = {
       task.status = 'idle';
       emit(id, { kind: 'task_status_changed', status: 'idle' });
     }
-  },
-
-  async rollbackLastTurn(id: string): Promise<TaskSummary> {
-    clearTimers(id);
-    const task = tasks.get(id);
-    if (!task) throw new Error('Thread not found');
-    const stack = snapshots.get(id) ?? [];
-    if (stack.length) messages.set(id, stack.pop()!);
-    else messages.set(id, (messages.get(id) ?? []).slice(0, -2));
-    task.can_rollback = stack.length > 0;
-    task.status = 'idle';
-    emit(id, { kind: 'task_status_changed', status: 'idle', can_rollback: task.can_rollback });
-    return structuredClone(task);
   },
 
   async getMetrics(): Promise<SystemMetrics> {

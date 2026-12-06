@@ -25,7 +25,6 @@
 
   const K_THEME = 'aircursor-theme-v2';
   const K_SIDEBAR = 'aircursor-sidebar-collapsed';
-  const K_MODE = 'aircursor-sidebar-mode-v1';
   const K_TASK = 'aircursor-last-task';
   const K_CLI = 'aircursor-last-cli';
   const K_PREFS = 'aircursor-cli-configs-v1';
@@ -45,7 +44,8 @@
   let displayHz = $state(120);
 
   let sidebarCollapsed = $state(false);
-  let sidebarMode = $state<'projects' | 'agents'>('projects');
+  let agentFilter = $state<CliType | null>(null);
+  let showAgentFilter = $state(false);
   let showPalette = $state(false);
   let paletteQuery = $state('');
   let showMoreMenu = $state(false);
@@ -56,7 +56,7 @@
   let repos = $state<string[]>([]);
   let tasks = $state<TaskSummary[]>([]);
   let activeTaskId = $state<string | null>(null);
-  let draftDir = $state<string | null>(null);
+  let draftDir = $state<string>('');
   let selectedCli = $state<CliType>('codex');
   let items = $state<ChatItem[]>([]);
   let nextCursor = $state<number | null>(null);
@@ -114,7 +114,7 @@
   });
 
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
-  const currentDir = $derived(activeTask?.project_dir ?? draftDir);
+  const currentDir = $derived(activeTask ? activeTask.project_dir : draftDir);
   const sortedTasks = $derived(sortByUrgency(tasks));
   const visibleClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
@@ -147,7 +147,6 @@
     };
     const all: SlashCmd[] = [
       { cmd: '/new', desc: i18n.t.slashNew, run: clear(() => startDraft(currentDir)) },
-      { cmd: '/rollback', desc: i18n.t.slashRollback, run: clear(handleRollback) },
       { cmd: '/open', desc: i18n.t.slashOpen, run: clear(() => currentDir && openLocal(currentDir)) },
       { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
       { cmd: '/lang', desc: i18n.t.slashLang, run: clear(() => i18n.toggle()) },
@@ -159,13 +158,13 @@
   const paletteItems = $derived.by((): PaletteItem[] => {
     const q = paletteQuery.trim().toLowerCase();
     const list: PaletteItem[] = [
-      { id: 'act-new', group: i18n.t.paletteGroupActions, label: i18n.t.paletteNewTask, meta: '⌘N', run: () => startDraft(currentDir) },
+      { id: 'act-new', group: i18n.t.paletteGroupActions, label: i18n.t.paletteNewTask, meta: '⌘N', run: () => startDraft('') },
       { id: 'act-folder', group: i18n.t.paletteGroupActions, label: i18n.t.palettePickFolder, run: handlePickFolder },
       { id: 'act-lang', group: i18n.t.paletteGroupActions, label: i18n.t.paletteSwitchLang, meta: i18n.locale === 'en' ? 'EN / 中' : '中 / EN', run: () => i18n.toggle() },
       { id: 'act-theme', group: i18n.t.paletteGroupActions, label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
       { id: 'act-zi', group: i18n.t.paletteGroupActions, label: i18n.t.zoomCurrent(Math.round(uiZoom * 100)), meta: '⌘+', run: () => adjustZoom(0.05) },
       { id: 'act-zo', group: i18n.t.paletteGroupActions, label: i18n.t.zoomOut, meta: '⌘-', run: () => adjustZoom(-0.05) },
-      ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.paletteGroupTasks, label: t.title, meta: `${cliShort(t.cli_type)} · ${folderName(t.project_dir)}`, run: () => selectTask(t.task_id) })),
+      ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.paletteGroupTasks, label: t.title, meta: `${cliShort(t.cli_type)} · ${t.project_dir ? folderName(t.project_dir) : i18n.t.noProject}`, run: () => selectTask(t.task_id) })),
       ...repos.map((r) => ({ id: `r-${r}`, group: i18n.t.paletteGroupProjects, label: folderName(r), meta: shortPath(r), run: () => startDraft(r) })),
     ];
     const filtered = q ? list.filter((i) => i.label.toLowerCase().includes(q) || (i.meta?.toLowerCase().includes(q) ?? false)) : list;
@@ -178,7 +177,6 @@
     store.set(K_THEME, theme);
   });
   $effect(() => store.set(K_SIDEBAR, sidebarCollapsed ? '1' : '0'));
-  $effect(() => store.set(K_MODE, sidebarMode));
   $effect(() => store.set(K_CLI, selectedCli));
   $effect(() => {
     const n = tasks.filter((t) => t.status === 'waiting_approval').length;
@@ -224,8 +222,6 @@
     const t = store.get(K_THEME);
     if (t === 'light' || t === 'dark') theme = t;
     sidebarCollapsed = store.get(K_SIDEBAR) === '1';
-    const m = store.get(K_MODE);
-    if (m === 'projects' || m === 'agents') sidebarMode = m;
     const c = store.get(K_CLI) as CliType | null;
     if (c === 'codex' || c === 'claude' || c === 'agy') selectedCli = c;
     const z = Number(store.get(K_ZOOM));
@@ -261,8 +257,8 @@
       if (initTasks.length) {
         const last = store.get(K_TASK);
         await selectTask(last && initTasks.some((x) => x.task_id === last) ? last : initTasks[0].task_id);
-      } else if (wsRepos.length) {
-        draftDir = wsRepos[0];
+      } else {
+        draftDir = '';
       }
       unlistenEvents = await ipc.onTaskEventsBatch(enqueueBatch);
       unlistenDrop = await ipc.onFileDrop(onNativeDrop);
@@ -291,7 +287,7 @@
   });
 
   function closeMenus() {
-    showCliMenu = showMoreMenu = false;
+    showCliMenu = showMoreMenu = showAgentFilter = false;
   }
 
   function onPinchWheel(e: WheelEvent) {
@@ -301,12 +297,12 @@
     if (Math.abs(d) >= 0.001) setZoomTarget(uiZoom + d, true);
   }
 
-  function startDraft(dir: string | null, cli?: CliType) {
+  function startDraft(dir: string, cli?: CliType) {
     streamSmoother.flush();
     clearError();
     if (cli) selectedCli = cli;
     activeTaskId = null;
-    draftDir = dir ?? currentDir ?? repos[0] ?? null;
+    draftDir = dir.trim();
     items = [];
     nextCursor = null;
     totalCount = 0;
@@ -368,7 +364,7 @@
       if (payload.status !== 'running') streamSmoother.flush(task_id);
       tasks = tasks.map((t) =>
         t.task_id === task_id
-          ? { ...t, status: payload.status, can_rollback: payload.can_rollback ?? t.can_rollback, preview_url: payload.preview_url !== undefined ? payload.preview_url : t.preview_url, updated_at: ev.timestamp }
+          ? { ...t, status: payload.status, preview_url: payload.preview_url !== undefined ? payload.preview_url : t.preview_url, updated_at: ev.timestamp }
           : t
       );
       return;
@@ -403,7 +399,7 @@
     } else if (payload.kind === 'turn_completed') {
       const idx = findMsgTail(payload.message_id);
       if (idx >= 0) items[idx] = { ...items[idx], turn_summary: payload.summary };
-      tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, last_summary: payload.summary.plain_summary, preview_url: payload.summary.preview_url ?? t.preview_url, can_rollback: true } : t));
+      tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, last_summary: payload.summary.plain_summary, preview_url: payload.summary.preview_url ?? t.preview_url } : t));
     } else if (payload.kind === 'error') {
       totalCount++;
       items = [...items, { id: payload.message_id, seq: ev.seq, role: 'system', text: `${i18n.t.errExecPrefix}${payload.error}`, created_at: ev.timestamp }];
@@ -453,7 +449,7 @@
       tasks = tasks.filter((t) => t.task_id !== taskId);
       if (activeTaskId === taskId) {
         if (tasks.length) await selectTask(tasks[0].task_id);
-        else startDraft(closed?.project_dir ?? repos[0] ?? null);
+        else startDraft(closed?.project_dir ?? '');
       }
       refreshMetrics();
     } catch (err) {
@@ -464,17 +460,7 @@
   async function handleSend() {
     if (sending || !draftText.trim() || activeTask?.status === 'running') return;
     clearError();
-    let dir = activeTask?.project_dir ?? draftDir;
-    if (!activeTask && !dir) {
-      try {
-        dir = await ipc.pickDirectory();
-      } catch (err) {
-        return showError(err, i18n.t.errPickFolder);
-      }
-      if (!dir) return;
-      draftDir = dir;
-      if (!repos.includes(dir)) repos = [dir, ...repos];
-    }
+    const dir = activeTask ? activeTask.project_dir : draftDir.trim();
     const text = draftText.trim();
     const attach = [...pendingAttachments];
     draftText = '';
@@ -491,7 +477,7 @@
         const cli = clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ?? clis.find((c) => c.available)?.cli_type ?? selectedCli;
         const info = clis.find((c) => c.cli_type === cli);
         const prefs = cliPrefs[cli] ?? {};
-        target = await ipc.createTask(dir!, cli, undefined, {
+        target = await ipc.createTask(dir, cli, undefined, {
           model: prefs.model ?? info?.default_model ?? null,
           effort: prefs.effort ?? info?.default_effort ?? null,
           fast_mode: Boolean(info?.supports_fast && prefs.fast_mode),
@@ -503,6 +489,10 @@
         refreshMetrics();
       }
       const saved = await ipc.sendMessage(target.task_id, text, attach);
+      if (target.external) {
+        const adoptedId = target.task_id;
+        tasks = tasks.map((t) => (t.task_id === adoptedId ? { ...t, external: false, updated_at: Date.now() } : t));
+      }
       if (ipc.isTauri) {
         if (activeTaskId === target.task_id) {
           items = items.map((m) => (m.id === pendingId ? saved : m));
@@ -551,21 +541,6 @@
       await ipc.stopTask(activeTask.task_id);
     } catch (err) {
       showError(err, i18n.t.errStop);
-    }
-  }
-
-  async function handleRollback() {
-    if (!activeTask?.can_rollback) return;
-    clearError();
-    try {
-      const updated = await ipc.rollbackLastTurn(activeTask.task_id);
-      tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
-      const page = await ipc.getMessages(updated.task_id, null, 80);
-      items = page.items;
-      nextCursor = page.next_cursor;
-      totalCount = page.total_count;
-    } catch (err) {
-      showError(err, i18n.t.errRollback);
     }
   }
 
@@ -626,13 +601,10 @@
       setZoomTarget(1, true);
     } else if (k === 'n' && !e.shiftKey) {
       e.preventDefault();
-      startDraft(currentDir);
+      startDraft('');
     } else if (k === 'b' && !e.shiftKey) {
       e.preventDefault();
       sidebarCollapsed = !sidebarCollapsed;
-    } else if (k === 'z' && e.shiftKey && activeTask?.can_rollback && activeTask.status !== 'running') {
-      e.preventDefault();
-      handleRollback();
     } else if (/^[1-9]$/.test(e.key)) {
       const target = sortedTasks[Number(e.key) - 1];
       if (target) {
@@ -647,20 +619,21 @@
   <div class="shell {showPalette ? 'is-recessed' : ''}" style={Math.abs(zoomScaleRatio - 1) > 0.0005 ? `transform: scale(${zoomScaleRatio.toFixed(4)});` : ''}>
     <Sidebar
       collapsed={sidebarCollapsed}
-      bind:mode={sidebarMode}
       {clis}
-      {repos}
       {tasks}
       {activeTaskId}
       {draftDir}
       {selectedCli}
       {unreadTaskIds}
       {showPalette}
+      bind:agentFilter
+      bind:showAgentFilter
       onCollapse={() => (sidebarCollapsed = true)}
       onOpenPalette={() => {
         showPalette = true;
         paletteQuery = '';
       }}
+      onPickFolder={handlePickFolder}
       onStartDraft={startDraft}
       onSelectTask={(id) => selectTask(id)}
       onCloseTask={handleCloseTask}
@@ -688,14 +661,6 @@
         </div>
 
         <div class="main-chrome-right">
-          {#if activeTask?.can_rollback && activeTask.status !== 'running'}
-            <div transition:macosPop={{ y: -3, scale: 0.92, duration: 180 }}>
-              <GlassSurface as="button" variant="pill" shadow="subtle" class="glass-top-pill" title={i18n.t.rollbackTooltip} onclick={handleRollback}>
-                {i18n.t.rollback}
-              </GlassSurface>
-            </div>
-          {/if}
-
           {#if activeTask?.preview_url}
             <div transition:macosPop={{ y: -3, scale: 0.92, duration: 180 }}>
               <GlassSurface as="button" variant="pill" shadow="subtle" class="glass-top-pill glass-top-preview" title={i18n.t.openPreviewTooltip} onclick={() => activeTask?.preview_url && openPreview(activeTask.preview_url)}>
@@ -777,13 +742,10 @@
                 taskTitle={activeTask.title}
                 projectDir={activeTask.project_dir}
                 isRunning={sending || activeTask.status === 'running'}
-                canRollback={activeTask.can_rollback}
                 onLoadOlder={loadOlder}
                 onApprove={handleApproval}
                 onOpenPreview={openPreview}
                 onOpenLocalPath={openLocal}
-                onLoadFileDiff={(snap, path) => activeTask ? ipc.getFileDiff(activeTask.task_id, snap, path) : Promise.reject(new Error(i18n.t.errNoActiveTask))}
-                onRollback={handleRollback}
                 onQuickPrompt={(p) => { draftText = p; composerRef?.focus(); }}
               />
             </div>
@@ -791,11 +753,18 @@
         {:else}
           <div class="draft-stage" in:macosCanvasReveal={{ duration: 200 }}>
             <div class="draft-inner">
-              <button class="draft-dir-link mono" onclick={handlePickFolder}>
-                <Icon name="folder" size={14} />
-                <span>{draftDir ? shortPath(draftDir) : i18n.t.selectFolder}</span>
-                <Icon name="chevron-down" size={11} />
-              </button>
+              <div class="draft-dir-row">
+                <button class="draft-dir-link mono" onclick={handlePickFolder}>
+                  <Icon name="folder" size={14} />
+                  <span>{draftDir ? shortPath(draftDir) : i18n.t.noProject}</span>
+                  <Icon name="chevron-down" size={11} />
+                </button>
+                {#if draftDir}
+                  <button class="draft-dir-clear" title={i18n.t.noProject} aria-label={i18n.t.noProject} onclick={() => (draftDir = '')}>
+                    <Icon name="close" size={11} />
+                  </button>
+                {/if}
+              </div>
 
               <h1 class="draft-title">{i18n.t.draftHeadline}</h1>
 
@@ -891,38 +860,41 @@
   .main-chrome-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
   .collapsed-title { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; min-width: 0; max-width: min(380px, 100%); padding-left: 4px; }
   .tab-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-faint); white-space: nowrap; }
+  .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); white-space: nowrap; }
   .main-chrome :global(.glass-icon-btn) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
   .main-chrome :global(.glass-icon-btn:hover), .main-chrome :global(.glass-icon-btn.is-on) { color: var(--text-primary); }
-  .main-chrome :global(.glass-top-pill) { height: 30px; padding: 0 13px; border-radius: 999px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); gap: 5px; }
+  .main-chrome :global(.glass-top-pill) { height: 28px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); gap: 5px; }
   .main-chrome :global(.glass-top-pill:hover) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-preview) { color: var(--green); }
   .more-wrap { position: relative; }
   .more-menu-wrap { position: absolute; right: 0; top: 38px; z-index: 45; }
   .more-menu-wrap :global(.more-menu) { min-width: 210px; padding: 5px; border-radius: 14px; display: flex; flex-direction: column; gap: 1px; }
   .menu-sep { height: 1px; background: var(--border); margin: 4px 7px; }
-  .more-item { width: 100%; padding: 7px 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; }
+  .more-item { width: 100%; padding: 6px 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; }
   .more-item:hover:not(:disabled) { background: var(--bg-surface-hover); }
-  .more-kbd { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .more-kbd { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .error-strip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); width: min(680px, calc(100% - 48px)); padding: 9px 14px; border-radius: 12px; background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
   .error-close { color: var(--red); width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
   .canvas-body, .canvas-layer { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
   .draft-stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 48px 28px 144px; }
   .draft-inner { width: 100%; max-width: 560px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px; }
+  .draft-dir-row { display: inline-flex; align-items: center; gap: 4px; }
   .draft-dir-link { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .draft-dir-link:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .draft-title { font-size: var(--fs-display); line-height: var(--lh-display); font-weight: 600; letter-spacing: var(--ls-display); color: var(--text-primary); }
+  .draft-dir-clear { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-faint); }
+  .draft-dir-clear:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .draft-title { font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
   .engine-seg { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 3px; padding: 4px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--border); }
-  .engine-opt { position: relative; height: 36px; padding: 0 16px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-muted); transition: color 180ms ease; }
+  .engine-opt { position: relative; height: 34px; padding: 0 15px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-muted); transition: color 180ms ease; }
   .engine-opt:hover:not(:disabled), .engine-opt.is-selected { color: var(--text-primary); }
   .engine-content { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 7px; }
   .draft-prompts { margin-top: 2px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-  .draft-chip { padding: 7px 14px; border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); display: inline-flex; align-items: center; gap: 5px; }
+  .draft-chip { padding: 6px 13px; border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); display: inline-flex; align-items: center; gap: 5px; }
   .draft-chip:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .draft-chip :global(.chip-arrow) { color: var(--text-faint); transition: transform 200ms var(--ease-spring-crisp), color 140ms ease; }
   .draft-chip:hover :global(.chip-arrow) { color: var(--text-secondary); transform: translate(1.5px, -1.5px); }
   .zoom-hud-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 120; pointer-events: none; }
-  .zoom-hud-wrap :global(.zoom-hud) { padding: 6px 14px; border-radius: 999px; font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; color: var(--text-primary); }
+  .zoom-hud-wrap :global(.zoom-hud) { padding: 6px 14px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-primary); }
   @media (prefers-reduced-motion: reduce) {
     .shell, .main-chrome { transition: none; }
   }

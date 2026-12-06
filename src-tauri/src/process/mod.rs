@@ -2,7 +2,7 @@
 mod driver;
 mod wire;
 use crate::protocol::*;
-use crate::storage::{ShadowGitCheckpointer, StorageEngine};
+use crate::storage::StorageEngine;
 use driver::Driver;
 use std::{
     collections::HashMap,
@@ -311,16 +311,6 @@ fn strip_effort_paren(label: &str) -> String {
     t.rfind(" (").filter(|_| t.ends_with(')')).map(|i| t[..i].trim()).unwrap_or(t).to_owned()
 }
 
-pub(super) fn resolve_agy_model_id(base: &str, effort: Option<&str>) -> String {
-    if split_agy_effort(base).1.is_some() || base.starts_with("gemini-pro-orchestrator") {
-        return base.to_owned();
-    }
-    match effort.filter(|s| !s.is_empty()) {
-        Some(eff) => format!("{base}-{eff}"),
-        None => base.to_owned(),
-    }
-}
-
 fn agy_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
     static AGY_CACHE: OnceLock<Vec<ModelOption>> = OnceLock::new();
     let models = AGY_CACHE
@@ -438,17 +428,22 @@ impl SessionPool {
         effort: Option<String>,
         fast_mode: bool,
     ) -> Result<TaskSummary> {
-        let dir = if let Some(rest) = dir.strip_prefix("~/") {
-            PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unset")?).join(rest)
+        let stored_dir = if dir.trim().is_empty() {
+            String::new()
         } else {
-            PathBuf::from(dir)
+            let path = if let Some(rest) = dir.strip_prefix("~/") {
+                PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unset")?).join(rest)
+            } else {
+                PathBuf::from(&dir)
+            };
+            let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+            if !canonical.is_dir() {
+                return Err("project must be a directory".into());
+            }
+            canonical.to_string_lossy().into_owned()
         };
-        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
-        if !dir.is_dir() {
-            return Err("project must be a directory".into());
-        }
         let task = self.db.create_task_with_config(
-            dir.to_string_lossy().into_owned(),
+            stored_dir,
             cli,
             title,
             model,
@@ -469,6 +464,27 @@ impl SessionPool {
             }
         }
     }
+    fn ensure_adopted(&self, id: &str) -> Result<TaskSummary> {
+        if let Ok(task) = self.db.get_task(id) {
+            return Ok(task);
+        }
+        let Some(ext) = crate::cli_sessions::find_external_session(id) else {
+            return Err("task not found".into());
+        };
+        let history = crate::cli_sessions::read_external_messages(id, None, 250)
+            .map(|p| p.items)
+            .unwrap_or_default();
+        self.db.adopt_external_task(
+            ext.task_id,
+            ext.title,
+            ext.project_dir,
+            ext.cli_type,
+            ext.session_id,
+            ext.model,
+            ext.effort,
+            history,
+        )
+    }
     pub async fn update_task_config(
         &self,
         id: &str,
@@ -476,6 +492,7 @@ impl SessionPool {
         effort: Option<String>,
         fast_mode: bool,
     ) -> Result<TaskSummary> {
+        let _ = self.ensure_adopted(id)?;
         let updated = self.db.update_task_config(id, model, effort, fast_mode)?;
         let slot = self.slots.lock().unwrap().get(id).cloned();
         if let Some(slot) = slot {
@@ -489,7 +506,9 @@ impl SessionPool {
                 driver.apply_config(updated.clone()).await?;
                 let needs_respawn = is_idle
                     && match updated.cli_type {
-                        CliType::Claude => prev_model != updated.model || prev_effort != updated.effort,
+                        CliType::Claude | CliType::Agy => {
+                            prev_model != updated.model || prev_effort != updated.effort
+                        }
                         CliType::Codex => prev_fast != updated.fast_mode,
                         _ => false,
                     };
@@ -553,7 +572,23 @@ impl SessionPool {
                 }
             }
             CliType::Agy => {
-                cmd.arg("acp");
+                cmd.args([
+                    "--print=",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                ]);
+                if let Some(m) = task.model.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["--model", m]);
+                }
+                if let Some(e) = task.effort.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["--effort", e]);
+                }
+                if let Some(id) = &previous {
+                    cmd.args(["--conversation", id]);
+                }
+                cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
             }
             CliType::GrokBuild => {
                 return Err("Grok Build has no supported streaming transport".into())
@@ -575,7 +610,14 @@ impl SessionPool {
             .append(true)
             .open(dir.join(".stderr.log"))
             .map_err(|e| e.to_string())?;
-        cmd.current_dir(&task.project_dir)
+        let work_dir = if task.project_dir.trim().is_empty() {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/"))
+        } else {
+            PathBuf::from(&task.project_dir)
+        };
+        cmd.current_dir(&work_dir)
             .env("PATH", enriched_path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -634,7 +676,7 @@ impl SessionPool {
     ) -> Result<ChatItem> {
         let slot = self.slot(id);
         let mut live = slot.live.lock().await;
-        let task = self.db.get_task(id)?;
+        let task = self.ensure_adopted(id)?;
         if live.as_ref().is_some_and(|v| v.reader.is_finished()) {
             live.take().unwrap().close().await?;
         }
@@ -646,31 +688,11 @@ impl SessionPool {
             return Err("a turn is already running".into());
         }
         let seq = self.db.next_seq(id)?;
-        let db = self.db.clone();
-        let ((user, title), snapshot) = tokio::task::spawn_blocking(move || {
-            let snapshot = match ShadowGitCheckpointer::create_checkpoint(
-                &task.project_dir,
-                &task.task_id,
-                seq,
-            ) {
-                Ok(snap) => snap,
-                Err(err) => {
-                    eprintln!(
-                        "checkpoint skipped for {} ({}): {err}",
-                        task.task_id, task.project_dir
-                    );
-                    None
-                }
-            };
-            let user = db.begin_turn(&task.task_id, seq, text, attachments, snapshot.is_some())?;
-            Ok::<_, String>((user, snapshot))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        let (user, title) = self.db.begin_turn(&task.task_id, seq, text, attachments)?;
         if let Some(title) = title {
             driver.title_changed(title);
         }
-        let request = driver.start(&user, snapshot);
+        let request = driver.start(&user);
         driver.flush().await?;
         if let Err(e) = driver.write(request).await {
             driver.failed(e.clone()).await;
@@ -679,6 +701,7 @@ impl SessionPool {
         Ok(user)
     }
     pub async fn rename_task(&self, id: &str, title: String) -> Result<TaskSummary> {
+        let _ = self.ensure_adopted(id)?;
         let slot = self.slots.lock().unwrap().get(id).cloned();
         let Some(slot) = slot else {
             return self.db.rename_task(id, title);
@@ -701,32 +724,20 @@ impl SessionPool {
     }
     pub async fn stop_turn(&self, id: &str) -> Result<()> {
         let slot = self.slot(id);
-        let live = slot.live.lock().await;
-        let worker = live.as_ref().ok_or("session is closed")?;
-        let result = worker.driver.lock().await.interrupt().await;
-        result
-    }
-    pub async fn rollback(&self, id: &str) -> Result<TaskSummary> {
-        let slot = self.slot(id);
         let mut live = slot.live.lock().await;
-        let task = self.db.get_task(id)?;
-        if let Some(worker) = live.as_ref() {
-            if worker.driver.lock().await.turn.is_some() {
-                return Err("stop the active turn before rollback".into());
+        let is_agy = {
+            let worker = live.as_ref().ok_or("session is closed")?;
+            let mut driver = worker.driver.lock().await;
+            let is_agy = driver.kind == CliType::Agy;
+            driver.interrupt().await?;
+            is_agy
+        };
+        if is_agy {
+            if let Some(worker) = live.take() {
+                worker.close().await?;
             }
         }
-        if let Some(worker) = live.take() {
-            worker.close().await?;
-        }
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
-            ShadowGitCheckpointer::rollback_with(&task.project_dir, &task.task_id, |seq, more| {
-                db.finish_rollback(&task.task_id, seq, more)
-            })?;
-            db.get_task(&task.task_id)
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        Ok(())
     }
     pub async fn close_session(&self, id: &str) -> Result<()> {
         let slot = self.slot(id);

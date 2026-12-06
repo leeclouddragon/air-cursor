@@ -1,6 +1,4 @@
 //! 单写线程 SQLite WAL 存储。读者通过只读连接读取一致的游标分页快照。
-mod checkpoint;
-pub use checkpoint::ShadowGitCheckpointer;
 
 use crate::protocol::*;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
@@ -198,7 +196,7 @@ impl StorageEngine {
         let db = self.reader.lock().unwrap();
         let mut sql = db
             .prepare_cached(
-                "SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode
                  FROM tasks
                  WHERE seq < ? AND EXISTS (SELECT 1 FROM messages WHERE messages.task = tasks.id)
                  ORDER BY seq DESC LIMIT ?",
@@ -209,8 +207,84 @@ impl StorageEngine {
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
+    pub fn list_known_sessions(&self) -> Result<Vec<(CliType, String)>> {
+        let db = self.reader.lock().unwrap();
+        let mut sql = db
+            .prepare_cached(
+                "SELECT cli, session FROM tasks WHERE session IS NOT NULL AND session != ''",
+            )
+            .map_err(err)?;
+        let rows = sql
+            .query_map([], |r| Ok((decode::<CliType>(r.get(0)?)?, r.get::<_, String>(1)?)))
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
     pub fn get_task(&self, id: &str) -> Result<TaskSummary> {
-        self.reader.lock().unwrap().query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [id],task_row).map_err(err)
+        self.reader
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
+                [id],
+                task_row,
+            )
+            .map_err(err)
+    }
+    pub fn adopt_external_task(
+        &self,
+        task_id: String,
+        title: String,
+        dir: String,
+        cli: CliType,
+        session_id: String,
+        model: Option<String>,
+        effort: Option<String>,
+        history: Vec<ChatItem>,
+    ) -> Result<TaskSummary> {
+        let id = task_id.clone();
+        self.write(move |db| {
+            let now = now_ms();
+            db.execute(
+                "INSERT OR IGNORE INTO tasks(id,title,dir,cli,status,updated,auto_title,model,effort,fast_mode,session)
+                 VALUES(?,?,?,?,?,?,0,?,?,0,?)",
+                params![
+                    task_id,
+                    title,
+                    dir,
+                    json(&cli)?,
+                    json(&TaskStatus::Idle)?,
+                    now,
+                    model,
+                    effort,
+                    session_id
+                ],
+            )?;
+            let existing: u64 = db.query_row(
+                "SELECT COUNT(*) FROM messages WHERE task=?",
+                [&task_id],
+                |r| r.get(0),
+            )?;
+            if existing == 0 {
+                let mut ins = db.prepare_cached(
+                    "INSERT INTO messages(task,seq,id,role,text,created,thinking) VALUES(?,?,?,?,?,?,?)",
+                )?;
+                for (idx, item) in history.iter().enumerate() {
+                    let seq = (idx as u64) + 1;
+                    let msg_id = format!("hist-{seq}");
+                    ins.execute(params![
+                        task_id,
+                        seq,
+                        msg_id,
+                        json(&item.role)?,
+                        item.text,
+                        item.created_at,
+                        item.thinking
+                    ])?;
+                }
+            }
+            Ok(())
+        })?;
+        self.get_task(&id)
     }
     pub fn create_task(
         &self,
@@ -232,9 +306,13 @@ impl StorageEngine {
         let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let id = self.write(move |db| {
-            let folder = Path::new(&dir).file_name().and_then(|s|s.to_str()).unwrap_or("project");
-            let auto_title = title.as_deref().is_none_or(|s|s.trim().is_empty());
-            let title = title.map(|s|s.trim().to_owned()).filter(|s|!s.is_empty())
+            let folder = if dir.trim().is_empty() {
+                "New Conversation"
+            } else {
+                Path::new(&dir).file_name().and_then(|s| s.to_str()).unwrap_or("project")
+            };
+            let auto_title = title.as_deref().is_none_or(|s| s.trim().is_empty());
+            let title = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
                 .unwrap_or_else(|| folder.to_owned());
             // Preserve the public task-{hex} format. Its numeric suffix is the
             // stable exclusive cursor, including for tasks created in the same ms.
@@ -264,7 +342,7 @@ impl StorageEngine {
                 params![model, effort, fast_mode, task],
             )?;
             db.query_row(
-                "SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
                 [&task],
                 task_row,
             )
@@ -278,7 +356,7 @@ impl StorageEngine {
         let task = id.to_owned();
         self.write(move |db|{
             db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,now_ms(),task])?;
-            db.query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [&task],task_row)
+            db.query_row("SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [&task],task_row)
         })
     }
     pub fn remove_task(&self, id: &str) -> Result<()> {
@@ -403,7 +481,6 @@ impl StorageEngine {
         seq: u64,
         text: String,
         attachments: Option<Vec<String>>,
-        snapshot: bool,
     ) -> Result<(ChatItem, Option<String>)> {
         let task = task.to_owned();
         self.write(move |db|{
@@ -412,7 +489,7 @@ impl StorageEngine {
             db.execute("INSERT INTO messages(task,seq,id,role,text,created,attachments) VALUES(?,?,?,?,?,?,?)",
                 params![task,seq,id,json(&MessageRole::User)?,text,now,attachments.as_ref().map(json).transpose()?])?;
             db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,seq+1,format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now])?;
-            db.execute("UPDATE tasks SET status=?,updated=?,rollback=rollback OR ? WHERE id=?",params![json(&TaskStatus::Running)?,now,snapshot,task])?;
+            db.execute("UPDATE tasks SET status=?,updated=? WHERE id=?",params![json(&TaskStatus::Running)?,now,task])?;
             let auto_title = if seq==1 && !text.trim().is_empty() {
                 let title = distill_session_title(&text);
                 if !title.is_empty() {
@@ -474,10 +551,9 @@ impl StorageEngine {
                         }
                         TaskStreamPayload::TaskStatusChanged {
                             status,
-                            can_rollback,
                             preview_url,
                         } => {
-                            db.execute("UPDATE tasks SET status=?,updated=?,rollback=COALESCE(?,rollback),preview=COALESCE(?,preview) WHERE id=?", params![json(status)?,ev.timestamp,can_rollback,preview_url,task])?;
+                            db.execute("UPDATE tasks SET status=?,updated=?,preview=COALESCE(?,preview) WHERE id=?", params![json(status)?,ev.timestamp,preview_url,task])?;
                         }
                         TaskStreamPayload::Error { message_id, error } => {
                             db.execute("INSERT INTO messages(task,seq,id,role,text,created) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM messages WHERE task=?",params![task,message_id,json(&MessageRole::System)?,error,ev.timestamp,task])?;
@@ -533,17 +609,6 @@ impl StorageEngine {
                 .map(|_| ())
         })
     }
-    pub(crate) fn finish_rollback(&self, task: &str, seq: u64, more: bool) -> Result<()> {
-        let task = task.to_owned();
-        self.write(move |db|{
-            db.execute("DELETE FROM messages WHERE task=? AND seq>=?",params![task,seq])?;
-            let previous:Option<String>=db.query_row("SELECT summary FROM messages WHERE task=? AND summary IS NOT NULL ORDER BY seq DESC LIMIT 1",[&task],|r|r.get(0)).optional()?;
-            let previous:Option<TurnSummaryCard>=previous.map(decode).transpose()?;
-            db.execute("UPDATE tasks SET status=?,updated=?,rollback=?,session=NULL,summary=?,preview=? WHERE id=?",
-                params![json(&TaskStatus::Idle)?,now_ms(),more,previous.as_ref().map(|s|&s.plain_summary),previous.as_ref().and_then(|s|s.preview_url.as_ref()),task])?;
-            Ok(())
-        })
-    }
 }
 
 fn bound(cursor: Option<u64>) -> i64 {
@@ -557,12 +622,12 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
         cli_type: decode(r.get(3)?)?,
         status: decode(r.get(4)?)?,
         updated_at: r.get(5)?,
-        can_rollback: r.get(6)?,
-        preview_url: r.get(7)?,
-        last_summary: r.get(8)?,
-        model: r.get(9)?,
-        effort: r.get(10)?,
-        fast_mode: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
+        preview_url: r.get(6)?,
+        last_summary: r.get(7)?,
+        model: r.get(8)?,
+        effort: r.get(9)?,
+        fast_mode: r.get::<_, Option<bool>>(10)?.unwrap_or(false),
+        external: false,
     })
 }
 
@@ -590,6 +655,9 @@ fn strip_line_col_suffix(path: &Path) -> Option<PathBuf> {
 fn is_placeholder_title(title: &str, dir: &str) -> bool {
     let t = title.trim();
     if t.is_empty() {
+        return true;
+    }
+    if t.eq_ignore_ascii_case("New Conversation") || t.eq_ignore_ascii_case("New Thread") {
         return true;
     }
     let folder = Path::new(dir)
@@ -831,24 +899,24 @@ mod tests {
             .unwrap();
         let prefix = "👨‍👩‍👧‍👦".repeat(20);
         let (_, title) = db
-            .begin_turn(&task.task_id, 1, format!("  {prefix}额外"), None, false)
+            .begin_turn(&task.task_id, 1, format!("  {prefix}额外"), None)
             .unwrap();
         assert_eq!(title.as_deref(), Some(prefix.as_str()));
         assert_eq!(db.get_task(&task.task_id).unwrap().title, prefix);
         let renamed = db.rename_task(&task.task_id, "  manual  ".into()).unwrap();
         assert_eq!(renamed.title, "manual");
-        db.begin_turn(&task.task_id, 3, "later".into(), None, false)
+        db.begin_turn(&task.task_id, 3, "later".into(), None)
             .unwrap();
         let early = db
             .create_task("/tmp".into(), CliType::Claude, None)
             .unwrap();
         db.rename_task(&early.task_id, "keep this".into()).unwrap();
-        db.begin_turn(&early.task_id, 1, "first".into(), None, false)
+        db.begin_turn(&early.task_id, 1, "first".into(), None)
             .unwrap();
         let explicit = db
             .create_task("/tmp".into(), CliType::Claude, Some("keep".into()))
             .unwrap();
-        db.begin_turn(&explicit.task_id, 1, "first".into(), None, false)
+        db.begin_turn(&explicit.task_id, 1, "first".into(), None)
             .unwrap();
         drop(db);
         let db = StorageEngine::open(&path).unwrap();
@@ -910,10 +978,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = StorageEngine::open(&tmp.path().join("state.sqlite3")).unwrap();
         let first = db.create_task("a".into(), CliType::Codex, None).unwrap();
-        db.begin_turn(&first.task_id, 1, "first".into(), None, false)
+        db.begin_turn(&first.task_id, 1, "first".into(), None)
             .unwrap();
         let second = db.create_task("b".into(), CliType::Agy, None).unwrap();
-        db.begin_turn(&second.task_id, 1, "second".into(), None, false)
+        db.begin_turn(&second.task_id, 1, "second".into(), None)
             .unwrap();
         let empty = db.create_task("c".into(), CliType::Claude, None).unwrap();
         let latest = db.list_tasks(None, 1).unwrap().pop().unwrap();
@@ -936,7 +1004,7 @@ mod tests {
             .create_task("project".into(), CliType::Codex, None)
             .unwrap();
         for seq in (1..5001).step_by(2) {
-            db.begin_turn(&task.task_id, seq, format!("message {seq}"), None, false)
+            db.begin_turn(&task.task_id, seq, format!("message {seq}"), None)
                 .unwrap();
         }
         drop(db);

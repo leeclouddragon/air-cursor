@@ -173,13 +173,12 @@
 <div class="md">{@render renderBlocks(blocks, 0)}</div>
 
 <style>
-  .md { display: flex; flex-direction: column; gap: 12px; color: var(--text-primary); font-size: var(--fs-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: 400; }
+  .md { display: flex; flex-direction: column; gap: 12px; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); font-weight: 400; }
   .md-p { white-space: pre-wrap; word-break: break-word; }
-  .md-h { font-weight: 600; color: var(--text-primary); letter-spacing: var(--ls-title); margin-top: 10px; }
-  .md-h1 { font-size: var(--fs-title); line-height: var(--lh-title); padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-  .md-h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); }
-  .md-h3 { font-size: var(--fs-h3); line-height: var(--lh-h3); }
-  .md-h4, .md-h5, .md-h6 { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-secondary); }
+  .md-h { font-weight: 600; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); margin-top: 8px; }
+  .md-h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); letter-spacing: -0.02em; margin-top: 14px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .md-h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); letter-spacing: -0.015em; margin-top: 12px; }
+  .md-h4, .md-h5, .md-h6 { color: var(--text-secondary); }
   .md-hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
   .md-list { padding-left: 22px; display: flex; flex-direction: column; gap: 7px; }
   .md-list :global(.md-list) { margin-top: 4px; padding-left: 20px; }
@@ -190,12 +189,12 @@
   .md-quote { border-left: 2px solid var(--border-strong); padding: 2px 0 2px 14px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; }
   .md-link { color: var(--text-primary); text-decoration: none; border-bottom: 1px solid var(--border-strong); cursor: pointer; transition: border-color 150ms ease, color 150ms ease; }
   .md-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
-  .md-file-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; margin: 0 1px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+  .md-file-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; margin: 0 1px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-surface); color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
   .md-file-pill:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); color: var(--accent); }
   .md-file-pill :global(.md-file-ico) { color: var(--text-muted); }
   .md-file-pill:hover :global(.md-file-ico) { color: var(--accent); }
   .md-file-label { font-weight: 500; }
-  .md-file-line { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .md-file-line { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .md-inline-code { padding: 1.5px 6px; border-radius: 5.5px; background: var(--bg-inline-code); color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
   .md-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); }
   .md-table { width: 100%; border-collapse: collapse; font-size: var(--fs-ui); line-height: var(--lh-ui); }
@@ -204,9 +203,9 @@
   .md-table tbody tr:last-child td { border-bottom: none; }
   .md-table tbody tr:hover td { background: var(--bg-surface); }
   .md-code-wrap { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); overflow: hidden; margin: 3px 0; }
-  .md-code-bar { display: flex; justify-content: space-between; align-items: center; padding: 7px 11px 7px 14px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .md-code-bar { display: flex; justify-content: space-between; align-items: center; padding: 7px 11px 7px 14px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-code); line-height: var(--lh-code); }
   .md-code-lang { text-transform: lowercase; letter-spacing: 0.02em; }
-  .btn-copy { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .btn-copy { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .btn-copy:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
   .btn-copy.is-copied { color: var(--green); }
   .md-pre { padding: 13px 15px; overflow-x: auto; white-space: pre; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }

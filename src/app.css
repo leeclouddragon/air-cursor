@@ -86,35 +86,26 @@
   --ease-spring-smooth: linear(0, 0.0295, 0.0994, 0.1893, 0.2862, 0.3819, 0.4717, 0.5532, 0.6253, 0.6881, 0.742, 0.7876, 0.826, 0.8581, 0.8846, 0.9065, 0.9244, 0.9391, 0.951, 0.9607, 0.9685, 0.9748, 0.9799, 0.984, 1);
   --ease-spring-crisp: linear(0, 0.0276, 0.0957, 0.1869, 0.2885, 0.3917, 0.4906, 0.5816, 0.6627, 0.7332, 0.7931, 0.843, 0.8837, 0.9164, 0.9421, 0.9619, 0.9768, 0.9878, 0.9956, 1.0009, 1.0044, 1.0064, 1.0074, 1.0077, 1);
 
-  /* Canonical Cursor/Codex-Grade Typography Scale (enforced by `bun run lint`) */
-  --font-sans: 'SF Pro', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', system-ui, sans-serif;
-  --font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Codex Desktop 5-Step Typography Scale (enforced by `bun run lint`)
+   * Base settings: Code/Meta 12px | UI 14px | Content/Input 15px
+   * Heading scale: H2 17px | H1 & Welcome 20px */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Helvetica Neue', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
 
-  --fs-meta: 12px;
-  --lh-meta: 16px;
-  --ls-meta: 0.01em;
+  --fs-code: 12px;
+  --lh-code: 18px;
 
   --fs-ui: 14px;
   --lh-ui: 20px;
-  --ls-ui: -0.008em;
 
-  --fs-code: 13.5px;
-  --lh-code: 21px;
+  --fs-content: 15px;
+  --lh-content: 24px;
 
-  --fs-body: 15.5px;
-  --lh-body: 26px;
-  --ls-body: -0.01em;
+  --fs-h2: 17px;
+  --lh-h2: 24px;
 
-  --fs-h3: 17px;
-  --lh-h3: 24px;
-  --fs-h2: 19px;
-  --lh-h2: 26px;
-  --fs-title: 21px;
-  --lh-title: 28px;
-  --ls-title: -0.02em;
-  --fs-display: 26px;
-  --lh-display: 34px;
-  --ls-display: -0.028em;
+  --fs-h1: 20px;
+  --lh-h1: 28px;
 
   --radius-sm: 7px;
   --radius-md: 10px;
@@ -225,7 +216,6 @@ html, body, #app {
   font-family: var(--font-sans);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
-  letter-spacing: var(--ls-ui);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

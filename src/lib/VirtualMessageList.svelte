@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 120Hz virtualized conversation stream with categorized CLI traces, inline diffs & checkpoint bar.
+  // 120Hz virtualized conversation stream with categorized CLI traces & clean changed-file bar.
   import { onDestroy, onMount, tick } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
@@ -16,15 +16,11 @@
     taskTitle?: string;
     projectDir?: string;
     isRunning?: boolean;
-    canRollback?: boolean;
     onLoadOlder: () => void;
     onApprove: (approvalId: string, allow: boolean) => void;
     onOpenPreview: (url: string) => void;
     onOpenLocalPath?: (path: string) => void;
-    onLoadFileDiff?: (snapshotId: string, filePath: string) => Promise<string>;
-    onRollback?: () => void;
     onQuickPrompt?: (prompt: string) => void;
-    onMountedCountChange?: (count: number) => void;
   }
 
   let {
@@ -34,15 +30,11 @@
     taskTitle = '',
     projectDir = '',
     isRunning = false,
-    canRollback = false,
     onLoadOlder,
     onApprove,
     onOpenPreview,
     onOpenLocalPath,
-    onLoadFileDiff,
-    onRollback,
     onQuickPrompt,
-    onMountedCountChange,
   }: Props = $props();
 
   type ToolKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'other';
@@ -71,7 +63,6 @@
   let expandedGroups = $state<Record<string, boolean>>({});
   let expandedTools = $state<Record<string, boolean>>({});
   let expandedFiles = $state<Record<string, boolean>>({});
-  let openDiffs = $state<Record<string, { loading: boolean; text?: string; error?: string }>>({});
   let copiedMsgId = $state<string | null>(null);
   let heightVersion = $state(0);
   let liveEnteringIds = $state<Record<string, boolean>>({});
@@ -96,8 +87,6 @@
     kind === 'shell' && label.trim().startsWith('$ ') ? label.trim().slice(2) : label.trim();
   const resolveFile = (p: string) =>
     p.startsWith('/') || p.startsWith('~/') || !projectDir ? p : `${projectDir.replace(/\/+$/, '')}/${p.replace(/^\/+/, '')}`;
-  const diffLineClass = (l: string) =>
-    /^(?:\+\+\+|---|@@|diff )/.test(l) ? 'dl-hunk' : l.startsWith('+') ? 'dl-add' : l.startsWith('-') ? 'dl-del' : '';
 
   function totalDiffStats(files: FileChange[]) {
     let additions = 0;
@@ -222,8 +211,6 @@
     return null;
   });
 
-  $effect(() => onMountedCountChange?.(visibleItems.length));
-
   $effect(() => {
     if (taskId !== lastTaskId) {
       lastTaskId = taskId;
@@ -287,24 +274,6 @@
     item.id in expandedThinking ? expandedThinking[item.id] : isRunning && item.id === lastAssistantId && !item.text;
   const isGroupOpen = (id: string, tools: ToolActivityCard[]) =>
     id in expandedGroups ? expandedGroups[id] : tools.some((t) => t.status === 'running' || t.status === 'failed');
-
-  async function toggleFileDiff(itemId: string, snapshotId: string | null, filePath: string) {
-    const key = `${itemId}:${filePath}`;
-    if (key in openDiffs) {
-      const next = { ...openDiffs };
-      delete next[key];
-      openDiffs = next;
-      return;
-    }
-    if (!snapshotId || !onLoadFileDiff) return;
-    openDiffs = { ...openDiffs, [key]: { loading: true } };
-    try {
-      const text = await onLoadFileDiff(snapshotId, filePath);
-      openDiffs = { ...openDiffs, [key]: { loading: false, text: text || i18n.t.noTextDiff } };
-    } catch (err) {
-      openDiffs = { ...openDiffs, [key]: { loading: false, error: typeof err === 'string' ? err : err instanceof Error ? err.message : i18n.t.failedDiff } };
-    }
-  }
 
   function groupSummary(tools: ToolActivityCard[]): string {
     const running = tools.find((t) => t.status === 'running');
@@ -492,9 +461,6 @@
                         <span class="summary-preview-label"><span class="dot dot-done"></span><span>{i18n.t.previewReady}</span></span>
                       {/if}
                       <div class="summary-actions">
-                        {#if canRollback && onRollback && item.id === lastAssistantId && !isRunning}
-                          <button class="btn-subtle btn-sm" onclick={onRollback}>{i18n.t.rollbackTurn}</button>
-                        {/if}
                         {#if item.turn_summary.preview_url}
                           <button class="btn-preview btn-sm" onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}>
                             <span>{i18n.t.openPreview}</span>
@@ -507,40 +473,21 @@
                     {#if filesOpen && changed.length}
                       <div class="file-list" transition:macosSlide={{ duration: 200 }}>
                         {#each changed as file}
-                          {@const diffState = openDiffs[`${item.id}:${file.path}`]}
-                          <div class="file-entry">
-                            <div class="file-row-wrap">
-                              <button
-                                class="file-row mono"
-                                title={item.turn_summary.snapshot_id ? i18n.t.clickDiffTitle(file.path) : file.path}
-                                onclick={() => toggleFileDiff(item.id, item.turn_summary!.snapshot_id, file.path)}
-                              >
-                                <span class="file-mark">M</span>
-                                <span class="file-path">{file.path}</span>
-                                {#if file.additions !== null || file.deletions !== null}
-                                  <span class="file-stats">
-                                    {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
-                                    {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
-                                  </span>
-                                {/if}
-                              </button>
-                              {#if onOpenLocalPath}
-                                <button class="file-open-btn" title={i18n.t.openFileTitle(file.path)} aria-label={i18n.t.openFileTitle(file.path)} onclick={() => onOpenLocalPath?.(resolveFile(file.path))}>
-                                  <Icon name="arrow-up-right" size={11} />
-                                </button>
+                          <div class="file-row-wrap">
+                            <button
+                              class="file-row mono"
+                              title={i18n.t.openFileTitle(file.path)}
+                              onclick={() => onOpenLocalPath?.(resolveFile(file.path))}
+                            >
+                              <span class="file-mark">M</span>
+                              <span class="file-path">{file.path}</span>
+                              {#if file.additions !== null || file.deletions !== null}
+                                <span class="file-stats">
+                                  {#if file.additions !== null}<span class="stat-add">+{file.additions}</span>{/if}
+                                  {#if file.deletions !== null}<span class="stat-del">-{file.deletions}</span>{/if}
+                                </span>
                               {/if}
-                            </div>
-                            {#if diffState}
-                              <div transition:macosSlide={{ duration: 180 }}>
-                                {#if diffState.loading}
-                                  <div class="diff-status">{i18n.t.loadingDiff}</div>
-                                {:else if diffState.error}
-                                  <div class="diff-status diff-err">{diffState.error}</div>
-                                {:else if diffState.text}
-                                  <pre class="diff-pre mono">{#each diffState.text.split('\n') as dLine, dIdx}{#if dIdx > 0}{'\n'}{/if}<span class="diff-line {diffLineClass(dLine)}">{dLine}</span>{/each}</pre>
-                                {/if}
-                              </div>
-                            {/if}
+                            </button>
                           </div>
                         {/each}
                       </div>
@@ -611,8 +558,8 @@
   .btn-older { font-size: var(--fs-ui); line-height: var(--lh-ui); padding: 5px 14px; border-radius: 999px; background: var(--bg-surface); color: var(--text-muted); }
   .btn-older:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .welcome-prose { padding-top: 12vh; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; }
-  .welcome-title { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; letter-spacing: var(--ls-title); color: var(--text-primary); }
-  .welcome-lead { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-muted); max-width: 480px; }
+  .welcome-title { font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
+  .welcome-lead { font-size: var(--fs-content); line-height: var(--lh-content); color: var(--text-muted); max-width: 480px; }
   .quick-links { margin-top: 8px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .quick-link { padding: 7px 14px; border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); display: inline-flex; align-items: center; gap: 5px; }
   .quick-link:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
@@ -625,13 +572,13 @@
   .user-col { max-width: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
   .turn-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; opacity: 0; transform: translate3d(0, -2px, 0); transition: opacity 150ms ease, transform 220ms var(--ease-spring-crisp); padding-top: 2px; }
   .user-col:hover .turn-actions, .turn-actions:focus-within { opacity: 1; transform: none; }
-  .turn-act-btn { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .turn-act-btn { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .turn-act-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .turn-act-btn.is-copied, .float-act-btn.is-copied { color: var(--green); }
   .user-bubble { max-width: 100%; width: fit-content; background: var(--bg-user-bubble); border: 1px solid var(--border); border-radius: 18px; padding: 11px 16px; color: var(--text-primary); }
-  .user-text { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+  .user-text { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-content); line-height: var(--lh-content); }
   .attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .attach-chip { padding: 2px 9px; border-radius: 999px; background: var(--bg-canvas); border: 1px solid var(--border); color: var(--text-secondary); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .attach-chip { padding: 2px 9px; border-radius: 999px; background: var(--bg-canvas); border: 1px solid var(--border); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); }
   .sys-row { display: flex; justify-content: center; }
   .sys-pill { max-width: 100%; padding: 8px 14px; border-radius: var(--radius-md); background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); white-space: pre-wrap; word-break: break-word; }
   .assistant-turn { position: relative; display: flex; flex-direction: column; gap: 12px; }
@@ -642,13 +589,13 @@
   .assistant-turn :global(.chev-svg) { color: var(--text-faint); transform: rotate(0deg); transition: transform 220ms var(--ease-spring-crisp), color 140ms ease; }
   .assistant-turn :global(.chev-svg.is-open) { transform: rotate(90deg); }
   .activity-group { display: flex; flex-direction: column; gap: 5px; }
-  .activity-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px 3px 3px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .activity-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 3px 8px 3px 3px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .activity-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .activity-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 580px; }
   .activity-rail, .thinking-rail { margin-left: 5px; padding-left: 14px; border-left: 1px solid var(--rail); }
   .activity-rail { display: flex; flex-direction: column; gap: 3px; }
   .thinking-rail { padding-top: 4px; padding-bottom: 4px; }
-  .thinking-rail :global(.md) { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); gap: 7px; }
+  .thinking-rail :global(.md) { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); gap: 6px; }
   .thinking-rail :global(.md strong) { font-weight: 500; color: var(--text-secondary); }
   .rail-item { display: flex; flex-direction: column; gap: 4px; }
   .rail-row, .file-row-wrap { display: flex; align-items: center; gap: 4px; }
@@ -658,11 +605,11 @@
   .rail-kind-ico.kind-running { color: var(--dot-running); }
   .rail-kind-ico.kind-failed { color: var(--red); }
   .rail-dot-inner { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .rail-open-log { padding: 3px 7px; border-radius: var(--radius-sm); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+  .rail-open-log { padding: 3px 7px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
   .rail-open-log:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .rail-label, .file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rail-shell { font-size: var(--fs-code); line-height: var(--lh-code); }
-  .rail-hint { color: var(--text-faint); font-size: var(--fs-meta); line-height: var(--lh-meta); flex-shrink: 0; }
+  .rail-hint { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); flex-shrink: 0; }
   .rail-log { margin: 0 0 4px 14px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); overflow-x: auto; white-space: pre-wrap; }
   .assistant-prose { padding: 0 1px; }
   .thinking-hint { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); }
@@ -682,33 +629,22 @@
   .approval-prompt { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); user-select: none; }
   .approval-cmd { flex: 1; min-width: 0; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
   .approval-actions { display: flex; align-items: center; gap: 8px; }
-  .approval-actions :global(.btn-sm-pill), .btn-sm-pill { height: 32px; padding: 0 15px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; }
+  .approval-actions :global(.btn-sm-pill), .btn-sm-pill { height: 30px; padding: 0 14px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; }
   .approval-resolved { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .approval-resolved.is-allowed, .stat-add { color: var(--green); }
-  .approval-resolved.is-denied, .stat-del, .diff-err { color: var(--red); }
-  .summary-bar { margin-top: 2px; padding: 8px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; }
+  .approval-resolved.is-denied, .stat-del { color: var(--red); }
+  .summary-bar { margin-top: 2px; padding: 7px 11px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg-surface); display: flex; flex-direction: column; gap: 6px; }
   .summary-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
   .summary-files-btn { padding: 3px 8px 3px 4px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-primary); }
   .summary-files-btn:hover { background: var(--bg-surface-hover); }
   .summary-preview-label { padding: 3px 4px; display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); }
-  .summary-stats, .file-stats { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; flex-shrink: 0; }
+  .summary-stats, .file-stats { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; flex-shrink: 0; }
   .summary-actions { display: flex; align-items: center; gap: 6px; }
   .file-list { padding-top: 6px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
-  .file-entry { display: flex; flex-direction: column; gap: 4px; }
   .file-row { flex: 1; min-width: 0; padding: 5px 8px; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-secondary); text-align: left; }
   .file-row:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .file-open-btn { width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-faint); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-  .file-open-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .file-mark { color: var(--amber); font-weight: 600; }
-  .diff-status { padding: 4px 8px; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
-  .diff-pre { padding: 9px 0; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); max-height: 320px; overflow: auto; white-space: pre; }
-  .diff-line { display: inline-block; min-width: 100%; padding: 0 12px; }
-  .dl-add { background: var(--diff-add-bg); color: var(--green); }
-  .dl-del { background: var(--diff-del-bg); color: var(--red); }
-  .dl-hunk { background: var(--diff-hunk-bg); color: var(--accent); }
-  .btn-sm { height: 28px; padding: 0 11px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
-  .btn-subtle { border: 1px solid var(--border-strong); background: var(--bg-code); color: var(--text-secondary); }
-  .btn-subtle:hover { color: var(--text-primary); }
+  .btn-sm { height: 26px; padding: 0 10px; font-size: var(--fs-ui); line-height: var(--lh-ui); border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
   .btn-preview { background: var(--bg-summary); border: 1px solid var(--green-border); color: var(--green); font-weight: 500; }
   .btn-preview:hover { background: var(--green-solid); border-color: var(--green-solid); color: var(--on-solid); }
   .jump-wrap { position: absolute; bottom: 136px; left: 50%; transform: translateX(-50%); z-index: 25; }

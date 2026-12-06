@@ -25,6 +25,9 @@ pub(super) struct Frame<'a> {
     pub request_id: Text<'a>,
     #[serde(borrow)]
     pub session_id: Text<'a>,
+    #[serde(borrow)]
+    pub conversation_id: Text<'a>,
+    pub step_update: Raw<'a>,
     pub is_error: bool,
     #[serde(borrow)]
     pub errors: Vec<Text<'a>>,
@@ -53,9 +56,6 @@ pub(super) struct Rpc<'a> {
     pub command: Option<Text<'a>>,
     pub reason: Option<Text<'a>>,
     pub permissions: Raw<'a>,
-    pub update: Option<Update<'a>>,
-    pub tool_call: Option<Update<'a>>,
-    pub options: Vec<Choice<'a>>,
     pub error: Option<Failure<'a>>,
     pub will_retry: bool,
 }
@@ -96,23 +96,43 @@ pub(super) struct Change<'a> {
     pub path: Text<'a>,
 }
 #[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(super) struct Update<'a> {
+#[serde(default)]
+pub(super) struct AgyStepUpdate<'a> {
     #[serde(borrow)]
-    pub session_update: Text<'a>,
+    pub conversation_id: Text<'a>,
+    pub step_index: u64,
     #[serde(borrow)]
-    pub tool_call_id: Text<'a>,
-    pub title: Option<Text<'a>>,
-    pub status: Option<Text<'a>>,
-    pub content: Raw<'a>,
+    pub state: Text<'a>,
+    #[serde(borrow)]
+    pub step_type: Text<'a>,
+    #[serde(borrow)]
+    pub text_delta: Text<'a>,
+    #[serde(borrow)]
+    pub thinking_delta: Text<'a>,
+    #[serde(borrow)]
+    pub tool_name: Text<'a>,
+    pub tool_info: Option<AgyToolInfo<'a>>,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Choice<'a> {
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct AgyToolInfo<'a> {
     #[serde(borrow)]
-    pub option_id: Text<'a>,
+    pub name: Text<'a>,
+    pub parameters: Raw<'a>,
     #[serde(borrow)]
-    pub kind: Text<'a>,
+    pub output: Option<Text<'a>>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct AgyResult<'a> {
+    #[serde(borrow)]
+    pub conversation_id: Text<'a>,
+    #[serde(borrow)]
+    pub status: Text<'a>,
+    #[serde(borrow)]
+    pub response: Text<'a>,
+    #[serde(borrow)]
+    pub error: Text<'a>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

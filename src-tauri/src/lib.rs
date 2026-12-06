@@ -1,6 +1,7 @@
 //! 模块定位：应用总入口与运行时预算控制。
 //! 锁死 Tokio 仅开 2 个工作线程（省掉默认十几个空闲线程栈开销），组装存储、进程池与 60Hz 流合并器，并在退出时统一清理所有 CLI 进程组。
 
+pub mod cli_sessions;
 pub mod commands;
 pub mod macos_motion;
 pub mod process;
@@ -58,11 +59,9 @@ pub fn run() {
             commands::rename_task,
             commands::open_local_path,
             commands::get_messages,
-            commands::get_file_diff,
             commands::send_message,
             commands::respond_approval,
             commands::stop_task,
-            commands::rollback_last_turn,
             commands::open_external_url,
             commands::save_clipboard_attachment,
             commands::get_metrics,

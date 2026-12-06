@@ -32,8 +32,6 @@ export const ipc = {
   pickDirectory: () => call<string | null>('pick_directory', undefined, () => '~/Projects/demo-app'),
   renameTask: (task_id: string, title: string) =>
     call<TaskSummary>('rename_task', { task_id, title }, () => mockEngine.renameTask(task_id, title)),
-  rollbackLastTurn: (task_id: string) =>
-    call<TaskSummary>('rollback_last_turn', { task_id }, () => mockEngine.rollbackLastTurn(task_id)),
   getMessages: (task_id: string, cursor: number | null = null, limit = 80) =>
     call<MessagePage>('get_messages', { task_id, cursor, limit }, () =>
       mockEngine.getMessages(task_id, cursor, limit)
@@ -80,10 +78,6 @@ export const ipc = {
       },
       () => mockEngine.updateTaskConfig(task_id, config)
     ),
-  getFileDiff: (task_id: string, snapshot_id: string, file_path: string) =>
-    call<string>('get_file_diff', { task_id, snapshot_id, file_path }, () => {
-      throw new Error('Viewing local Git diffs requires the desktop app');
-    }),
   openLocalPath: (path: string) =>
     call<void>('open_local_path', { path }, () => {
       throw new Error('Opening local paths requires the desktop app');

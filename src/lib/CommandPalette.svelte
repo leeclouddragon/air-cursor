@@ -102,13 +102,13 @@
   .palette-sheet :global(.palette-box) { border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; }
   .palette-input-row { display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid var(--border); }
   .palette-input-row :global(.palette-search-ico) { color: var(--text-muted); }
-  .palette-input { width: 100%; padding: 14px 0; border: none; background: transparent; color: var(--text-primary); font-size: var(--fs-body); line-height: var(--lh-body); outline: none; }
+  .palette-input { width: 100%; padding: 14px 0; border: none; background: transparent; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); outline: none; }
   .palette-input::placeholder { color: var(--text-faint); }
   .palette-list { max-height: 360px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
   .palette-empty { padding: 20px; text-align: center; color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .palette-item { width: 100%; padding: 8px 10px; border-radius: 9px; display: flex; align-items: center; gap: 10px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .palette-item:hover, .palette-item.active { background: var(--bg-surface-hover); }
-  .palette-tag { font-size: var(--fs-meta); line-height: var(--lh-meta); padding: 2px 7px; border-radius: 5px; background: var(--bg-surface); color: var(--text-muted); flex-shrink: 0; }
+  .palette-tag { font-size: var(--fs-code); line-height: var(--lh-code); padding: 1px 7px; border-radius: 5px; background: var(--bg-surface); color: var(--text-muted); flex-shrink: 0; }
   .palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .palette-meta { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); flex-shrink: 0; }
+  .palette-meta { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); flex-shrink: 0; }
 </style>

@@ -85,20 +85,6 @@ read -r _
             msg.approval.as_ref().unwrap().resolved,
             ApprovalResolution::Allowed
         );
-        let summary = msg.turn_summary.as_ref().unwrap();
-        let [file] = summary.changed_files.as_slice() else {
-            panic!("unexpected diff")
-        };
-        assert_eq!(file.path, "edited.txt");
-        assert_eq!((file.additions, file.deletions), (Some(1), Some(0)));
-        let diff = ShadowGitCheckpointer::file_diff(
-            &task.project_dir,
-            &task.task_id,
-            summary.snapshot_id.as_ref().unwrap(),
-            &file.path,
-        )
-        .unwrap();
-        assert!(diff.contains(&format!("+{n}\n")));
         let tool = &msg.tools.as_ref().unwrap()[0];
         assert_eq!(tool.status, ToolRunStatus::Done);
         assert_eq!(tool.tail_lines, ["two", "three", "four"]);
@@ -181,7 +167,7 @@ read -r _
 }
 
 #[tokio::test]
-async fn agy_permission_and_interrupt_reach_the_same_session() {
+async fn agy_stream_json_handles_tools_multiturn_and_interrupt() {
     let tmp = tempfile::tempdir().unwrap();
     let db = StorageEngine::open(&tmp.path().join("state.sqlite3")).unwrap();
     let (tx, mut events) = mpsc::channel(32);
@@ -195,36 +181,28 @@ async fn agy_permission_and_interrupt_reach_the_same_session() {
         .unwrap();
     let slot = pool.slot(&task.task_id);
     let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c",r#"
+    cmd.args(["-c", r#"
 set -eu
-read -r init
-echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-read -r session
-echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"a"}}'
-read -r prompt
-echo '{"jsonrpc":"2.0","method":"session/request_permission","id":"p","params":{"sessionId":"a","toolCall":{"toolCallId":"t","title":"test"},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"never","kind":"reject_once"}]}}'
-read -r reply
-case "$reply" in *once*) ;; *) exit 1 ;; esac
-echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"started"}}}}'
-read -r cancel
-case "$cancel" in *session/cancel*) ;; *) exit 2 ;; esac
-echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}'
-read -r _
+echo '{"event":"init","conversation_id":"agy-conv-1","init":{"model":"gemini-4-neon"}}'
+read -r turn1
+case "$turn1" in *'"event":"user"'*) ;; *) exit 1 ;; esac
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":0,"state":"DONE","step_type":"user_input"}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"package.json"}}}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"package.json"},"output":"ok"}}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"hello "}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"world"}}'
+echo '{"event":"result","result":{"conversation_id":"agy-conv-1","status":"SUCCESS","response":"hello world"}}'
+read -r turn2
+echo '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"partial"}}'
+sleep 30
 "#]);
     *slot.live.lock().await = Some(pool.spawn(task.clone(), &slot, cmd, None).await.unwrap());
-    pool.send_turn(&task.task_id, "test".into(), None)
+    pool.send_turn(&task.task_id, "first".into(), None)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match events.recv().await.unwrap().payload {
-                TaskStreamPayload::ApprovalRequired { approval, .. } => pool
-                    .respond_approval(&task.task_id, &approval.approval_id, true)
-                    .await
-                    .unwrap(),
-                TaskStreamPayload::TextDelta { delta, .. } if delta == "started" => {
-                    pool.stop_turn(&task.task_id).await.unwrap()
-                }
                 TaskStreamPayload::TurnCompleted { .. } => break,
                 TaskStreamPayload::Error { error, .. } => panic!("{error}"),
                 _ => {}
@@ -233,8 +211,32 @@ read -r _
     })
     .await
     .unwrap();
+    assert_eq!(
+        db.session_id(&task.task_id).unwrap().as_deref(),
+        Some("agy-conv-1")
+    );
     let page = db.get_messages(&task.task_id, None, 80).unwrap();
-    assert_eq!(page.items.last().unwrap().text, "started");
+    let msg = page.items.last().unwrap();
+    assert_eq!(msg.text, "hello world");
+    assert_eq!(msg.tools.as_ref().unwrap()[0].action_label, "Read package.json");
+
+    pool.send_turn(&task.task_id, "second".into(), None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap().payload {
+                TaskStreamPayload::TextDelta { delta, .. } if delta == "partial" => {
+                    pool.stop_turn(&task.task_id).await.unwrap();
+                    break;
+                }
+                TaskStreamPayload::Error { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(db.get_task(&task.task_id).unwrap().status, TaskStatus::Idle);
     pool.shutdown_all().await.unwrap();
 }

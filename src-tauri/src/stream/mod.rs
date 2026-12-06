@@ -361,7 +361,6 @@ mod tests {
                 1,
                 Payload::TaskStatusChanged {
                     status: TaskStatus::Idle,
-                    can_rollback: None,
                     preview_url: None,
                 },
             ),

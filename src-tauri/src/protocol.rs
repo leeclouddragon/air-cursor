@@ -54,7 +54,6 @@ pub struct TaskSummary {
     pub cli_type: CliType,
     pub status: TaskStatus,
     pub updated_at: u64,
-    pub can_rollback: bool,
     pub preview_url: Option<String>,
     pub last_summary: Option<String>,
     #[serde(default)]
@@ -63,6 +62,8 @@ pub struct TaskSummary {
     pub effort: Option<String>,
     #[serde(default)]
     pub fast_mode: bool,
+    #[serde(default)]
+    pub external: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +138,11 @@ fn read_changed_files<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnSummaryCard {
-    #[serde(deserialize_with = "read_changed_files")]
+    #[serde(default, deserialize_with = "read_changed_files")]
     pub changed_files: Vec<ChangedFile>,
+    #[serde(default)]
     pub plain_summary: String,
-    pub snapshot_id: Option<String>,
+    #[serde(default)]
     pub preview_url: Option<String>,
 }
 
@@ -215,8 +217,6 @@ pub enum TaskStreamPayload {
     },
     TaskStatusChanged {
         status: TaskStatus,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        can_rollback: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         preview_url: Option<String>,
     },

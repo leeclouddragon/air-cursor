@@ -1,7 +1,7 @@
 //! Per-session protocol state. One turn owns its log writers and approval queue.
 use super::wire::*;
 use crate::protocol::*;
-use crate::storage::{now_ms, ShadowGitCheckpointer, StorageEngine};
+use crate::storage::{now_ms, StorageEngine};
 use crate::stream::{coalesce_frame_batch, FixedTailSpiller};
 use serde_json::{json, value::RawValue, Value};
 use std::collections::{HashMap, VecDeque};
@@ -21,10 +21,6 @@ enum Answer {
     Decision,
     Permissions(Box<RawValue>),
     Claude(Box<RawValue>),
-    Acp {
-        allow: Option<String>,
-        deny: Option<String>,
-    },
 }
 struct Pending {
     rpc_id: Box<RawValue>,
@@ -33,7 +29,6 @@ struct Pending {
 }
 pub(super) struct Turn {
     message: String,
-    snapshot: Option<String>,
     remote: String,
     changed: Vec<String>,
     last_text: String,
@@ -100,13 +95,19 @@ impl Driver {
     pub async fn initialize(&mut self) -> Result<()> {
         match self.kind {
             CliType::Codex=>self.write(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"aircursor","version":env!("CARGO_PKG_VERSION")}}})).await,
-            CliType::Agy=>self.write(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}})).await,
             _=>{self.initialized();Ok(())}
         }
     }
     fn initialized(&mut self) {
         if let Some(ready) = self.ready.take() {
             let _ = ready.send(Ok(()));
+        }
+    }
+    fn effective_cwd(&self) -> String {
+        if self.task.project_dir.trim().is_empty() {
+            std::env::var("HOME").unwrap_or_else(|_| "/".into())
+        } else {
+            self.task.project_dir.clone()
         }
     }
     fn set_session(&mut self, id: String) {
@@ -128,33 +129,13 @@ impl Driver {
         self.emit(TaskStreamPayload::TaskTitleChanged { title });
     }
     pub async fn apply_config(&mut self, task: TaskSummary) -> Result<()> {
-        let model_changed =
-            self.task.model != task.model || self.task.effort != task.effort;
         self.task = task;
-        if self.kind == CliType::Agy && model_changed && !self.session.is_empty() {
-            if let Some(base) = self.task.model.as_deref().filter(|s| !s.is_empty()) {
-                let resolved =
-                    super::resolve_agy_model_id(base, self.task.effort.as_deref());
-                let _ = self
-                    .write(json!({
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "session/set_model",
-                        "params": {
-                            "sessionId": self.session,
-                            "modelId": resolved,
-                        }
-                    }))
-                    .await;
-            }
-        }
         Ok(())
     }
     fn status(&mut self, status: TaskStatus) {
         self.task.status = status;
         self.emit(TaskStreamPayload::TaskStatusChanged {
             status,
-            can_rollback: Some(self.task.can_rollback),
             preview_url: None,
         });
     }
@@ -170,41 +151,16 @@ impl Driver {
         if events.is_empty() {
             return Ok(());
         }
-        let mut events = events;
-        for ev in &mut events {
-            if let TaskStreamPayload::TurnCompleted { summary, .. } = &mut ev.payload {
-                if let Some(before) = summary.snapshot_id.take() {
-                    let dir = self.task.project_dir.clone();
-                    let task = self.task.task_id.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        ShadowGitCheckpointer::finish_turn(&dir, &task, &before)
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    match result {
-                        Ok((snapshot, files)) => {
-                            summary.snapshot_id = Some(snapshot);
-                            summary.changed_files = files;
-                        }
-                        Err(e) => {
-                            eprintln!("Could not capture turn diff for {}: {e}", self.task.task_id)
-                        }
-                    }
-                }
-            }
-        }
         let events = self.db.apply_events(events).await?;
         for ev in events {
             self.tx.send(ev).await.map_err(|_| "event channel closed")?;
         }
         Ok(())
     }
-    pub fn start(&mut self, user: &ChatItem, snapshot: Option<String>) -> Value {
+    pub fn start(&mut self, user: &ChatItem) -> Value {
         let msg = format!("assistant-{}", user.seq + 1);
-        self.task.can_rollback |= snapshot.is_some();
         self.turn = Some(Turn {
             message: msg.clone(),
-            snapshot,
             remote: String::new(),
             changed: vec![],
             last_text: String::new(),
@@ -246,7 +202,7 @@ impl Driver {
                 json!({"id": 3, "method": "turn/start", "params": params})
             }
             CliType::Agy => {
-                json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":prompt}]}})
+                json!({"event":"user","message":{"role":"user","content":prompt}})
             }
             _ => {
                 json!({"type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":self.session})
@@ -364,7 +320,6 @@ impl Driver {
                     .map(ChangedFile::without_counts)
                     .collect(),
                 plain_summary: extract_plain_summary(&turn.last_text),
-                snapshot_id: turn.snapshot,
                 preview_url,
             };
             self.emit(TaskStreamPayload::TurnCompleted {
@@ -441,17 +396,6 @@ impl Driver {
                 };
                 json!({"type":"control_response","response":{"subtype":"success","request_id":rpc_id,"response":response}})
             }
-            Answer::Acp {
-                allow: yes,
-                deny: no,
-            } => {
-                let choice = if allow { yes } else { no };
-                let outcome = choice
-                    .as_ref()
-                    .map(|opt| json!({"outcome":"selected","optionId":opt}))
-                    .unwrap_or(json!({"outcome":"cancelled"}));
-                json!({"jsonrpc":"2.0","id":rpc_id,"result":{"outcome":outcome}})
-            }
         };
         self.write(reply).await?;
         let turn = self.turn.as_mut().unwrap();
@@ -483,7 +427,8 @@ impl Driver {
                 json!({"id":4,"method":"turn/interrupt","params":{"threadId":self.session,"turnId":turn.remote}})
             }
             CliType::Agy => {
-                json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.session}})
+                self.complete(None)?;
+                return self.flush().await;
             }
             _ => {
                 json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}})
@@ -501,36 +446,30 @@ impl Driver {
         if self.kind == CliType::Claude {
             return self.claude(f);
         }
+        if self.kind == CliType::Agy {
+            return self.agy(f);
+        }
         if f.method.is_empty() {
             if let Some(error) = f.error {
-                // If resuming an old Codex/Agy thread fails (e.g. rollout file pruned or never flushed),
-                // self-heal once by starting a fresh thread instead of bricking the task.
+                // If resuming an old Codex thread fails, self-heal once with a fresh thread.
                 if f.id.map(RawValue::get) == Some("2") && !self.session.is_empty() {
                     self.session.clear();
-                    let fallback = if self.kind == CliType::Codex {
-                        json!({"id":2,"method":"thread/start","params":{"cwd":self.task.project_dir}})
-                    } else {
-                        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":self.task.project_dir,"mcpServers":[]}})
-                    };
-                    self.replies.push(fallback);
+                    self.replies.push(
+                        json!({"id":2,"method":"thread/start","params":{"cwd":self.effective_cwd()}}),
+                    );
                     return Ok(());
                 }
                 return Err(parse::<Failure>(Some(error))?.message.into_owned());
             }
             match f.id.map(RawValue::get) {
                 Some("1") => {
-                    let msg = if self.kind == CliType::Codex {
-                        self.replies
-                            .push(json!({"method":"initialized","params":{}}));
-                        if self.session.is_empty() {
-                            json!({"id":2,"method":"thread/start","params":{"cwd":self.task.project_dir}})
-                        } else {
-                            json!({"id":2,"method":"thread/resume","params":{"threadId":self.session,"cwd":self.task.project_dir,"excludeTurns":true}})
-                        }
-                    } else if self.session.is_empty() {
-                        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":self.task.project_dir,"mcpServers":[]}})
+                    self.replies
+                        .push(json!({"method":"initialized","params":{}}));
+                    let cwd = self.effective_cwd();
+                    let msg = if self.session.is_empty() {
+                        json!({"id":2,"method":"thread/start","params":{"cwd":cwd}})
                     } else {
-                        json!({"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":self.session,"cwd":self.task.project_dir,"mcpServers":[]}})
+                        json!({"id":2,"method":"thread/resume","params":{"threadId":self.session,"cwd":cwd,"excludeTurns":true}})
                     };
                     self.replies.push(msg);
                 }
@@ -546,25 +485,9 @@ impl Driver {
                     if self.session.is_empty() {
                         return Err("CLI returned no session identifier".into());
                     }
-                    if self.kind == CliType::Agy {
-                        if let Some(base) = self.task.model.as_deref().filter(|s| !s.is_empty()) {
-                            let resolved =
-                                super::resolve_agy_model_id(base, self.task.effort.as_deref());
-                            self.replies.push(json!({
-                                "jsonrpc": "2.0",
-                                "id": 4,
-                                "method": "session/set_model",
-                                "params": {
-                                    "sessionId": self.session,
-                                    "modelId": resolved,
-                                }
-                            }));
-                        }
-                    }
                     self.initialized();
                 }
                 Some("4") => {}
-                Some("3") if self.kind == CliType::Agy => self.complete(None)?,
                 Some("3") if self.turn.is_some() => {
                     let r: Rpc = parse(f.result)?;
                     if let Some(t) = r.turn {
@@ -577,9 +500,6 @@ impl Driver {
         }
         if self.turn.is_none() {
             return Ok(());
-        }
-        if self.kind == CliType::Agy {
-            return self.acp(f);
         }
         match f.method.as_ref() {
             "item/reasoning/summaryTextDelta" => {
@@ -894,88 +814,158 @@ impl Driver {
         }
         Ok(())
     }
-    fn acp(&mut self, f: Frame<'_>) -> Result<()> {
-        match f.method.as_ref() {
-            "session/update" => {
-                let p: Rpc = parse(f.params)?;
-                if p.session_id != self.session {
+    fn agy(&mut self, f: Frame<'_>) -> Result<()> {
+        if !f.conversation_id.is_empty() {
+            self.set_session(f.conversation_id.into_owned());
+        }
+        let event_name: Text = f
+            .event
+            .and_then(|raw| serde_json::from_str(raw.get()).ok())
+            .unwrap_or_default();
+        match event_name.as_ref() {
+            "init" => Ok(()),
+            "step_update" => {
+                if self.turn.is_none() {
                     return Ok(());
                 }
-                if let Some(u) = p.update {
-                    match u.session_update.as_ref() {
-                        "agent_message_chunk" => {
-                            let b: Block = parse(u.content)?;
-                            if b.kind == "text" {
-                                self.text(&b.text);
-                            }
+                let u: AgyStepUpdate = parse(f.step_update)?;
+                if !u.conversation_id.is_empty() {
+                    self.set_session(u.conversation_id.into_owned());
+                }
+                match u.step_type.as_ref() {
+                    "agent_response" => {
+                        if !u.thinking_delta.is_empty() {
+                            self.thinking(&u.thinking_delta);
                         }
-                        "tool_call" | "tool_call_update" => {
-                            let status = match u.status.as_deref() {
-                                Some("completed") => ToolRunStatus::Done,
-                                Some("failed") => ToolRunStatus::Failed,
-                                _ => ToolRunStatus::Running,
-                            };
-                            let clean_title = u
-                                .title
-                                .as_deref()
-                                .map(|t| trim_project_prefix(t, &self.task.project_dir));
-                            self.tool(
-                                &u.tool_call_id,
-                                clean_title.as_deref(),
-                                status,
-                                None,
-                                false,
-                            )?;
-                            if let Some(raw) = u.content {
-                                for b in parse::<Vec<Block>>(Some(raw))? {
-                                    if let Some(inner) = b.content {
-                                        let c: Block = parse(Some(inner))?;
-                                        if c.kind == "text" {
-                                            self.tool(
-                                                &u.tool_call_id,
-                                                None,
-                                                status,
-                                                Some(&c.text),
-                                                false,
-                                            )?;
-                                        }
-                                    }
+                        if !u.text_delta.is_empty() {
+                            self.text(&u.text_delta);
+                        }
+                    }
+                    "tool" => {
+                        let status = match u.state.as_ref() {
+                            "DONE" | "COMPLETED" => ToolRunStatus::Done,
+                            "ERROR" | "FAILED" => ToolRunStatus::Failed,
+                            _ => ToolRunStatus::Running,
+                        };
+                        let name = if !u.tool_name.is_empty() {
+                            u.tool_name.as_ref()
+                        } else {
+                            u.tool_info
+                                .as_ref()
+                                .map(|i| i.name.as_ref())
+                                .unwrap_or("tool")
+                        };
+                        let params = u.tool_info.as_ref().and_then(|i| i.parameters);
+                        let label = format_agy_tool_label(name, params, &self.task.project_dir);
+                        let output = u.tool_info.as_ref().and_then(|i| i.output.as_deref());
+                        let tool_id = format!("agy-step-{}", u.step_index);
+                        self.tool(&tool_id, Some(&label), status, output, true)?;
+                        if status == ToolRunStatus::Done {
+                            if let Some(path) = extract_agy_edited_path(name, params, &self.task.project_dir) {
+                                let turn = self.turn.as_mut().unwrap();
+                                if !turn.changed.contains(&path) {
+                                    turn.changed.push(path);
                                 }
                             }
                         }
-                        _ => {}
                     }
+                    _ => {}
                 }
+                Ok(())
             }
-            "session/request_permission" => {
-                let p: Rpc = parse(f.params)?;
-                let option = |kind: &str| {
-                    p.options
-                        .iter()
-                        .find(|x| x.kind == kind)
-                        .map(|x| x.option_id.to_string())
-                };
-                self.prompt(
-                    f.id.ok_or("missing ACP permission ID")?,
-                    p.tool_call
-                        .and_then(|t| t.title)
-                        .unwrap_or_default()
-                        .into_owned(),
-                    "工具请求执行权限".into(),
-                    Answer::Acp {
-                        allow: option("allow_once"),
-                        deny: option("reject_once"),
-                    },
-                );
+            "result" => {
+                if self.turn.is_none() {
+                    return Ok(());
+                }
+                let r: AgyResult = parse(f.result)?;
+                if !r.conversation_id.is_empty() {
+                    self.set_session(r.conversation_id.into_owned());
+                }
+                if r.status.eq_ignore_ascii_case("ERROR") {
+                    let err = if !r.error.is_empty() {
+                        r.error.into_owned()
+                    } else {
+                        "Agy turn failed".into()
+                    };
+                    self.complete(Some(err))?;
+                } else {
+                    if self.turn.as_ref().unwrap().last_text.is_empty() && !r.response.is_empty() {
+                        self.text(&r.response);
+                    }
+                    self.complete(None)?;
+                }
+                Ok(())
             }
-            _ => {
-                if let Some(id) = f.id {
-                    self.replies.push(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unsupported client request"}}));
+            _ => Ok(()),
+        }
+    }
+}
+
+fn format_agy_tool_label(name: &str, raw_params: Raw<'_>, project_dir: &str) -> String {
+    let val: Option<Value> = raw_params.and_then(|r| serde_json::from_str(r.get()).ok());
+    let field = |keys: &[&str]| -> Option<String> {
+        let obj = val.as_ref()?.as_object()?;
+        for k in keys {
+            if let Some(s) = obj.get(*k).and_then(Value::as_str).map(str::trim) {
+                if !s.is_empty() {
+                    return Some(s.to_owned());
                 }
             }
         }
-        Ok(())
+        None
+    };
+    match name {
+        "run_command" => field(&["CommandLine", "command_line", "command"])
+            .map(|c| format!("$ {}", unwrap_shell_command(&c, project_dir)))
+            .unwrap_or_else(|| "Run command".into()),
+        "read_file" | "view_file" => field(&["Path", "AbsolutePath", "path", "file_path"])
+            .map(|p| format!("Read {}", trim_project_prefix(&p, project_dir)))
+            .unwrap_or_else(|| "Read file".into()),
+        "edit_file" | "write_file" | "write_to_file" | "replace_file_content"
+        | "multi_replace_file_content" => {
+            field(&["Path", "TargetFile", "path", "file_path"])
+                .map(|p| format!("Edit {}", trim_project_prefix(&p, project_dir)))
+                .unwrap_or_else(|| "Edit file".into())
+        }
+        "grep_search" | "find_by_name" | "list_dir" => {
+            field(&["Query", "Pattern", "SearchPath", "DirectoryPath", "query", "pattern"])
+                .map(|q| format!("Search {}", truncate_chars(&trim_project_prefix(&q, project_dir), 64)))
+                .unwrap_or_else(|| "Search codebase".into())
+        }
+        "search_web" => field(&["query", "Query"])
+            .map(|q| format!("Web {}", truncate_chars(&q, 64)))
+            .unwrap_or_else(|| "Web search".into()),
+        _ => {
+            if let Some(arg) = field(&["Path", "TargetFile", "CommandLine", "Query", "path", "query"]) {
+                format!("{name} {}", truncate_chars(&trim_project_prefix(&arg, project_dir), 64))
+            } else {
+                name.to_owned()
+            }
+        }
     }
+}
+
+fn extract_agy_edited_path(name: &str, raw_params: Raw<'_>, project_dir: &str) -> Option<String> {
+    if !matches!(
+        name,
+        "edit_file"
+            | "write_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    ) {
+        return None;
+    }
+    let val: Value = serde_json::from_str(raw_params?.get()).ok()?;
+    let obj = val.as_object()?;
+    for key in ["Path", "TargetFile", "path", "file_path"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim) {
+            if !s.is_empty() {
+                return Some(trim_project_prefix(s, project_dir));
+            }
+        }
+    }
+    None
 }
 
 fn trim_project_prefix(raw: &str, project_dir: &str) -> String {

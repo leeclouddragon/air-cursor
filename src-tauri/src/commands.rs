@@ -1,11 +1,13 @@
 //! Thin Tauri IPC forwarding layer (delegates all business logic to `storage` / `sessions` / `telemetry`).
 
+use std::path::Path;
 use std::process::Command;
 use tauri::State;
 
+use crate::cli_sessions;
 use crate::process::SessionPool;
 use crate::protocol::{ChatItem, CliInfo, CliType, MessagePage, SystemMetrics, TaskSummary};
-use crate::storage::{ShadowGitCheckpointer, StorageEngine};
+use crate::storage::StorageEngine;
 use crate::telemetry::TelemetryCollector;
 
 pub struct AppState {
@@ -20,7 +22,12 @@ pub fn detect_clis() -> Result<Vec<CliInfo>, String> {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn list_tasks(state: State<'_, AppState>, cursor: Option<u64>, limit: Option<usize>) -> Result<Vec<TaskSummary>, String> {
-    state.storage.list_tasks(cursor, limit.unwrap_or(i64::MAX as usize))
+    let local = state.storage.list_tasks(cursor, limit.unwrap_or(i64::MAX as usize))?;
+    if cursor.is_some() {
+        return Ok(local);
+    }
+    let known = state.storage.list_known_sessions().unwrap_or_default();
+    Ok(cli_sessions::merge_with_local_tasks(local, known))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -59,7 +66,24 @@ pub async fn rename_task(state: State<'_, AppState>, task_id: String, title: Str
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn open_local_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let target = state.storage.local_path(std::path::Path::new(&path))?;
+    let target = match state.storage.local_path(Path::new(&path)) {
+        Ok(t) => t,
+        Err(orig_err) => {
+            let candidate = Path::new(&path)
+                .canonicalize()
+                .map_err(|_| orig_err.clone())?;
+            let allowed = cli_sessions::discover_recent_sessions().into_iter().any(|s| {
+                Path::new(&s.project_dir)
+                    .canonicalize()
+                    .is_ok_and(|root| candidate.starts_with(&root))
+            });
+            if allowed {
+                candidate
+            } else {
+                return Err(orig_err);
+            }
+        }
+    };
     let mut open = tokio::process::Command::new("/usr/bin/open");
     if target.is_dir() {
         open.args(["-a", "Finder"]);
@@ -77,6 +101,9 @@ pub async fn open_local_path(state: State<'_, AppState>, path: String) -> Result
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn get_messages(state: State<'_, AppState>, task_id: String, cursor: Option<u64>, limit: usize) -> Result<MessagePage, String> {
+    if cli_sessions::parse_external_id(&task_id).is_some() && state.storage.get_task(&task_id).is_err() {
+        return cli_sessions::read_external_messages(&task_id, cursor, limit);
+    }
     state.storage.get_messages(&task_id, cursor, limit)
 }
 
@@ -93,19 +120,6 @@ pub async fn respond_approval(state: State<'_, AppState>, task_id: String, appro
 #[tauri::command(rename_all = "snake_case")]
 pub async fn stop_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
     state.sessions.stop_turn(&task_id).await
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub async fn rollback_last_turn(state: State<'_, AppState>, task_id: String) -> Result<TaskSummary, String> {
-    state.sessions.rollback(&task_id).await
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub async fn get_file_diff(state: State<'_, AppState>, task_id: String, snapshot_id: String, file_path: String) -> Result<String, String> {
-    let task = state.storage.get_task(&task_id)?;
-    tokio::task::spawn_blocking(move || ShadowGitCheckpointer::file_diff(&task.project_dir, &task_id, &snapshot_id, &file_path))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -3,8 +3,7 @@
   export type IconName =
     | 'sidebar'
     | 'search'
-    | 'back'
-    | 'forward'
+    | 'filter'
     | 'compose'
     | 'chevron-right'
     | 'chevron-left'
@@ -12,9 +11,6 @@
     | 'plus'
     | 'close'
     | 'folder'
-    | 'folder-plus'
-    | 'moon'
-    | 'sun'
     | 'more'
     | 'arrow-up-right'
     | 'arrow-up'
@@ -51,10 +47,8 @@
   {:else if name === 'search'}
     <circle cx="7.2" cy="7.2" r="4.2" stroke="currentColor" stroke-width="1.3" />
     <path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-  {:else if name === 'back'}
-    <path d="M9.6 4.2L5.8 8l3.8 3.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-  {:else if name === 'forward'}
-    <path d="M6.4 4.2L10.2 8l-3.8 3.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'filter'}
+    <path d="M2.5 4.2h11M4.5 8h7M6.5 11.8h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
   {:else if name === 'compose'}
     <path d="M11.6 2.6l1.8 1.8-7.4 7.4-2.5.7.7-2.5 7.4-7.4z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
   {:else if name === 'chevron-right'}
@@ -69,14 +63,6 @@
     <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
   {:else if name === 'folder'}
     <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-  {:else if name === 'folder-plus'}
-    <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-    <path d="M8 7v3.2M6.4 8.6h3.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-  {:else if name === 'moon'}
-    <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-  {:else if name === 'sun'}
-    <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
-    <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
   {:else if name === 'more'}
     <circle cx="3.8" cy="8" r="1.15" fill="currentColor" />
     <circle cx="8" cy="8" r="1.15" fill="currentColor" />
