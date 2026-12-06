@@ -26,17 +26,13 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Verify lint, tests & production bundle budget
+      - name: Verify lint, types, tests & production bundle budget
         run: |
           bun install --frozen-lockfile
           bun run check
           bun test
           bun run build
-          TOTAL_JS=$(cat dist/assets/*.js | wc -c | tr -d ' ')
-          if [ "${TOTAL_JS}" -gt 225280 ]; then
-            echo "::error::Frontend JS exceeded 220 KB budget (${TOTAL_JS} bytes)."
-            exit 1
-          fi
+          bun run bundle:check
 
   release-macos-arm64:
     name: Build & Publish macOS Apple Silicon DMG

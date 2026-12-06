@@ -1,0 +1,55 @@
+name: Nightly Health Check
+
+on:
+  schedule:
+    # Twice weekly (Mon & Thu 04:00 UTC) full release compile + RustSec drift check
+    - cron: '0 4 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-health
+  cancel-in-progress: true
+
+jobs:
+  release-build-smoke:
+    name: Full macOS Release Compile & RustSec Check
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Verify frontend lint, types, tests & production bundle
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun test
+          bun run build
+          bun run bundle:check
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install cargo-audit & verify zero RustSec vulnerabilities
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Audit src-tauri/Cargo.lock
+        run: cargo audit --file src-tauri/Cargo.lock
+
+      - name: Strict clippy, tests & full release binary compile
+        working-directory: src-tauri
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked --release --features custom-protocol

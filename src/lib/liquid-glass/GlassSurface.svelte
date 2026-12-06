@@ -18,6 +18,7 @@
     class?: string;
     children?: Snippet;
     onclick?: (e: MouseEvent) => void;
+    onmousedown?: (e: MouseEvent) => void;
     onkeydown?: (e: KeyboardEvent) => void;
   }
 
@@ -35,6 +36,7 @@
     class: className = '',
     children,
     onclick,
+    onmousedown,
     onkeydown,
   }: Props = $props();
 
@@ -116,6 +118,7 @@
     aria-label={ariaLabel}
     class="lg-surface lg-{variant} lg-sh-{shadow} {interactive ? 'lg-act' : ''} {className}"
     {onclick}
+    {onmousedown}
     {onkeydown}
   >
     <canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>
@@ -131,6 +134,7 @@
     aria-label={ariaLabel}
     class="lg-surface lg-{variant} lg-sh-{shadow} {className}"
     {onclick}
+    {onmousedown}
     {onkeydown}
   >
     <canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>

@@ -202,8 +202,12 @@ impl StorageEngine {
             .map_err(|_| "SQLite transaction interrupted".to_string())?
     }
 
+    fn lock_reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.reader.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn list_tasks(&self, cursor: Option<u64>, limit: usize) -> Result<Vec<TaskSummary>> {
-        let db = self.reader.lock().unwrap();
+        let db = self.lock_reader();
         let mut sql = db
             .prepare_cached(
                 "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode
@@ -218,7 +222,7 @@ impl StorageEngine {
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
     pub fn list_known_sessions(&self) -> Result<Vec<(CliType, String)>> {
-        let db = self.reader.lock().unwrap();
+        let db = self.lock_reader();
         let mut sql = db
             .prepare_cached(
                 "SELECT cli, session FROM tasks WHERE session IS NOT NULL AND session != ''",
@@ -230,9 +234,7 @@ impl StorageEngine {
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
     pub fn get_task(&self, id: &str) -> Result<TaskSummary> {
-        self.reader
-            .lock()
-            .unwrap()
+        self.lock_reader()
             .query_row(
                 "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode FROM tasks WHERE id=?",
                 [id],
@@ -240,6 +242,7 @@ impl StorageEngine {
             )
             .map_err(err)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn adopt_external_task(
         &self,
         task_id: String,
@@ -322,6 +325,7 @@ impl StorageEngine {
     ) -> Result<TaskSummary> {
         self.create_task_with_config(dir, cli, title, None, None, false, ExecutionMode::Default)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn create_task_with_config(
         &self,
         dir: String,
@@ -429,7 +433,7 @@ impl StorageEngine {
         if target.starts_with(log_root) {
             return Ok(target);
         }
-        let db = self.reader.lock().unwrap();
+        let db = self.lock_reader();
         let mut query = db
             .prepare_cached("SELECT DISTINCT dir FROM tasks")
             .map_err(err)?;
@@ -449,7 +453,7 @@ impl StorageEngine {
         cursor: Option<u64>,
         limit: usize,
     ) -> Result<MessagePage> {
-        let mut db = self.reader.lock().unwrap();
+        let mut db = self.lock_reader();
         let tx = db.transaction().map_err(err)?;
         let total_count = tx
             .query_row(
@@ -498,9 +502,7 @@ impl StorageEngine {
     }
 
     pub(crate) fn next_seq(&self, task: &str) -> Result<u64> {
-        self.reader
-            .lock()
-            .unwrap()
+        self.lock_reader()
             .query_row(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE task=?",
                 [task],
@@ -635,9 +637,7 @@ impl StorageEngine {
         })
     }
     pub(crate) fn session_id(&self, task: &str) -> Result<Option<String>> {
-        self.reader
-            .lock()
-            .unwrap()
+        self.lock_reader()
             .query_row("SELECT session FROM tasks WHERE id=?", [task], |r| r.get(0))
             .map_err(err)
     }

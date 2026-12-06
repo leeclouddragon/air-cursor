@@ -29,49 +29,77 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: UI design-system lint & TypeScript check
+      - name: UI design-system lint, svelte-check & TypeScript check
         run: bun run check
 
-      - name: Frontend unit tests
+      - name: Frontend, IPC contract & i18n unit tests
         run: bun test
 
-      - name: Production build
-        run: bun run build
-
-      - name: Enforce bundle budget (< 220 KB raw JS) & report telemetry
+      - name: Production build & bundle size gate (< 220 KB raw JS)
         run: |
-          set -euo pipefail
-          LIMIT=225280
-          TOTAL_JS=$(cat dist/assets/*.js | wc -c | tr -d ' ')
-          GZIP_JS=$(cat dist/assets/*.js | gzip -c | wc -c | tr -d ' ')
-          TOTAL_CSS=$(cat dist/assets/*.css | wc -c | tr -d ' ')
-          GZIP_CSS=$(cat dist/assets/*.css | gzip -c | wc -c | tr -d ' ')
-          REMAINING=$((LIMIT - TOTAL_JS))
+          bun run build
+          bun run bundle:check
 
-          {
-            echo "### Frontend Bundle Telemetry"
-            echo ""
-            echo "| Metric | Value | Budget |"
-            echo "| :--- | ---: | ---: |"
-            echo "| Raw JS | ${TOTAL_JS} B ($(awk "BEGIN{printf \"%.1f KB\", ${TOTAL_JS}/1024}")) | <= 220.0 KB (${LIMIT} B) |"
-            echo "| Gzip JS | ${GZIP_JS} B ($(awk "BEGIN{printf \"%.1f KB\", ${GZIP_JS}/1024}")) | — |"
-            echo "| Raw CSS | ${TOTAL_CSS} B ($(awk "BEGIN{printf \"%.1f KB\", ${TOTAL_CSS}/1024}")) | — |"
-            echo "| Gzip CSS | ${GZIP_CSS} B ($(awk "BEGIN{printf \"%.1f KB\", ${GZIP_CSS}/1024}")) | — |"
-            echo "| JS Headroom | ${REMAINING} B ($(awk "BEGIN{printf \"%.1f KB\", ${REMAINING}/1024}")) | — |"
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload built dist for downstream E2E & Tauri checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist-${{ github.sha }}
+          path: dist
+          retention-days: 1
 
-          echo "Total raw JS bundle bytes: ${TOTAL_JS} (budget: ${LIMIT})"
-          if [ "${TOTAL_JS}" -gt "${LIMIT}" ]; then
-            echo "::error::Frontend JS exceeded 220 KB budget (${TOTAL_JS} bytes > ${LIMIT} bytes). Keep dependencies minimal."
-            exit 1
+  e2e-chromium:
+    name: Browser E2E Smoke (Chromium)
+    needs: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download built production dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist-${{ github.sha }}
+          path: dist
+
+      - name: Cache Playwright Chromium browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-1.52.0
+
+      - name: Install Playwright & Chromium
+        run: |
+          npm install --no-save playwright@1.52.0
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium --with-deps
+          else
+            npx playwright install-deps chromium
           fi
+
+      - name: Run headless Chromium E2E smoke & zero-crash suite
+        run: bun run e2e
 
   rust-macos:
     name: Rust Check, Clippy & Tests (macOS Apple Silicon)
+    needs: frontend
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download built production dist for custom-protocol embedding
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist-${{ github.sha }}
+          path: dist
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -81,14 +109,14 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
-      - name: Cargo check
+      - name: Cargo clippy (strict -D warnings across all targets)
         working-directory: src-tauri
-        run: cargo check --locked
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Cargo clippy (correctness, suspicious & perf)
+      - name: Cargo check (production custom-protocol asset embedding)
         working-directory: src-tauri
-        run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+        run: cargo check --locked --features custom-protocol
 
-      - name: Cargo unit tests
+      - name: Cargo unit & integration tests
         working-directory: src-tauri
         run: cargo test --locked

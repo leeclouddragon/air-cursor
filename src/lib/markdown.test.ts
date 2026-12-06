@@ -73,6 +73,30 @@ describe('parseMarkdown (GFM)', () => {
     const kinds = tokens.filter((t) => t.kind !== 'text').map((t) => t.kind);
     expect(kinds).toEqual(['bold', 'italic', 'strike', 'code', 'link']);
   });
+
+  test('parses inline markdown images and local file:// links', () => {
+    const tokens = parseInline('See ![Preview](/tmp/shot.png) and [App.svelte](file:///Users/dev/App.svelte#L12)');
+    expect(tokens.some((t) => t.kind === 'image' && t.alt === 'Preview' && t.src === '/tmp/shot.png')).toBe(true);
+    expect(
+      tokens.some((t) => t.kind === 'link' && t.label === 'App.svelte' && t.href === 'file:///Users/dev/App.svelte#L12')
+    ).toBe(true);
+  });
+
+  test('handles adversarial malformed streaming markdown in bounded time without throwing', () => {
+    const hostile = [
+      '['.repeat(400) + '('.repeat(400),
+      '*'.repeat(500) + '_'.repeat(500) + '`'.repeat(300),
+      '| a | b |\n| --- | --- |\n' + '| x | y |\n'.repeat(200),
+      '```rust\nfn main() { let s = "unclosed',
+    ].join('\n\n');
+
+    const t0 = performance.now();
+    const blocks = parseMarkdown(hostile);
+    const elapsed = performance.now() - t0;
+
+    expect(blocks.length).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(200);
+  });
 });
 
 describe('highlightCodeLines', () => {

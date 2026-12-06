@@ -1808,15 +1808,13 @@ fn extract_agy_uploaded_images(raw: &str) -> Option<Vec<String>> {
         let t = line.trim().trim_start_matches('-').trim();
         if t.starts_with('/') {
             let lower = t.to_ascii_lowercase();
-            if lower.ends_with(".png")
+            let is_img = lower.ends_with(".png")
                 || lower.ends_with(".jpg")
                 || lower.ends_with(".jpeg")
                 || lower.ends_with(".webp")
-                || lower.ends_with(".gif")
-            {
-                if !images.iter().any(|x| x == t) {
-                    images.push(t.to_owned());
-                }
+                || lower.ends_with(".gif");
+            if is_img && !images.iter().any(|x| x == t) {
+                images.push(t.to_owned());
             }
         }
     }
