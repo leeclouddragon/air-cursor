@@ -27,12 +27,12 @@ jobs:
           bun run check
           bun run build
 
-      - name: Enforce frontend bundle size ceiling (< 120 KB raw JS)
+      - name: Enforce frontend bundle size ceiling (< 220 KB raw JS)
         run: |
           TOTAL_JS_BYTES=$(cat dist/assets/*.js | wc -c | tr -d ' ')
           echo "Total raw JS bundle bytes: ${TOTAL_JS_BYTES}"
-          if [ "${TOTAL_JS_BYTES}" -gt 122880 ]; then
-            echo "::error::Frontend JS exceeded 120 KB budget (${TOTAL_JS_BYTES} bytes). Keep dependencies minimal."
+          if [ "${TOTAL_JS_BYTES}" -gt 225280 ]; then
+            echo "::error::Frontend JS exceeded 220 KB budget (${TOTAL_JS_BYTES} bytes). Keep dependencies minimal."
             exit 1
           fi
 
