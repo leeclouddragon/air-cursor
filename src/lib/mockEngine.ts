@@ -80,8 +80,21 @@ function seed() {
     last_summary: '定位到 UTF-8 BOM 缺失，等待执行测试脚本确认。',
   };
 
+  const t3: TaskSummary = {
+    task_id: 'task-3',
+    title: '首页 Hero 动效与图标对齐',
+    project_dir: '~/Projects/landing-v2',
+    cli_type: 'agy',
+    status: 'running',
+    updated_at: now - 12_000,
+    can_rollback: false,
+    preview_url: null,
+    last_summary: '正在检查 Hero 区域 SVG 尺寸与暗色模式对比度。',
+  };
+
   tasks.set(t1.task_id, t1);
   tasks.set(t2.task_id, t2);
+  tasks.set(t3.task_id, t3);
 
   messages.set('task-1', [
     {
@@ -167,6 +180,23 @@ export function getColumns(width: number): number {
         resolved: 'pending',
       },
       created_at: now - 30_000,
+    },
+  ]);
+
+  messages.set('task-3', [
+    {
+      id: 'm-31',
+      seq: 1,
+      role: 'user',
+      text: '帮我把首页 Hero 区的品牌图标和副标题对齐，顺便检查暗色模式下的对比度。',
+      created_at: now - 25_000,
+    },
+    {
+      id: 'm-32',
+      seq: 2,
+      role: 'assistant',
+      text: '正在检查 `Hero.svelte` 里的 SVG 尺寸和主题色变量，马上给出修改结果。',
+      created_at: now - 12_000,
     },
   ]);
 }

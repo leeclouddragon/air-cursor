@@ -3,6 +3,7 @@
   // 核心工作流：选目录与 CLI → 提需求 → 审权限 → 人话验收 & 浏览器预览 → 一键退回；关任务即毁进程。
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
+  import CliIcon from './lib/CliIcon.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
   import type {
     ChatItem,
@@ -33,8 +34,11 @@
   let theme = $state<Theme>('light');
   let uiZoom = $state(1);
   let sidebarCollapsed = $state(false);
-  let showReposSection = $state(true);
-  let showAllRepos = $state(false);
+  let showAgentsSection = $state(true);
+  let showProjectsSection = $state(true);
+  let showAllIdleRepos = $state(false);
+  let collapsedAgents = $state<Record<string, boolean>>({});
+  let collapsedProjects = $state<Record<string, boolean>>({});
   let showPalette = $state(false);
   let paletteQuery = $state('');
   let paletteIndex = $state(0);
@@ -103,9 +107,8 @@
     )
   );
 
-  const sortedTasks = $derived.by(() => {
-    // Waiting-approval & running tasks stay effortless to spot while preserving recency
-    return [...tasks].sort((a, b) => {
+  function sortByUrgency(list: TaskSummary[]): TaskSummary[] {
+    return [...list].sort((a, b) => {
       const rank = (s: TaskSummary['status']) =>
         s === 'waiting_approval' ? 0 : s === 'running' ? 1 : 2;
       const ra = rank(a.status);
@@ -113,9 +116,105 @@
       if (ra !== rb) return ra - rb;
       return b.updated_at - a.updated_at;
     });
+  }
+
+  const sortedTasks = $derived.by(() => sortByUrgency(tasks));
+
+  interface AgentGroup {
+    cliType: CliType;
+    label: string;
+    available: boolean;
+    baselineMb: number;
+    tasks: TaskSummary[];
+    hasDraft: boolean;
+    waitingCount: number;
+    runningCount: number;
+  }
+
+  const agentGroups = $derived.by((): AgentGroup[] => {
+    const primaryOrder: CliType[] = ['codex', 'claude', 'agy'];
+    const extraTypes = Array.from(
+      new Set(
+        tasks
+          .map((t) => t.cli_type)
+          .filter((ct) => !primaryOrder.includes(ct))
+      )
+    );
+    const orderedTypes: CliType[] = [...primaryOrder, ...extraTypes];
+
+    return orderedTypes.map((cliType) => {
+      const info = clis.find((c) => c.cli_type === cliType);
+      const groupTasks = sortByUrgency(
+        tasks.filter((t) => t.cli_type === cliType)
+      );
+      return {
+        cliType,
+        label: cliGroupName(cliType),
+        available: info ? info.available : true,
+        baselineMb: info?.baseline_cli_mb ?? 60,
+        tasks: groupTasks,
+        hasDraft: !activeTask && draftDir !== null && selectedCli === cliType,
+        waitingCount: groupTasks.filter((t) => t.status === 'waiting_approval')
+          .length,
+        runningCount: groupTasks.filter((t) => t.status === 'running').length,
+      };
+    });
   });
 
-  const visibleRepos = $derived(showAllRepos ? repos : repos.slice(0, 6));
+  interface ProjectGroup {
+    dir: string;
+    name: string;
+    tasks: TaskSummary[];
+    hasDraft: boolean;
+    waitingCount: number;
+    latestTs: number;
+  }
+
+  const activeProjectGroups = $derived.by((): ProjectGroup[] => {
+    const byDir = new Map<string, TaskSummary[]>();
+    for (const t of tasks) {
+      const arr = byDir.get(t.project_dir) ?? [];
+      arr.push(t);
+      byDir.set(t.project_dir, arr);
+    }
+    if (!activeTask && draftDir && !byDir.has(draftDir)) {
+      byDir.set(draftDir, []);
+    }
+
+    const list: ProjectGroup[] = [];
+    for (const [dir, listTasks] of byDir.entries()) {
+      const sorted = sortByUrgency(listTasks);
+      const hasDraft = !activeTask && draftDir === dir;
+      const latestTs =
+        sorted.length > 0
+          ? Math.max(...sorted.map((t) => t.updated_at))
+          : Date.now();
+      list.push({
+        dir,
+        name: folderName(dir),
+        tasks: sorted,
+        hasDraft,
+        waitingCount: sorted.filter((t) => t.status === 'waiting_approval')
+          .length,
+        latestTs,
+      });
+    }
+
+    return list.sort((a, b) => {
+      if (a.waitingCount !== b.waitingCount) return b.waitingCount - a.waitingCount;
+      if (a.hasDraft !== b.hasDraft) return a.hasDraft ? -1 : 1;
+      return b.latestTs - a.latestTs;
+    });
+  });
+
+  const idleRepos = $derived.by(() => {
+    const activeDirs = new Set(activeProjectGroups.map((g) => g.dir));
+    return repos.filter((r) => !activeDirs.has(r));
+  });
+
+  const visibleIdleRepos = $derived(
+    showAllIdleRepos ? idleRepos : idleRepos.slice(0, 5)
+  );
 
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
 
@@ -350,6 +449,33 @@
       default:
         return type;
     }
+  }
+
+  function cliGroupName(type: CliType): string {
+    switch (type) {
+      case 'codex':
+        return 'Codex';
+      case 'claude':
+        return 'Claude Code';
+      case 'agy':
+        return 'Antigravity';
+      default:
+        return type;
+    }
+  }
+
+  function toggleAgentGroup(cliType: CliType) {
+    collapsedAgents = {
+      ...collapsedAgents,
+      [cliType]: !collapsedAgents[cliType],
+    };
+  }
+
+  function toggleProjectGroup(dir: string) {
+    collapsedProjects = {
+      ...collapsedProjects,
+      [dir]: !collapsedProjects[dir],
+    };
   }
 
   function toggleTheme() {
@@ -1151,101 +1277,171 @@
           {/if}
         </nav>
 
-        <!-- Section 1: Active Multi-CLI Agents (Core AirCursor Identity!) -->
-        <section class="side-section">
-          <div class="section-head">
-            <span>活跃 Agent{tasks.length > 0 ? ` · ${tasks.length}` : ''}</span>
-          </div>
-
-          <div class="agent-list">
-            {#if !activeTask && draftDir}
-              <div class="agent-card active is-draft-card">
-                <div class="agent-row-1">
-                  <span class="dot dot-draft"></span>
-                  <span class="row-label">新任务（草稿）</span>
-                  <span class="cli-tag mono cli-{selectedCli}">{cliShort(selectedCli)}</span>
-                </div>
-                <div class="agent-row-2 mono">{folderName(draftDir)}</div>
-              </div>
-            {/if}
-
-            {#if sortedTasks.length === 0 && activeTask}
-              <div class="side-muted">暂无运行中的任务</div>
-            {:else}
-              {#each sortedTasks as task (task.task_id)}
-                <div
-                  class="agent-card {task.task_id === activeTaskId ? 'active' : ''}"
-                  role="button"
-                  tabindex="0"
-                  title={`${task.title} · ${cliLabel(task.cli_type)} · ${task.project_dir}（双击改名）`}
-                  onclick={() => selectTask(task.task_id)}
-                  ondblclick={(e) => startRename(e, task)}
-                  onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
-                >
-                  <div class="agent-row-1">
-                    {#if task.status === 'running'}
-                      <span class="dot dot-running" title="运行中"></span>
-                    {:else if task.status === 'waiting_approval'}
-                      <span class="dot dot-waiting" title="等你确认权限"></span>
-                    {:else if task.status === 'error'}
-                      <span class="dot dot-error" title="出错"></span>
-                    {:else if unreadTaskIds[task.task_id]}
-                      <span class="dot dot-unread" title="后台已完成"></span>
-                    {:else}
-                      <span class="dot dot-idle" title="就绪"></span>
-                    {/if}
-
-                    {#if renamingTaskId === task.task_id}
-                      <input
-                        class="row-rename"
-                        type="text"
-                        bind:value={renameDraft}
-                        onclick={(e) => e.stopPropagation()}
-                        onblur={() => commitRename(task.task_id)}
-                        onkeydown={(e) => {
-                          if (e.key === 'Enter') commitRename(task.task_id);
-                          if (e.key === 'Escape') renamingTaskId = null;
-                        }}
-                      />
-                    {:else}
-                      <span class="row-label">{task.title}</span>
-                    {/if}
-
-                    {#if task.status === 'waiting_approval'}
-                      <span class="row-wait">待确认</span>
-                    {:else}
-                      <span class="row-time">{formatRelTime(task.updated_at)}</span>
-                    {/if}
-
-                    <button
-                      class="row-close"
-                      title="关闭任务并立即销毁对应 CLI 进程"
-                      aria-label="关闭任务"
-                      onclick={(e) => handleCloseTask(e, task.task_id)}
-                    >
-                      ×
-                    </button>
-                  </div>
-
-                  <div class="agent-row-2">
-                    <span class="cli-tag mono cli-{task.cli_type}">{cliShort(task.cli_type)}</span>
-                    <span class="agent-dir mono">{folderName(task.project_dir)}</span>
-                  </div>
-                </div>
-              {/each}
-            {/if}
-          </div>
-        </section>
-
-        <!-- Section 2: Quick-Launch Local Projects (Compact & Secondary) -->
+        <!-- Section 1: By Coding Agent Group (with official brand icons) -->
         <section class="side-section">
           <div class="section-head">
             <button
               class="section-toggle"
-              onclick={() => (showReposSection = !showReposSection)}
+              onclick={() => (showAgentsSection = !showAgentsSection)}
             >
-              <span>本地项目</span>
-              <span class="section-chev">{showReposSection ? '▾' : '▸'}</span>
+              <span>Coding Agents</span>
+              <span class="section-chev">{showAgentsSection ? '▾' : '▸'}</span>
+            </button>
+            {#if tasks.length > 0}
+              <span class="section-meta mono">{tasks.length} 活跃</span>
+            {/if}
+          </div>
+
+          {#if showAgentsSection}
+            <div class="group-list">
+              {#each agentGroups as group (group.cliType)}
+                {@const hasChildren = group.tasks.length > 0 || group.hasDraft}
+                {@const isExpanded = hasChildren && !collapsedAgents[group.cliType]}
+                <div class="side-group">
+                  <div
+                    class="group-head {group.available ? '' : 'is-disabled'}"
+                    role="button"
+                    tabindex="0"
+                    title={hasChildren
+                      ? `${group.label} · ${group.tasks.length} 个任务（点击展开/收起）`
+                      : group.available
+                        ? `用 ${group.label} 新建任务`
+                        : `${group.label} 未安装`}
+                    onclick={() => {
+                      if (hasChildren) {
+                        toggleAgentGroup(group.cliType);
+                      } else if (group.available) {
+                        startDraft(currentDir, group.cliType);
+                      }
+                    }}
+                    onkeydown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      if (hasChildren) toggleAgentGroup(group.cliType);
+                      else if (group.available) startDraft(currentDir, group.cliType);
+                    }}
+                  >
+                    <span class="group-ico">
+                      <CliIcon type={group.cliType} size={15} />
+                      {#if group.waitingCount > 0}
+                        <span class="ico-pip pip-waiting"></span>
+                      {:else if group.runningCount > 0}
+                        <span class="ico-pip pip-running"></span>
+                      {/if}
+                    </span>
+                    <span class="group-title">{group.label}</span>
+
+                    <div class="group-right">
+                      {#if group.waitingCount > 0}
+                        <span class="group-badge badge-wait">{group.waitingCount} 待确认</span>
+                      {:else if group.tasks.length > 0}
+                        <span class="group-count mono">{group.tasks.length}</span>
+                      {:else if !group.available}
+                        <span class="group-muted">未装</span>
+                      {:else}
+                        <span class="group-muted mono">~{Math.round(group.baselineMb)}M</span>
+                      {/if}
+
+                      {#if group.available}
+                        <button
+                          class="group-plus"
+                          title={`用 ${group.label} 新建任务`}
+                          aria-label={`用 ${group.label} 新建任务`}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            startDraft(currentDir, group.cliType);
+                          }}
+                        >
+                          +
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+
+                  {#if isExpanded}
+                    <div class="group-children">
+                      {#if group.hasDraft && draftDir}
+                        <div class="session-row active is-draft-row">
+                          <span class="session-dot-slot">
+                            <span class="dot dot-draft"></span>
+                          </span>
+                          <span class="row-label">新任务（草稿）</span>
+                          <span class="row-pill mono">{folderName(draftDir)}</span>
+                        </div>
+                      {/if}
+
+                      {#each group.tasks as task (task.task_id)}
+                        <div
+                          class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+                          role="button"
+                          tabindex="0"
+                          title={`${task.title} · ${group.label} · ${task.project_dir}（双击改名）`}
+                          onclick={() => selectTask(task.task_id)}
+                          ondblclick={(e) => startRename(e, task)}
+                          onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                        >
+                          <span class="session-dot-slot">
+                            {#if task.status === 'running'}
+                              <span class="dot dot-running" title="运行中"></span>
+                            {:else if task.status === 'waiting_approval'}
+                              <span class="dot dot-waiting" title="等你确认权限"></span>
+                            {:else if task.status === 'error'}
+                              <span class="dot dot-error" title="出错"></span>
+                            {:else if unreadTaskIds[task.task_id]}
+                              <span class="dot dot-unread" title="后台已完成"></span>
+                            {:else}
+                              <span class="dot dot-idle" title="就绪"></span>
+                            {/if}
+                          </span>
+
+                          {#if renamingTaskId === task.task_id}
+                            <input
+                              class="row-rename"
+                              type="text"
+                              bind:value={renameDraft}
+                              onclick={(e) => e.stopPropagation()}
+                              onblur={() => commitRename(task.task_id)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Enter') commitRename(task.task_id);
+                                if (e.key === 'Escape') renamingTaskId = null;
+                              }}
+                            />
+                          {:else}
+                            <span class="row-label">{task.title}</span>
+                          {/if}
+
+                          {#if task.status === 'waiting_approval'}
+                            <span class="row-wait">待确认</span>
+                          {:else}
+                            <span class="row-pill mono">{folderName(task.project_dir)}</span>
+                          {/if}
+
+                          <button
+                            class="row-close"
+                            title="关闭任务并立即销毁对应 CLI 进程"
+                            aria-label="关闭任务"
+                            onclick={(e) => handleCloseTask(e, task.task_id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <!-- Section 2: By Project Group (each session displays its Coding Agent icon + badge) -->
+        <section class="side-section">
+          <div class="section-head">
+            <button
+              class="section-toggle"
+              onclick={() => (showProjectsSection = !showProjectsSection)}
+            >
+              <span>按项目</span>
+              <span class="section-chev">{showProjectsSection ? '▾' : '▸'}</span>
             </button>
             <button
               class="section-add"
@@ -1260,29 +1456,145 @@
             </button>
           </div>
 
-          {#if showReposSection}
-            <div class="repo-list">
-              {#each visibleRepos as repo (repo)}
-                <button
-                  class="repo-row"
-                  title={`在 ${repo} 新建任务`}
-                  onclick={() => startDraft(repo)}
-                >
-                  <svg class="repo-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
-                    <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                  </svg>
-                  <span class="row-label">{folderName(repo)}</span>
-                  <span class="repo-plus">+</span>
-                </button>
+          {#if showProjectsSection}
+            <div class="group-list">
+              {#each activeProjectGroups as proj (proj.dir)}
+                {@const isExpanded = !collapsedProjects[proj.dir]}
+                <div class="side-group">
+                  <div
+                    class="group-head"
+                    role="button"
+                    tabindex="0"
+                    title={`${proj.dir}（点击展开/收起）`}
+                    onclick={() => toggleProjectGroup(proj.dir)}
+                    onkeydown={(e) => e.key === 'Enter' && toggleProjectGroup(proj.dir)}
+                  >
+                    <span class="group-ico">
+                      <svg class="repo-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
+                        <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                      </svg>
+                    </span>
+                    <span class="group-title">{proj.name}</span>
+
+                    <div class="group-right">
+                      {#if proj.waitingCount > 0}
+                        <span class="group-badge badge-wait">{proj.waitingCount}</span>
+                      {:else if proj.tasks.length > 0}
+                        <span class="group-count mono">{proj.tasks.length}</span>
+                      {/if}
+                      <button
+                        class="group-plus"
+                        title={`在 ${proj.name} 新建任务`}
+                        aria-label={`在 ${proj.name} 新建任务`}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          startDraft(proj.dir);
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  {#if isExpanded}
+                    <div class="group-children">
+                      {#if proj.hasDraft}
+                        <div class="session-row active is-draft-row">
+                          <span class="session-agent-ico">
+                            <CliIcon type={selectedCli} size={13.5} />
+                          </span>
+                          <span class="row-label">新任务（草稿）</span>
+                          <span class="cli-tag mono">{cliShort(selectedCli)}</span>
+                        </div>
+                      {/if}
+
+                      {#each proj.tasks as task (task.task_id)}
+                        <div
+                          class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+                          role="button"
+                          tabindex="0"
+                          title={`${task.title} · ${cliGroupName(task.cli_type)} · ${formatRelTime(task.updated_at)}（双击改名）`}
+                          onclick={() => selectTask(task.task_id)}
+                          ondblclick={(e) => startRename(e, task)}
+                          onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                        >
+                          <span class="session-agent-ico" title={cliGroupName(task.cli_type)}>
+                            <CliIcon type={task.cli_type} size={13.5} />
+                            {#if task.status === 'running'}
+                              <span class="ico-pip pip-running"></span>
+                            {:else if task.status === 'waiting_approval'}
+                              <span class="ico-pip pip-waiting"></span>
+                            {:else if task.status === 'error'}
+                              <span class="ico-pip pip-error"></span>
+                            {:else if unreadTaskIds[task.task_id]}
+                              <span class="ico-pip pip-unread"></span>
+                            {/if}
+                          </span>
+
+                          {#if renamingTaskId === task.task_id}
+                            <input
+                              class="row-rename"
+                              type="text"
+                              bind:value={renameDraft}
+                              onclick={(e) => e.stopPropagation()}
+                              onblur={() => commitRename(task.task_id)}
+                              onkeydown={(e) => {
+                                if (e.key === 'Enter') commitRename(task.task_id);
+                                if (e.key === 'Escape') renamingTaskId = null;
+                              }}
+                            />
+                          {:else}
+                            <span class="row-label">{task.title}</span>
+                          {/if}
+
+                          {#if task.status === 'waiting_approval'}
+                            <span class="row-wait">待确认</span>
+                          {:else}
+                            <span class="cli-tag mono">{cliShort(task.cli_type)}</span>
+                          {/if}
+
+                          <button
+                            class="row-close"
+                            title="关闭任务并立即销毁对应 CLI 进程"
+                            aria-label="关闭任务"
+                            onclick={(e) => handleCloseTask(e, task.task_id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
               {/each}
 
-              {#if repos.length > 6}
-                <button
-                  class="repo-more"
-                  onclick={() => (showAllRepos = !showAllRepos)}
-                >
-                  {showAllRepos ? '收起' : `还有 ${repos.length - 6} 个目录…`}
-                </button>
+              {#if visibleIdleRepos.length > 0}
+                <div class="idle-repos">
+                  {#each visibleIdleRepos as repo (repo)}
+                    <button
+                      class="repo-row"
+                      title={`在 ${repo} 新建任务`}
+                      onclick={() => startDraft(repo)}
+                    >
+                      <span class="group-ico">
+                        <svg class="repo-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
+                          <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                        </svg>
+                      </span>
+                      <span class="row-label">{folderName(repo)}</span>
+                      <span class="repo-plus">+</span>
+                    </button>
+                  {/each}
+
+                  {#if idleRepos.length > 5}
+                    <button
+                      class="repo-more"
+                      onclick={() => (showAllIdleRepos = !showAllIdleRepos)}
+                    >
+                      {showAllIdleRepos ? '收起' : `还有 ${idleRepos.length - 5} 个目录…`}
+                    </button>
+                  {/if}
+                </div>
               {/if}
             </div>
           {/if}
@@ -1372,7 +1684,7 @@
 
         {#if activeTask || draftDir}
           <div class="active-tab-pill">
-            <span class="cli-dot cli-dot-{currentCliType}"></span>
+            <CliIcon type={currentCliType} size={14} />
             <span class="tab-pill-title">
               {activeTask ? activeTask.title : folderName(draftDir!)}
             </span>
@@ -1534,7 +1846,7 @@
                 disabled={!c.available}
                 onclick={() => (selectedCli = c.cli_type)}
               >
-                <span class="cli-dot cli-dot-{c.cli_type}"></span>
+                <CliIcon type={c.cli_type} size={15} />
                 <span class="cli-pill-name">{c.label}</span>
                 <span class="cli-pill-mb mono">
                   {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
@@ -1666,7 +1978,7 @@
                     showCliMenu = !showCliMenu;
                   }}
                 >
-                  <span class="cli-dot cli-dot-{currentCliType}"></span>
+                  <CliIcon type={currentCliType} size={14} />
                   <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
                   <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
                     <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
@@ -1688,7 +2000,7 @@
                         onclick={() => handleSelectCli(c.cli_type)}
                       >
                         <span class="cli-menu-left">
-                          <span class="cli-dot cli-dot-{c.cli_type}"></span>
+                          <CliIcon type={c.cli_type} size={14} />
                           <span>{c.label}</span>
                         </span>
                         <span class="mono cli-mb">
@@ -1800,7 +2112,7 @@
 
   /* Sidebar: Cursor 3.33 #EFEFEF / #141414 */
   .sidebar {
-    width: 256px;
+    width: 268px;
     flex-shrink: 0;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
@@ -1959,79 +2271,208 @@
     color: var(--text-primary);
   }
 
-  /* Agent-First Task Cards */
-  .agent-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .side-muted {
-    padding: 8px 9px;
-    font-size: var(--fs-sm);
+  .section-meta {
+    font-size: 11px;
     color: var(--text-faint);
   }
 
-  .agent-card {
-    padding: 7px 9px;
-    border-radius: var(--radius-md);
+  /* Dual Sidebar Groups: By Coding Agent & By Project */
+  .group-list {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    cursor: pointer;
-    position: relative;
+    gap: 4px;
   }
 
-  .agent-card:hover {
+  .side-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .group-head {
+    height: 30px;
+    padding: 0 7px 0 9px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    color: var(--text-primary);
+  }
+
+  .group-head:hover {
     background: var(--bg-surface-hover);
   }
 
-  .agent-card.active {
-    background: var(--bg-active);
+  .group-head.is-disabled {
+    opacity: 0.48;
+    cursor: default;
   }
 
-  .is-draft-card .row-label {
-    font-style: italic;
-    color: var(--text-secondary);
-  }
-
-  .agent-row-1 {
-    display: flex;
+  .group-ico,
+  .session-agent-ico,
+  .session-dot-slot {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
     align-items: center;
-    gap: 7px;
-    min-width: 0;
+    justify-content: center;
+    flex-shrink: 0;
   }
 
-  .agent-row-2 {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding-left: 14px;
-    font-size: 11.5px;
-    color: var(--text-muted);
+  .ico-pip {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1.5px solid var(--bg-sidebar);
   }
 
-  .agent-dir {
-    font-size: 11px;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .session-row.active .ico-pip {
+    border-color: var(--bg-active);
   }
 
-  .row-label {
+  .pip-running {
+    background: var(--accent);
+  }
+
+  .pip-waiting {
+    background: var(--amber);
+  }
+
+  .pip-unread {
+    background: var(--green);
+  }
+
+  .pip-error {
+    background: var(--red);
+  }
+
+  .group-title {
     flex: 1;
     min-width: 0;
-    font-size: var(--fs-base);
-    line-height: 19px;
-    font-weight: 450;
+    font-size: var(--fs-sm);
+    font-weight: 500;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .agent-card.active .row-label {
+  .group-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .group-count {
+    min-width: 18px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .group-badge {
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .badge-wait {
+    background: var(--bg-approval);
+    color: var(--amber);
+    border: 1px solid var(--amber-border);
+  }
+
+  .group-muted {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .group-plus {
+    display: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: var(--text-secondary);
+    font-size: 15px;
+    line-height: 1;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .group-head:hover .group-plus {
+    display: inline-flex;
+  }
+
+  .group-head:hover .group-count,
+  .group-head:hover .group-muted {
+    display: none;
+  }
+
+  .group-plus:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .group-children {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .session-row {
+    height: 30px;
+    padding: 0 7px 0 9px;
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .session-row:hover {
+    background: var(--bg-surface-hover);
+  }
+
+  .session-row.active {
+    background: var(--bg-active);
+  }
+
+  .is-draft-row .row-label {
+    font-style: italic;
+    color: var(--text-secondary);
+  }
+
+  .row-label {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-sm);
+    line-height: 18px;
+    font-weight: 420;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .session-row.active .row-label {
     font-weight: 500;
   }
 
@@ -2047,23 +2488,27 @@
     outline: none;
   }
 
+  .row-pill {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
   .row-wait {
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 500;
     color: var(--amber);
     flex-shrink: 0;
   }
 
-  .row-time {
-    font-size: 11px;
-    color: var(--text-muted);
-    flex-shrink: 0;
-  }
-
   .row-close {
     display: none;
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
     border-radius: 5px;
     color: var(--text-muted);
     font-size: 15px;
@@ -2073,12 +2518,13 @@
     flex-shrink: 0;
   }
 
-  .agent-card:hover .row-time,
-  .agent-card:hover .row-wait {
+  .session-row:hover .row-pill,
+  .session-row:hover .row-wait,
+  .session-row:hover .cli-tag {
     display: none;
   }
 
-  .agent-card:hover .row-close {
+  .session-row:hover .row-close {
     display: inline-flex;
   }
 
@@ -2087,7 +2533,6 @@
     color: var(--red);
   }
 
-  /* CLI Identity Badges (Subtle, tasteful, unmistakable) */
   .cli-tag {
     font-size: 10.5px;
     padding: 0 5px;
@@ -2097,31 +2542,12 @@
     flex-shrink: 0;
   }
 
-  .cli-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
+  .session-row.active .cli-tag {
+    background: var(--bg-composer);
   }
 
-  .cli-dot-codex {
-    background: #10a37f;
-  }
-
-  .cli-dot-claude {
-    background: #d97757;
-  }
-
-  .cli-dot-agy {
-    background: #4285f4;
-  }
-
-  .cli-dot-grok_build {
-    background: var(--text-muted);
-  }
-
-  /* Quick-Launch Local Projects */
-  .repo-list {
+  .idle-repos {
+    margin-top: 2px;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -2129,12 +2555,12 @@
 
   .repo-row {
     width: 100%;
-    height: 29px;
-    padding: 0 8px;
+    height: 28px;
+    padding: 0 8px 0 9px;
     border-radius: var(--radius-md);
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-size: var(--fs-sm);
     color: var(--text-secondary);
     text-align: left;
@@ -2347,6 +2773,8 @@
     border-radius: var(--radius-md);
     font-size: var(--fs-sm);
     color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .top-btn:hover:not(:disabled) {
@@ -2643,6 +3071,7 @@
     gap: 3px;
     font-size: var(--fs-xs);
     color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .dir-chip:hover {
@@ -2667,6 +3096,7 @@
     gap: 6px;
     font-size: var(--fs-sm);
     color: var(--text-secondary);
+    white-space: nowrap;
   }
 
   .cli-select-btn:hover {
