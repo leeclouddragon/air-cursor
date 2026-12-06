@@ -21,6 +21,23 @@ export const store = {
 
 export const folderName = (dir: string) => dir.replace(/\/+$/, '').split('/').pop() || dir;
 export const shortPath = (dir: string) => dir.replace(/^\/Users\/[^/]+/, '~');
+export const resolvePath = (p: string, dir: string) =>
+  p.startsWith('/') || p.startsWith('~/') || !dir ? p : `${dir.replace(/\/+$/, '')}/${p.replace(/^\/+/, '')}`;
+export function splitRelPath(raw: string, rootDir = ''): { name: string; dir: string } {
+  const root = rootDir.replace(/\/+$/, '');
+  let rel = raw.trim();
+  if (root && rel.startsWith(`${root}/`)) rel = rel.slice(root.length + 1);
+  const i = rel.lastIndexOf('/');
+  return i < 0 ? { name: rel, dir: '' } : { name: rel.slice(i + 1), dir: rel.slice(0, i) };
+}
+export async function copyClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function formatRelTime(ts: number): string {
   const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));

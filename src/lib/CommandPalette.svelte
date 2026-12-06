@@ -16,10 +16,11 @@
   interface Props {
     items: PaletteItem[];
     query: string;
+    onQuery: (q: string) => void;
     onClose: () => void;
   }
 
-  let { items, query = $bindable(), onClose }: Props = $props();
+  let { items, query, onQuery, onClose }: Props = $props();
   let index = $state(0);
   let inputEl: HTMLInputElement | undefined = $state();
   let listEl: HTMLDivElement | undefined = $state();
@@ -80,7 +81,8 @@
           bind:this={inputEl}
           class="palette-input"
           type="text"
-          bind:value={query}
+          value={query}
+          oninput={(e) => onQuery(e.currentTarget.value)}
           placeholder={i18n.t.palettePlaceholder}
         />
       </div>

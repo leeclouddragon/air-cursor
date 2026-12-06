@@ -3,13 +3,14 @@
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import { i18n } from './lib/i18n.svelte';
-  import { cliShort, folderName, shortPath, sortByUrgency, store } from './lib/helpers';
+  import { cliShort, copyClipboard, folderName, shortPath, sortByUrgency, store } from './lib/helpers';
   import CliIcon from './lib/CliIcon.svelte';
   import Icon from './lib/Icon.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import Composer, { type SlashCmd } from './lib/Composer.svelte';
   import CommandPalette, { type PaletteItem } from './lib/CommandPalette.svelte';
-  import AppearanceModal, { type AppearanceState } from './lib/AppearanceModal.svelte';
+  import AppearanceModal, { type AppearanceState, type SettingsTab } from './lib/AppearanceModal.svelte';
+  import InspectorDrawer, { type InspectorTab } from './lib/InspectorDrawer.svelte';
   import UsagePopover from './lib/UsagePopover.svelte';
   import ImageLightbox from './lib/ImageLightbox.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
@@ -21,14 +22,16 @@
     macosCanvasReveal,
     macosPop,
     macosPopover,
-    probeEffectiveFps,
     withThemeTransition,
   } from './lib/motion';
   import type {
+    AutomationJob,
     ChatItem,
     CliInfo,
     CliType,
+    CustomizationItem,
     ExecutionMode,
+    GitRepoStatus,
     LocalSkill,
     QueuedMessage,
     SystemMetrics,
@@ -44,6 +47,8 @@
   const K_CLI = 'aircursor-last-cli';
   const K_PREFS = 'aircursor-cli-configs-v1';
   const K_ZOOM = 'aircursor-zoom';
+  const K_PINNED = 'aircursor-pinned-v1';
+  const K_ARCHIVED = 'aircursor-archived-v1';
 
   interface CliPrefs {
     model?: string;
@@ -52,26 +57,38 @@
     execution_mode?: ExecutionMode;
   }
 
+  function loadIdMap(key: string): Record<string, boolean> {
+    try {
+      const raw = store.get(key);
+      if (raw) return JSON.parse(raw) as Record<string, boolean>;
+    } catch {
+      // ignore corrupt map cache
+    }
+    return {};
+  }
+
   function loadInitialAppearance(): AppearanceState {
     try {
-      const savedAp = store.get(K_APPEARANCE);
-      if (savedAp) {
-        const parsed = JSON.parse(savedAp) as Partial<AppearanceState>;
+      const saved = store.get(K_APPEARANCE);
+      if (saved) {
+        const p = JSON.parse(saved) as Partial<AppearanceState>;
         return {
-          mode: parsed.mode === 'light' || parsed.mode === 'dark' || parsed.mode === 'system' ? parsed.mode : 'system',
-          preset: parsed.preset === 'cursor' || parsed.preset === 'codex' || parsed.preset === 'antigravity' ? parsed.preset : 'cursor',
-          accent: parsed.accent === 'default' || parsed.accent === 'orange' || parsed.accent === 'graphite' || parsed.accent === 'emerald' || parsed.accent === 'indigo' ? parsed.accent : 'default',
-          contrast: parsed.contrast === 'strong' ? 'strong' : 'default',
+          mode: (['light', 'dark', 'system'] as const).includes(p.mode as 'light') ? p.mode! : 'system',
+          preset: (['cursor', 'codex', 'antigravity'] as const).includes(p.preset as 'cursor') ? p.preset! : 'cursor',
+          accent: (['default', 'orange', 'graphite', 'emerald', 'indigo'] as const).includes(p.accent as 'default') ? p.accent! : 'default',
+          contrast: p.contrast === 'strong' ? 'strong' : 'default',
+          width: p.width === 'compact' || p.width === 'wide' ? p.width : 'standard',
+          notifications: p.notifications !== false,
         };
       }
       const legacy = store.get(K_THEME);
       if (legacy === 'light' || legacy === 'dark') {
-        return { mode: legacy, preset: 'cursor', accent: 'default', contrast: 'default' };
+        return { mode: legacy, preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
       }
     } catch {
       // ignore corrupt appearance cache
     }
-    return { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default' };
+    return { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
   }
 
   function loadInitialCli(): CliType {
@@ -87,6 +104,15 @@
     appearance.mode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : appearance.mode
   );
   let showAppearance = $state(false);
+  let settingsTab = $state<SettingsTab>('appearance');
+  let showInspector = $state(false);
+  let inspectorTab = $state<InspectorTab>('changes');
+  let gitStatus = $state<GitRepoStatus | null>(null);
+  let gitLoading = $state(false);
+  let customizations = $state<CustomizationItem[]>([]);
+  let automations = $state<AutomationJob[]>([]);
+  let pinnedIds = $state<Record<string, boolean>>(loadIdMap(K_PINNED));
+  let archivedIds = $state<Record<string, boolean>>(loadIdMap(K_ARCHIVED));
   let uiZoom = $state(1);
   let committedZoom = $state(1);
   let visualZoom = $state(1);
@@ -131,6 +157,7 @@
 
   let unlistenEvents: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
+  let unlistenAutomation: (() => void) | null = null;
   let metricsTimer: number | null = null;
   let errorTimer: number | null = null;
   let zoomHudTimer: number | null = null;
@@ -208,43 +235,62 @@
     const trimmed = draftText.trimStart();
     if (!trimmed.startsWith('/') || /[\n ]/.test(trimmed)) return [];
     const q = trimmed.slice(1).toLowerCase();
-    const clear = (fn: () => void) => () => {
-      draftText = '';
-      fn();
-    };
+    const sc = (cmd: string, desc: string, fn: () => void): SlashCmd => ({
+      cmd,
+      desc,
+      run: () => {
+        draftText = '';
+        fn();
+      },
+    });
     const all: SlashCmd[] = [
-      { cmd: '/new', desc: i18n.t.slashNew, run: clear(() => startDraft(currentDir)) },
-      { cmd: '/open', desc: i18n.t.slashOpen, run: clear(() => currentDir && openLocal(currentDir)) },
-      { cmd: '/plan', desc: i18n.t.modePlanDesc, run: clear(() => void setModeWithHud('plan')) },
-      { cmd: '/auto', desc: i18n.t.modeAutoDesc, run: clear(() => void setModeWithHud('auto')) },
-      { cmd: '/ask', desc: i18n.t.modeDefaultDesc, run: clear(() => void setModeWithHud('default')) },
-      { cmd: '/find', desc: i18n.t.slashFind, run: clear(() => activeTask && messageListRef?.openFind()) },
-      { cmd: '/copy', desc: i18n.t.slashCopy, run: clear(() => void copyLastReply()) },
-      { cmd: '/export', desc: i18n.t.slashExport, run: clear(() => void exportConversationMarkdown()) },
-      { cmd: '/usage', desc: i18n.t.usageTitle, run: clear(() => { showUsage = true; void refreshUsage(false); }) },
-      { cmd: '/appearance', desc: i18n.t.slashAppearance, run: clear(() => (showAppearance = true)) },
-      { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
-      { cmd: '/lang', desc: i18n.t.slashLang, run: clear(() => i18n.toggle()) },
-      { cmd: '/folder', desc: i18n.t.slashFolder, run: clear(handlePickFolder) },
-      ...(activeTask?.status === 'running' ? [{ cmd: '/stop', desc: i18n.t.slashStop, run: clear(() => void stopWithHud()) }] : []),
+      sc('/new', i18n.t.slashNew, () => startDraft(currentDir)),
+      sc('/inspect', i18n.t.slashInspect, () => toggleInspector('changes')),
+      ...(activeTask ? [sc('/fork', i18n.t.slashFork, () => void handleForkTask(activeTask.task_id))] : []),
+      sc('/open', i18n.t.slashOpen, () => currentDir && openLocal(currentDir)),
+      sc('/plan', i18n.t.modePlanDesc, () => void setModeWithHud('plan')),
+      sc('/auto', i18n.t.modeAutoDesc, () => void setModeWithHud('auto')),
+      sc('/ask', i18n.t.modeDefaultDesc, () => void setModeWithHud('default')),
+      sc('/find', i18n.t.slashFind, () => activeTask && messageListRef?.openFind()),
+      sc('/copy', i18n.t.slashCopy, () => void copyLastReply()),
+      sc('/export', i18n.t.slashExport, () => void exportConversationMarkdown()),
+      sc('/automations', i18n.t.slashAutomations, () => openSettings('automations')),
+      sc('/customizations', i18n.t.slashCustomizations, () => openSettings('customizations')),
+      sc('/usage', i18n.t.usageTitle, () => { showUsage = true; void refreshUsage(false); }),
+      sc('/appearance', i18n.t.slashAppearance, () => openSettings('appearance')),
+      sc('/theme', theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, toggleTheme),
+      sc('/lang', i18n.t.slashLang, () => i18n.toggle()),
+      sc('/folder', i18n.t.slashFolder, handlePickFolder),
+      ...(activeTask?.status === 'running' ? [sc('/stop', i18n.t.slashStop, () => void stopWithHud())] : []),
     ];
     return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q));
   });
 
   const paletteItems = $derived.by((): PaletteItem[] => {
     const q = paletteQuery.trim().toLowerCase();
+    const act = (id: string, label: string, run: () => void, meta?: string): PaletteItem => ({
+      id,
+      group: i18n.t.paletteGroupActions,
+      label,
+      meta,
+      run,
+    });
     const list: PaletteItem[] = [
-      { id: 'act-new', group: i18n.t.paletteGroupActions, label: i18n.t.paletteNewTask, meta: '⌘N', run: () => startDraft('') },
-      ...(activeTask ? [{ id: 'act-find', group: i18n.t.paletteGroupActions, label: i18n.t.findInChat, meta: '⌘F', run: () => messageListRef?.openFind() }] : []),
-      ...(items.some((m) => m.role === 'assistant' && m.text.trim()) ? [{ id: 'act-copy', group: i18n.t.paletteGroupActions, label: i18n.t.copyLastReply, meta: '⌘⇧C', run: () => void copyLastReply() }] : []),
-      ...(items.length > 0 ? [{ id: 'act-export', group: i18n.t.paletteGroupActions, label: i18n.t.exportMarkdown, run: () => void exportConversationMarkdown() }] : []),
-      { id: 'act-usage', group: i18n.t.paletteGroupActions, label: i18n.t.usageTitle, run: () => { showUsage = true; void refreshUsage(false); } },
-      { id: 'act-appearance', group: i18n.t.paletteGroupActions, label: i18n.t.appearanceTitle, meta: '⌘,', run: () => (showAppearance = true) },
-      { id: 'act-folder', group: i18n.t.paletteGroupActions, label: i18n.t.palettePickFolder, run: handlePickFolder },
-      { id: 'act-theme', group: i18n.t.paletteGroupActions, label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
-      { id: 'act-lang', group: i18n.t.paletteGroupActions, label: i18n.t.paletteSwitchLang, meta: i18n.locale === 'en' ? 'EN / 中' : '中 / EN', run: () => i18n.toggle() },
-      { id: 'act-zi', group: i18n.t.paletteGroupActions, label: i18n.t.zoomCurrent(Math.round(uiZoom * 100)), meta: '⌘+', run: () => adjustZoom(0.05) },
-      { id: 'act-zo', group: i18n.t.paletteGroupActions, label: i18n.t.zoomOut, meta: '⌘-', run: () => adjustZoom(-0.05) },
+      act('act-new', i18n.t.paletteNewTask, () => startDraft(''), '⌘N'),
+      act('act-insp', i18n.t.inspChanges, () => toggleInspector(), '⌘I'),
+      ...(activeTask ? [act('act-fork', i18n.t.forkTask, () => void handleForkTask(activeTask.task_id))] : []),
+      ...(activeTask ? [act('act-find', i18n.t.findInChat, () => messageListRef?.openFind(), '⌘F')] : []),
+      ...(items.some((m) => m.role === 'assistant' && m.text.trim()) ? [act('act-copy', i18n.t.copyLastReply, () => void copyLastReply(), '⌘⇧C')] : []),
+      ...(items.length > 0 ? [act('act-export', i18n.t.exportMarkdown, () => void exportConversationMarkdown())] : []),
+      act('act-cust', i18n.t.settingsTabCustomizations, () => openSettings('customizations')),
+      act('act-auto', i18n.t.settingsTabAutomations, () => openSettings('automations')),
+      act('act-usage', i18n.t.usageTitle, () => { showUsage = true; void refreshUsage(false); }),
+      act('act-appearance', i18n.t.settingsLabel, () => openSettings('appearance'), '⌘,'),
+      act('act-folder', i18n.t.palettePickFolder, handlePickFolder),
+      act('act-theme', theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, toggleTheme),
+      act('act-lang', i18n.t.paletteSwitchLang, () => i18n.toggle(), i18n.locale === 'en' ? 'EN / 中' : '中 / EN'),
+      act('act-zi', i18n.t.zoomCurrent(Math.round(uiZoom * 100)), () => adjustZoom(0.05), '⌘+'),
+      act('act-zo', i18n.t.zoomOut, () => adjustZoom(-0.05), '⌘-'),
       ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.paletteGroupTasks, label: t.title, meta: `${cliShort(t.cli_type)} · ${t.project_dir ? folderName(t.project_dir) : i18n.t.noProject}`, run: () => selectTask(t.task_id) })),
       ...repos.map((r) => ({ id: `r-${r}`, group: i18n.t.paletteGroupProjects, label: folderName(r), meta: shortPath(r), run: () => startDraft(r) })),
     ];
@@ -258,15 +304,23 @@
     root.dataset.preset = appearance.preset;
     root.dataset.accent = appearance.accent;
     root.dataset.contrast = appearance.contrast;
+    root.style.setProperty(
+      '--stream-max-width',
+      appearance.width === 'compact' ? '660px' : appearance.width === 'wide' ? '880px' : '736px'
+    );
     void ipc.setWindowTheme(theme);
     store.set(K_THEME, theme);
     store.set(K_APPEARANCE, JSON.stringify(appearance));
   });
   $effect(() => store.set(K_SIDEBAR, sidebarCollapsed ? '1' : '0'));
   $effect(() => store.set(K_CLI, selectedCli));
+  $effect(() => store.set(K_PINNED, JSON.stringify(pinnedIds)));
+  $effect(() => store.set(K_ARCHIVED, JSON.stringify(archivedIds)));
   $effect(() => {
     const dir = currentDir;
     void ipc.listLocalSkills(dir).then((skills) => (localSkills = skills)).catch(() => {});
+    void ipc.listCustomizations(dir).then((list) => (customizations = list)).catch(() => {});
+    void refreshGit(dir);
   });
   $effect(() => {
     const n = tasks.filter((t) => t.status === 'waiting_approval').length;
@@ -275,13 +329,13 @@
 
   function showError(err: unknown, fallback = i18n.t.errDefault) {
     errorNotice = (typeof err === 'string' ? err : err instanceof Error ? err.message : fallback) || fallback;
-    if (errorTimer !== null) window.clearTimeout(errorTimer);
-    errorTimer = window.setTimeout(() => (errorNotice = null), 6500);
+    if (errorTimer !== null) clearTimeout(errorTimer);
+    errorTimer = setTimeout(() => (errorNotice = null), 6500);
   }
 
   function clearError() {
     errorNotice = null;
-    if (errorTimer !== null) window.clearTimeout(errorTimer);
+    if (errorTimer !== null) clearTimeout(errorTimer);
     errorTimer = null;
   }
 
@@ -297,8 +351,8 @@
 
   function showHud(text: string, ms = 1100) {
     hudText = text;
-    if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
-    zoomHudTimer = window.setTimeout(() => (hudText = null), ms);
+    if (zoomHudTimer !== null) clearTimeout(zoomHudTimer);
+    zoomHudTimer = setTimeout(() => (hudText = null), ms);
   }
 
   function setZoomTarget(raw: number, hud = true) {
@@ -322,12 +376,7 @@
   async function copyLastReply() {
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i].role === 'assistant' && items[i].text.trim()) {
-        try {
-          await navigator.clipboard.writeText(items[i].text);
-          showHud(i18n.t.hudCopied);
-        } catch {
-          // ignore clipboard denial
-        }
+        if (await copyClipboard(items[i].text)) showHud(i18n.t.hudCopied);
         return;
       }
     }
@@ -341,12 +390,7 @@
       if (m.role === 'user') parts.push(`## User\n\n${m.text}`);
       else if (m.role === 'assistant' && m.text.trim()) parts.push(`## Assistant\n\n${m.text}`);
     }
-    try {
-      await navigator.clipboard.writeText(parts.join('\n\n'));
-      showHud(i18n.t.hudExported);
-    } catch {
-      // ignore clipboard denial
-    }
+    if (await copyClipboard(parts.join('\n\n'))) showHud(i18n.t.hudExported);
   }
 
   async function stopWithHud() {
@@ -380,6 +424,125 @@
     }
   }
 
+  async function refreshGit(dir = currentDir) {
+    const clean = dir.trim();
+    if (!clean) {
+      gitStatus = null;
+      return;
+    }
+    gitLoading = true;
+    try {
+      const next = await ipc.getGitStatus(clean);
+      if (currentDir.trim() === clean) gitStatus = next;
+    } catch {
+      if (currentDir.trim() === clean) gitStatus = null;
+    } finally {
+      gitLoading = false;
+    }
+  }
+
+  async function refreshAutomations() {
+    try {
+      automations = await ipc.listAutomations();
+    } catch {
+      // keep previous snapshot
+    }
+  }
+
+  function openSettings(tab: SettingsTab = 'appearance') {
+    showUsage = false;
+    showMoreMenu = false;
+    showPalette = false;
+    settingsTab = tab;
+    showAppearance = true;
+    if (tab === 'automations') void refreshAutomations();
+  }
+
+  function toggleInspector(nextTab?: InspectorTab) {
+    if (nextTab) {
+      inspectorTab = nextTab;
+      showInspector = true;
+    } else {
+      showInspector = !showInspector;
+    }
+    if (showInspector) void refreshGit();
+  }
+
+  function toggleMap(map: Record<string, boolean>, id: string): Record<string, boolean> {
+    const next = { ...map };
+    if (next[id]) delete next[id];
+    else next[id] = true;
+    return next;
+  }
+
+  function togglePin(taskId: string) {
+    pinnedIds = toggleMap(pinnedIds, taskId);
+  }
+
+  function toggleArchive(taskId: string) {
+    const next = toggleMap(archivedIds, taskId);
+    if (next[taskId] && pinnedIds[taskId]) pinnedIds = toggleMap(pinnedIds, taskId);
+    archivedIds = next;
+  }
+
+  async function handleForkTask(taskId: string) {
+    const src = tasks.find((t) => t.task_id === taskId);
+    if (!src) return;
+    clearError();
+    try {
+      const forked = await ipc.createTask(src.project_dir, src.cli_type, `Fork · ${src.title}`, {
+        model: src.model ?? null,
+        effort: src.effort ?? null,
+        fast_mode: src.fast_mode,
+        execution_mode: src.execution_mode ?? 'default',
+      });
+      tasks = [forked, ...tasks];
+      await selectTask(forked.task_id);
+      const seed = src.last_summary?.trim();
+      if (seed) draftText = `> ${seed}\n\n`;
+      composerRef?.focus();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleSaveAutomation(job: AutomationJob) {
+    try {
+      await ipc.saveAutomation(job);
+      await refreshAutomations();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleDeleteAutomation(id: string) {
+    try {
+      await ipc.deleteAutomation(id);
+      automations = automations.filter((a) => a.id !== id);
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  async function handleRunAutomation(id: string) {
+    try {
+      const task = await ipc.runAutomationNow(id);
+      tasks = [task, ...tasks.filter((t) => t.task_id !== task.task_id)];
+      showAppearance = false;
+      await selectTask(task.task_id);
+      void refreshAutomations();
+    } catch (err) {
+      showError(err);
+    }
+  }
+
+  function maybeNotify(taskId: string, body: string) {
+    if (appearance.notifications === false) return;
+    if (taskId === activeTaskId && !document.hidden) return;
+    const title = tasks.find((t) => t.task_id === taskId)?.title || 'AirCursor';
+    void ipc.sendDesktopNotification(title, body);
+  }
+
   let colorSchemeMedia: MediaQueryList | null = null;
   const onColorSchemeChange = (e: MediaQueryListEvent) => (systemPrefersDark = e.matches);
 
@@ -401,8 +564,9 @@
       // ignore corrupt cache
     }
 
-    void Promise.all([ipc.getDisplayRefreshRate(), probeEffectiveFps(18)]).then(([a, b]) => (displayHz = Math.max(a, b)));
+    void ipc.getDisplayRefreshRate().then((hz) => (displayHz = hz));
     void refreshUsage(false);
+    void refreshAutomations();
 
     try {
       const [det, initTasks, initMetrics, wsRepos] = await Promise.all([
@@ -427,6 +591,11 @@
       }
       unlistenEvents = await ipc.onTaskEventsBatch(enqueueBatch);
       unlistenDrop = await ipc.onFileDrop(onNativeDrop);
+      unlistenAutomation = await ipc.onAutomationRan((task) => {
+        tasks = [task, ...tasks.filter((t) => t.task_id !== task.task_id)];
+        void refreshAutomations();
+        maybeNotify(task.task_id, task.title);
+      });
     } catch (err) {
       showError(err, i18n.t.errInit);
     }
@@ -434,22 +603,23 @@
     window.addEventListener('keydown', onGlobalKey);
     window.addEventListener('click', closeMenus);
     window.addEventListener('wheel', onPinchWheel, { passive: false });
-    metricsTimer = window.setInterval(refreshMetrics, 5000);
+    metricsTimer = setInterval(refreshMetrics, 5000);
   });
 
   onDestroy(() => {
     unlistenEvents?.();
     unlistenDrop?.();
+    unlistenAutomation?.();
     streamSmoother.destroy();
     zoomSpring.cancel();
     colorSchemeMedia?.removeEventListener('change', onColorSchemeChange);
     window.removeEventListener('keydown', onGlobalKey);
     window.removeEventListener('click', closeMenus);
     window.removeEventListener('wheel', onPinchWheel);
-    if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
-    if (metricsTimer !== null) window.clearInterval(metricsTimer);
-    if (errorTimer !== null) window.clearTimeout(errorTimer);
-    if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
+    if (rafHandle !== null) cancelAnimationFrame(rafHandle);
+    if (metricsTimer !== null) clearInterval(metricsTimer);
+    if (errorTimer !== null) clearTimeout(errorTimer);
+    if (zoomHudTimer !== null) clearTimeout(zoomHudTimer);
   });
 
   function closeMenus() {
@@ -530,7 +700,7 @@
   function enqueueBatch(batch: TaskEventEnvelope[]) {
     queuedEvents.push(...batch);
     if (rafHandle === null) {
-      rafHandle = window.requestAnimationFrame(() => {
+      rafHandle = requestAnimationFrame(() => {
         rafHandle = null;
         const snap = queuedEvents;
         queuedEvents = [];
@@ -539,10 +709,14 @@
     }
   }
 
+  const patchTask = (id: string, patch: Partial<TaskSummary>) => {
+    tasks = tasks.map((t) => (t.task_id === id ? { ...t, ...patch } : t));
+  };
+
   function handleEvent(ev: TaskEventEnvelope) {
     const { task_id, payload } = ev;
     if (payload.kind === 'task_title_changed') {
-      tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, title: payload.title, updated_at: ev.timestamp } : t));
+      patchTask(task_id, { title: payload.title, updated_at: ev.timestamp });
       return;
     }
     if (payload.kind === 'task_status_changed') {
@@ -558,7 +732,12 @@
       return;
     }
     if (task_id !== activeTaskId) {
-      if (payload.kind === 'turn_completed') unreadTaskIds = { ...unreadTaskIds, [task_id]: true };
+      if (payload.kind === 'turn_completed') {
+        unreadTaskIds = { ...unreadTaskIds, [task_id]: true };
+        maybeNotify(task_id, payload.summary.plain_summary || i18n.t.workingHint);
+      } else if (payload.kind === 'approval_required') {
+        maybeNotify(task_id, payload.approval.reason || payload.approval.command || i18n.t.approvalBadge);
+      }
       return;
     }
     if (payload.kind === 'text_delta' && !payload.delta) {
@@ -582,17 +761,18 @@
       }
     } else if (payload.kind === 'steps_updated') {
       const idx = findMsgTail(payload.message_id);
-      if (idx >= 0) {
-        items[idx] = { ...items[idx], steps: payload.steps };
-      }
+      if (idx >= 0) items[idx] = { ...items[idx], steps: payload.steps };
     } else if (payload.kind === 'approval_required') {
       const idx = findMsgTail(payload.message_id);
       if (idx >= 0) items[idx] = { ...items[idx], approval: payload.approval };
-      tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, status: 'waiting_approval' } : t));
+      patchTask(task_id, { status: 'waiting_approval' });
+      maybeNotify(task_id, payload.approval.reason || payload.approval.command || i18n.t.approvalBadge);
     } else if (payload.kind === 'turn_completed') {
       const idx = findMsgTail(payload.message_id);
       if (idx >= 0) items[idx] = { ...items[idx], turn_summary: payload.summary };
       tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, last_summary: payload.summary.plain_summary, preview_url: payload.summary.preview_url ?? t.preview_url } : t));
+      maybeNotify(task_id, payload.summary.plain_summary || i18n.t.workingHint);
+      void refreshGit();
     } else if (payload.kind === 'error') {
       totalCount++;
       items = [...items, { id: payload.message_id, seq: ev.seq, role: 'system', text: `${i18n.t.errExecPrefix}${payload.error}`, created_at: ev.timestamp }];
@@ -633,10 +813,10 @@
     store.set(K_PREFS, JSON.stringify(cliPrefs));
     if (!activeTask) return;
     const tid = activeTask.task_id;
-    tasks = tasks.map((t) => (t.task_id === tid ? { ...t, model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode } : t));
+    patchTask(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode });
     try {
       const updated = await ipc.updateTaskConfig(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode });
-      tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
+      patchTask(updated.task_id, updated);
     } catch (err) {
       showError(err, i18n.t.errUpdateConfig);
     }
@@ -693,10 +873,7 @@
         refreshMetrics();
       }
       const saved = await ipc.sendMessage(target.task_id, text, attach);
-      if (target.external) {
-        const adoptedId = target.task_id;
-        tasks = tasks.map((t) => (t.task_id === adoptedId ? { ...t, external: false, updated_at: Date.now() } : t));
-      }
+      if (target.external) patchTask(target.task_id, { external: false, updated_at: Date.now() });
       if (ipc.isTauri) {
         if (activeTaskId === target.task_id) {
           items = items.map((m) => (m.id === pendingId ? saved : m));
@@ -735,17 +912,13 @@
     await sendPayload(text, attach);
   }
 
+  const setQueue = (id: string, list: QueuedMessage[]) => {
+    queuedByTask = { ...queuedByTask, [id]: list };
+  };
+
   function handleQueueMessage() {
     if (!activeTaskId || (!draftText.trim() && !pendingAttachments.length)) return;
-    const qm: QueuedMessage = {
-      id: crypto.randomUUID(),
-      text: draftText.trim(),
-      attachments: [...pendingAttachments],
-    };
-    queuedByTask = {
-      ...queuedByTask,
-      [activeTaskId]: [...(queuedByTask[activeTaskId] ?? []), qm],
-    };
+    setQueue(activeTaskId, [...(queuedByTask[activeTaskId] ?? []), { id: crypto.randomUUID(), text: draftText.trim(), attachments: [...pendingAttachments] }]);
     draftText = '';
     pendingAttachments = [];
     saveCurrentDraft();
@@ -753,11 +926,7 @@
   }
 
   function handleRemoveQueued(id: string) {
-    if (!activeTaskId) return;
-    queuedByTask = {
-      ...queuedByTask,
-      [activeTaskId]: (queuedByTask[activeTaskId] ?? []).filter((m) => m.id !== id),
-    };
+    if (activeTaskId) setQueue(activeTaskId, (queuedByTask[activeTaskId] ?? []).filter((m) => m.id !== id));
   }
 
   function handleEditQueued(id: string) {
@@ -765,7 +934,7 @@
     const list = queuedByTask[activeTaskId] ?? [];
     const target = list.find((m) => m.id === id);
     if (!target) return;
-    queuedByTask = { ...queuedByTask, [activeTaskId]: list.filter((m) => m.id !== id) };
+    setQueue(activeTaskId, list.filter((m) => m.id !== id));
     draftText = target.text;
     pendingAttachments = [...target.attachments];
     composerRef?.focus();
@@ -776,10 +945,10 @@
     const list = queuedByTask[activeTaskId] ?? [];
     const targetMsg = list.find((m) => m.id === id);
     if (!targetMsg) return;
-    queuedByTask = { ...queuedByTask, [activeTaskId]: list.filter((m) => m.id !== id) };
+    setQueue(activeTaskId, list.filter((m) => m.id !== id));
     if (activeTask.status === 'running') {
       await handleStop();
-      await new Promise((r) => window.setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 120));
     }
     const freshTask = tasks.find((t) => t.task_id === activeTaskId) ?? activeTask;
     await sendPayload(targetMsg.text, targetMsg.attachments, { ...freshTask, status: 'idle' });
@@ -789,10 +958,9 @@
     const list = queuedByTask[taskId] ?? [];
     if (!list.length) return;
     const [next, ...rest] = list;
-    queuedByTask = { ...queuedByTask, [taskId]: rest };
+    setQueue(taskId, rest);
     const task = tasks.find((t) => t.task_id === taskId);
-    if (!task) return;
-    await sendPayload(next.text, next.attachments, task);
+    if (task) await sendPayload(next.text, next.attachments, task);
   }
 
   function handleQuoteSelection(selected: string) {
@@ -847,7 +1015,7 @@
   async function handleRename(taskId: string, title: string) {
     try {
       const updated = await ipc.renameTask(taskId, title);
-      tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
+      patchTask(updated.task_id, updated);
     } catch (err) {
       showError(err, i18n.t.errRename);
     }
@@ -892,51 +1060,23 @@
     }
     if (!(e.metaKey || e.ctrlKey)) return;
     const k = e.key.toLowerCase();
-    if (k === '.' && !e.shiftKey && activeTask?.status === 'running') {
-      e.preventDefault();
-      void stopWithHud();
-    } else if (k === 'c' && e.shiftKey && activeTask) {
-      e.preventDefault();
-      void copyLastReply();
-    } else if (e.key === '[' && !e.shiftKey) {
-      e.preventDefault();
-      stepTask(-1);
-    } else if (e.key === ']' && !e.shiftKey) {
-      e.preventDefault();
-      stepTask(1);
-    } else if (k === 'f' && !e.shiftKey && activeTask) {
-      e.preventDefault();
-      messageListRef?.openFind();
-    } else if (k === ',' && !e.shiftKey) {
-      e.preventDefault();
-      showPalette = false;
-      showMoreMenu = false;
-      showAppearance = !showAppearance;
-    } else if (k === 'k' && !e.shiftKey) {
-      e.preventDefault();
-      showPalette = !showPalette;
-      paletteQuery = '';
-    } else if (k === '=' || k === '+') {
-      e.preventDefault();
-      adjustZoom(0.05);
-    } else if (k === '-') {
-      e.preventDefault();
-      adjustZoom(-0.05);
-    } else if (k === '0') {
-      e.preventDefault();
-      setZoomTarget(1, true);
-    } else if (k === 'n' && !e.shiftKey) {
-      e.preventDefault();
-      startDraft('');
-    } else if (k === 'b' && !e.shiftKey) {
-      e.preventDefault();
-      sidebarCollapsed = !sidebarCollapsed;
-    } else if (/^[1-9]$/.test(e.key)) {
+    const run = (fn: () => void) => { e.preventDefault(); fn(); };
+    if (k === '.' && !e.shiftKey && activeTask?.status === 'running') run(() => void stopWithHud());
+    else if (k === 'c' && e.shiftKey && activeTask) run(() => void copyLastReply());
+    else if (e.key === '[' && !e.shiftKey) run(() => stepTask(-1));
+    else if (e.key === ']' && !e.shiftKey) run(() => stepTask(1));
+    else if (k === 'f' && !e.shiftKey && activeTask) run(() => messageListRef?.openFind());
+    else if (k === ',' && !e.shiftKey) run(() => (showAppearance ? (showAppearance = false) : openSettings('appearance')));
+    else if (k === 'i' && !e.shiftKey) run(() => toggleInspector());
+    else if (k === 'k' && !e.shiftKey) run(() => { showPalette = !showPalette; paletteQuery = ''; });
+    else if (k === '=' || k === '+') run(() => adjustZoom(0.05));
+    else if (k === '-') run(() => adjustZoom(-0.05));
+    else if (k === '0') run(() => setZoomTarget(1, true));
+    else if (k === 'n' && !e.shiftKey) run(() => startDraft(''));
+    else if (k === 'b' && !e.shiftKey) run(() => (sidebarCollapsed = !sidebarCollapsed));
+    else if (/^[1-9]$/.test(e.key)) {
       const target = sortedTasks[Number(e.key) - 1];
-      if (target) {
-        e.preventDefault();
-        selectTask(target.task_id);
-      }
+      if (target) run(() => selectTask(target.task_id));
     }
   }
 </script>
@@ -952,28 +1092,32 @@
       {selectedCli}
       {unreadTaskIds}
       {showPalette}
-      bind:agentFilter
-      bind:showAgentFilter
+      {agentFilter}
+      {showAgentFilter}
+      onAgentFilter={(v) => (agentFilter = v)}
+      onShowAgentFilter={(v) => (showAgentFilter = v)}
       {showUsage}
       {usage}
+      {pinnedIds}
+      {archivedIds}
       onCollapse={() => (sidebarCollapsed = true)}
       onOpenPalette={() => {
         showPalette = true;
         paletteQuery = '';
       }}
-      onOpenSettings={() => {
-        showUsage = false;
-        showAppearance = true;
-      }}
+      onOpenSettings={() => openSettings('appearance')}
       onToggleUsage={() => {
         showUsage = !showUsage;
         if (showUsage) void refreshUsage(false);
       }}
       onPickFolder={handlePickFolder}
       onStartDraft={startDraft}
-      onSelectTask={(id) => selectTask(id)}
+      onSelectTask={selectTask}
       onCloseTask={handleCloseTask}
       onRenameTask={handleRename}
+      onTogglePin={togglePin}
+      onToggleArchive={toggleArchive}
+      onForkTask={handleForkTask}
     />
 
     <main
@@ -1024,6 +1168,35 @@
             </div>
           {/if}
 
+          {#if gitStatus?.is_repo && gitStatus.branch}
+            <GlassSurface
+              as="button"
+              variant="pill"
+              shadow="subtle"
+              class="glass-top-pill git-pill {showInspector && inspectorTab === 'changes' ? 'is-on' : ''}"
+              title={i18n.t.inspToggle}
+              onclick={() => toggleInspector('changes')}
+            >
+              <Icon name="git-branch" size={12} />
+              <span class="git-pill-branch mono">{gitStatus.branch}</span>
+              {#if gitStatus.files.length > 0}
+                <span class="git-pill-count mono">{gitStatus.files.length}</span>
+              {/if}
+            </GlassSurface>
+          {/if}
+
+          <GlassSurface
+            as="button"
+            variant="orb"
+            shadow="subtle"
+            class="glass-icon-btn {showInspector ? 'is-on' : ''}"
+            title={i18n.t.inspToggle}
+            ariaLabel={i18n.t.inspToggle}
+            onclick={() => toggleInspector()}
+          >
+            <Icon name="panel-right" size={16} />
+          </GlassSurface>
+
           <div class="more-wrap">
             <GlassSurface
               as="button"
@@ -1041,44 +1214,34 @@
             </GlassSurface>
 
             {#if showMoreMenu}
+              {@const moreRows = [
+                { label: i18n.t.openInFinder, disabled: !currentDir, run: () => currentDir && openLocal(currentDir) },
+                { label: i18n.t.palettePickFolder, run: handlePickFolder },
+                { label: i18n.t.commandPalette, kbd: '⌘K', run: () => { showPalette = true; paletteQuery = ''; } },
+                { label: i18n.t.inspChanges, kbd: '⌘I', run: () => toggleInspector() },
+                { label: i18n.t.settingsTabCustomizations, run: () => openSettings('customizations') },
+                { label: i18n.t.settingsTabAutomations, run: () => openSettings('automations') },
+                ...(activeTask ? [{ label: i18n.t.findInChat, kbd: '⌘F', run: () => messageListRef?.openFind() }] : []),
+                ...(items.length > 0 ? [{ label: i18n.t.exportMarkdown, run: () => void exportConversationMarkdown() }] : []),
+                { sep: true },
+                { label: i18n.t.zoomIn, kbd: '⌘+', run: () => adjustZoom(0.05) },
+                { label: i18n.t.zoomOut, kbd: '⌘-', run: () => adjustZoom(-0.05) },
+                { sep: true },
+                { label: i18n.t.switchLangLabel, kbd: i18n.locale === 'en' ? '中文' : 'EN', run: () => i18n.toggle() },
+                { label: i18n.t.settingsLabel, kbd: '⌘,', run: () => openSettings('appearance') },
+                { label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
+              ]}
               <div class="more-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -6, duration: 180 }}>
                 <GlassSurface variant="menu" class="more-menu" shadow="float" role="menu" tabindex={-1} onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}>
-                  <button class="more-item" disabled={!currentDir} onclick={() => { showMoreMenu = false; if (currentDir) openLocal(currentDir); }}>
-                    <span>{i18n.t.openInFinder}</span>
-                  </button>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; handlePickFolder(); }}>
-                    <span>{i18n.t.palettePickFolder}</span>
-                  </button>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; showPalette = true; paletteQuery = ''; }}>
-                    <span>{i18n.t.commandPalette}</span><span class="mono more-kbd">⌘K</span>
-                  </button>
-                  {#if activeTask}
-                    <button class="more-item" onclick={() => { showMoreMenu = false; messageListRef?.openFind(); }}>
-                      <span>{i18n.t.findInChat}</span><span class="mono more-kbd">⌘F</span>
-                    </button>
-                  {/if}
-                  {#if items.length > 0}
-                    <button class="more-item" onclick={() => { showMoreMenu = false; void exportConversationMarkdown(); }}>
-                      <span>{i18n.t.exportMarkdown}</span>
-                    </button>
-                  {/if}
-                  <div class="menu-sep"></div>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; adjustZoom(0.05); }}>
-                    <span>{i18n.t.zoomIn}</span><span class="mono more-kbd">⌘+</span>
-                  </button>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; adjustZoom(-0.05); }}>
-                    <span>{i18n.t.zoomOut}</span><span class="mono more-kbd">⌘-</span>
-                  </button>
-                  <div class="menu-sep"></div>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; i18n.toggle(); }}>
-                    <span>{i18n.t.switchLangLabel}</span><span class="mono more-kbd">{i18n.locale === 'en' ? '中文' : 'EN'}</span>
-                  </button>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; showAppearance = true; }}>
-                    <span>{i18n.t.appearanceTitle}</span><span class="mono more-kbd">⌘,</span>
-                  </button>
-                  <button class="more-item" onclick={() => { showMoreMenu = false; toggleTheme(); }}>
-                    <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
-                  </button>
+                  {#each moreRows as row}
+                    {#if 'sep' in row}
+                      <div class="menu-sep"></div>
+                    {:else}
+                      <button class="more-item" disabled={row.disabled} onclick={() => { showMoreMenu = false; row.run(); }}>
+                        <span>{row.label}</span>{#if row.kbd}<span class="mono more-kbd">{row.kbd}</span>{/if}
+                      </button>
+                    {/if}
+                  {/each}
                   <div class="menu-sep"></div>
                   <div class="menu-foot mono">
                     <span>{Math.round(metrics.total_mb)} MB</span>
@@ -1105,7 +1268,6 @@
           {#if !draftDir}<Icon name="chevron-down" size={12} />{/if}
           <select
             aria-label={i18n.t.switchProjectFolder}
-            value={draftDir}
             onchange={(event) => {
               const select = event.currentTarget;
               const dir = select.value;
@@ -1117,9 +1279,9 @@
               }
             }}
           >
-            <option value="">{i18n.t.noProject}</option>
+            <option value="" selected={!draftDir}>{i18n.t.noProject}</option>
             {#each draftProjects as dir (dir)}
-              <option value={dir}>{shortPath(dir)}</option>
+              <option value={dir} selected={draftDir === dir}>{shortPath(dir)}</option>
             {/each}
             <option value="browse">{i18n.t.palettePickFolder}</option>
           </select>
@@ -1162,8 +1324,10 @@
         <Composer
           bind:this={composerRef}
           bind:draftText
-          bind:pendingAttachments
-          bind:showCliMenu
+          {pendingAttachments}
+          {showCliMenu}
+          onShowCliMenu={(v) => (showCliMenu = v)}
+          onRemoveAttachment={(idx) => (pendingAttachments = pendingAttachments.filter((_, i) => i !== idx))}
           {activeTask}
           projectDir={currentDir}
           {currentCliType}
@@ -1178,6 +1342,8 @@
           {sending}
           {slashCommands}
           {localSkills}
+          mentionTasks={tasks}
+          {customizations}
           queuedMessages={activeQueue}
           {promptHistory}
           onSend={handleSend}
@@ -1212,6 +1378,20 @@
         {/if}
       </div>
     </main>
+
+    <InspectorDrawer
+      open={showInspector}
+      tab={inspectorTab}
+      onTab={(t) => (inspectorTab = t)}
+      projectDir={currentDir}
+      {gitStatus}
+      {gitLoading}
+      {items}
+      onRefreshGit={refreshGit}
+      onClose={() => (showInspector = false)}
+      onOpenLocalPath={openLocal}
+      onPreviewImage={(p) => (lightboxPath = p)}
+    />
   </div>
 
   {#if hudText}
@@ -1221,7 +1401,7 @@
   {/if}
 
   {#if showPalette}
-    <CommandPalette items={paletteItems} bind:query={paletteQuery} onClose={() => (showPalette = false)} />
+    <CommandPalette items={paletteItems} query={paletteQuery} onQuery={(q) => (paletteQuery = q)} onClose={() => (showPalette = false)} />
   {/if}
 
   {#if showUsage && !sidebarCollapsed}
@@ -1237,7 +1417,16 @@
     <AppearanceModal
       value={appearance}
       resolvedTheme={theme}
+      initialTab={settingsTab}
+      projectDir={currentDir}
+      {clis}
+      {customizations}
+      {automations}
       onChange={applyAppearance}
+      onOpenLocalPath={openLocal}
+      onSaveAutomation={handleSaveAutomation}
+      onDeleteAutomation={handleDeleteAutomation}
+      onRunAutomation={handleRunAutomation}
       onClose={() => (showAppearance = false)}
     />
   {/if}
@@ -1267,9 +1456,11 @@
   .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-code); line-height: var(--lh-code); font-variant-numeric: tabular-nums; color: var(--text-faint); white-space: nowrap; }
   .main-chrome :global(.glass-icon-btn) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
   .main-chrome :global(.glass-icon-btn:hover), .main-chrome :global(.glass-icon-btn.is-on) { color: var(--text-primary); }
-  .main-chrome :global(.glass-top-pill) { height: 28px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); gap: 5px; }
-  .main-chrome :global(.glass-top-pill:hover) { color: var(--text-primary); }
+  .main-chrome :global(.glass-top-pill) { height: 28px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-secondary); gap: 5px; }
+  .main-chrome :global(.glass-top-pill:hover), .main-chrome :global(.glass-top-pill.is-on) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-preview) { color: var(--green); }
+  .git-pill-branch { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .git-pill-count { padding: 0 5px; border-radius: 999px; background: var(--bg-surface-hover); color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .more-wrap { position: relative; }
   .more-menu-wrap { position: absolute; right: 0; top: 38px; z-index: var(--z-popover); }
   .more-menu-wrap :global(.more-menu) { min-width: 216px; padding: 4px; border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 1px; }

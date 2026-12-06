@@ -133,6 +133,25 @@ impl StorageEngine {
                 )
                 .map_err(err)?;
         }
+        if user_ver < 5 {
+            migration
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS automations (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    dir TEXT NOT NULL,
+                    cli TEXT NOT NULL,
+                    interval_minutes INTEGER NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_at INTEGER,
+                    last_task_id TEXT,
+                    created_at INTEGER NOT NULL
+                );
+                PRAGMA user_version=5;",
+                )
+                .map_err(err)?;
+        }
         migration.commit().map_err(err)?;
         // A restarted app has no in-flight children.
         db.execute(
@@ -648,6 +667,91 @@ impl StorageEngine {
                 .map(|_| ())
         })
     }
+
+    pub fn list_automations(&self) -> Result<Vec<AutomationJob>> {
+        let db = self.reader.lock().unwrap();
+        let mut sql = db
+            .prepare_cached(
+                "SELECT id,name,prompt,dir,cli,interval_minutes,enabled,last_run_at,last_task_id,created_at
+                 FROM automations ORDER BY created_at DESC",
+            )
+            .map_err(err)?;
+        let rows = sql
+            .query_map([], |r| {
+                Ok(AutomationJob {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    prompt: r.get(2)?,
+                    project_dir: r.get(3)?,
+                    cli_type: decode(r.get(4)?)?,
+                    interval_minutes: r.get::<_, u32>(5)?.max(1),
+                    enabled: r.get::<_, i64>(6)? != 0,
+                    last_run_at: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+                    last_task_id: r.get(8)?,
+                    created_at: r.get::<_, i64>(9)? as u64,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    pub fn save_automation(&self, mut job: AutomationJob) -> Result<AutomationJob> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static AUTO_SEQ: AtomicU64 = AtomicU64::new(1);
+        if job.id.trim().is_empty() {
+            job.id = format!("auto-{}-{}", now_ms(), AUTO_SEQ.fetch_add(1, Ordering::Relaxed));
+        }
+        if job.created_at == 0 {
+            job.created_at = now_ms();
+        }
+        job.interval_minutes = job.interval_minutes.max(1);
+        let saved = job.clone();
+        self.write(move |db| {
+            db.execute(
+                "INSERT INTO automations(id,name,prompt,dir,cli,interval_minutes,enabled,last_run_at,last_task_id,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name=excluded.name,
+                   prompt=excluded.prompt,
+                   dir=excluded.dir,
+                   cli=excluded.cli,
+                   interval_minutes=excluded.interval_minutes,
+                   enabled=excluded.enabled,
+                   last_run_at=COALESCE(excluded.last_run_at, automations.last_run_at),
+                   last_task_id=COALESCE(excluded.last_task_id, automations.last_task_id)",
+                params![
+                    job.id,
+                    job.name,
+                    job.prompt,
+                    job.project_dir,
+                    json(&job.cli_type)?,
+                    job.interval_minutes,
+                    if job.enabled { 1 } else { 0 },
+                    job.last_run_at.map(|v| v as i64),
+                    job.last_task_id,
+                    job.created_at as i64,
+                ],
+            )
+            .map(|_| ())
+        })?;
+        Ok(saved)
+    }
+
+    pub fn delete_automation(&self, id: &str) -> Result<()> {
+        let id = id.to_owned();
+        self.write(move |db| db.execute("DELETE FROM automations WHERE id=?", [id]).map(|_| ()))
+    }
+
+    pub fn mark_automation_ran(&self, id: &str, ran_at: u64, task_id: &str) -> Result<()> {
+        let (id, task_id) = (id.to_owned(), task_id.to_owned());
+        self.write(move |db| {
+            db.execute(
+                "UPDATE automations SET last_run_at=?1, last_task_id=?2 WHERE id=?3",
+                params![ran_at as i64, task_id, id],
+            )
+            .map(|_| ())
+        })
+    }
 }
 
 #[inline]
@@ -1147,5 +1251,40 @@ mod tests {
             !db.list_tasks(None, 50).unwrap().iter().any(|t| t.task_id == "t4"),
             "0-message tasks must not be shown in task list"
         );
+    }
+
+    #[test]
+    fn automations_persist_and_update_across_reopen() {
+        let dir = std::env::temp_dir().join(format!("aircursor-auto-test-{}", now_ms()));
+        let path = dir.join("state.sqlite3");
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = StorageEngine::open(&path).unwrap();
+        let saved = db
+            .save_automation(AutomationJob {
+                id: String::new(),
+                name: "Morning lint check".into(),
+                prompt: "Run bun run check and summarize any errors.".into(),
+                project_dir: "/tmp/demo".into(),
+                cli_type: CliType::Codex,
+                interval_minutes: 60,
+                enabled: true,
+                last_run_at: None,
+                last_task_id: None,
+                created_at: 0,
+            })
+            .unwrap();
+        assert!(!saved.id.is_empty());
+        db.mark_automation_ran(&saved.id, 123456, "task-99").unwrap();
+        drop(db);
+
+        let reopened = StorageEngine::open(&path).unwrap();
+        let all = reopened.list_automations().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].name, "Morning lint check");
+        assert_eq!(all[0].last_run_at, Some(123456));
+        assert_eq!(all[0].last_task_id.as_deref(), Some("task-99"));
+        reopened.delete_automation(&saved.id).unwrap();
+        assert!(reopened.list_automations().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

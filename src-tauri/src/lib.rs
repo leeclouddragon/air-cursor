@@ -3,6 +3,7 @@
 
 pub mod cli_sessions;
 pub mod commands;
+pub mod git;
 pub mod macos_motion;
 pub mod process;
 pub mod protocol;
@@ -48,6 +49,38 @@ pub fn run() {
             let storage = StorageEngine::open_default()?;
             let sessions = SessionPool::new(tx, storage.clone());
             app.manage(AppState { storage, sessions });
+            // Lightweight recurring automation scheduler (30s poll, zero busy loops).
+            {
+                let sched_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+                    tick.tick().await;
+                    loop {
+                        tick.tick().await;
+                        let state = sched_handle.state::<AppState>();
+                        let Ok(jobs) = state.storage.list_automations() else { continue };
+                        let now = crate::storage::now_ms();
+                        for job in jobs {
+                            if !job.enabled || job.prompt.trim().is_empty() {
+                                continue;
+                            }
+                            let due_ms = (job.interval_minutes.max(1) as u64).saturating_mul(60_000);
+                            let last = job.last_run_at.unwrap_or(job.created_at);
+                            if now.saturating_sub(last) >= due_ms {
+                                if let Ok(task) = commands::execute_automation_job(
+                                    &state.storage,
+                                    &state.sessions,
+                                    &job,
+                                )
+                                .await
+                                {
+                                    let _ = sched_handle.emit("automation:ran", task);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -73,6 +106,16 @@ pub fn run() {
             commands::list_project_files,
             commands::list_local_skills,
             commands::read_local_image_data_url,
+            commands::read_local_text_file,
+            commands::get_git_status,
+            commands::get_git_diff,
+            commands::git_discard_file,
+            commands::list_customizations,
+            commands::list_automations,
+            commands::save_automation,
+            commands::delete_automation,
+            commands::run_automation_now,
+            commands::send_desktop_notification,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AirCursor Tauri application");

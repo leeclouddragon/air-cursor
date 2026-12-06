@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { highlightCodeLines, parseMarkdown, type InlineToken, type ListBlock, type MdBlock } from './markdown';
+  import { highlightCodeHtml, parseMarkdown, type InlineToken, type ListBlock, type MdBlock } from './markdown';
   import { i18n } from './i18n.svelte';
+  import { copyClipboard } from './helpers';
   import { loadImageDataUrl } from './ipc';
   import { GlassSwap } from './liquid-glass';
   import Icon from './Icon.svelte';
@@ -61,14 +62,9 @@
   });
 
   async function copyCode(idx: number, code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
+    if (await copyClipboard(code)) {
       copiedIdx = idx;
-      window.setTimeout(() => {
-        if (copiedIdx === idx) copiedIdx = null;
-      }, 1500);
-    } catch {
-      // ignore
+      setTimeout(() => { if (copiedIdx === idx) copiedIdx = null; }, 1500);
     }
   }
 
@@ -79,18 +75,8 @@
       else window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
-    let path = href;
-    if (href.startsWith('file://')) {
-      path = href.slice(7);
-      try {
-        path = decodeURIComponent(path);
-      } catch {
-        // Use the original path if a filename contains a literal percent sign.
-      }
-    } else if (!href.startsWith('/') && !href.startsWith('~/')) {
-      return;
-    }
-    onOpenLocalPath?.(path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, ''));
+    if (!href.startsWith('file://') && !href.startsWith('/') && !href.startsWith('~/')) return;
+    onOpenLocalPath?.(cleanLocalHref(href));
   }
 </script>
 
@@ -157,7 +143,6 @@
 {#snippet renderBlocks(list: MdBlock[], offset: number)}
   {#each list as b, idx (offset + idx)}
     {#if b.kind === 'code'}
-      {@const highlighted = highlightCodeLines(b.code, b.lang)}
       <div class="md-code-wrap">
         <div class="md-code-bar mono">
           <span class="md-code-lang">{b.lang || 'text'}</span>
@@ -168,7 +153,7 @@
             <GlassSwap text={copiedIdx === offset + idx ? i18n.t.copied : i18n.t.copy} />
           </button>
         </div>
-        <pre class="md-pre mono"><code>{#each highlighted as lineSpans, lIdx}{#if lIdx > 0}{'\n'}{/if}{#if lineSpans.length === 1 && (lineSpans[0].cls === 'add' || lineSpans[0].cls === 'del' || lineSpans[0].cls === 'hunk')}<span class="hl-line hl-{lineSpans[0].cls}">{lineSpans[0].text}</span>{:else}{#each lineSpans as sp}{#if sp.cls}<span class="hl-{sp.cls}">{sp.text}</span>{:else}{sp.text}{/if}{/each}{/if}{/each}</code></pre>
+        <pre class="md-pre mono"><code>{@html highlightCodeHtml(b.code, b.lang)}</code></pre>
       </div>
     {:else if b.kind === 'heading'}
       <div class="md-h md-h{b.level}">{@render renderInline(b.content)}</div>
@@ -243,14 +228,4 @@
   .btn-copy:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
   .btn-copy.is-copied { color: var(--green); }
   .md-pre { padding: 12px 14px; overflow-x: auto; overscroll-behavior-x: contain; white-space: pre; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
-  .hl-kw { color: var(--syn-kw); font-weight: 500; }
-  .hl-str { color: var(--syn-str); }
-  .hl-num { color: var(--syn-num); }
-  .hl-com { color: var(--syn-com); font-style: italic; }
-  .hl-typ { color: var(--syn-typ); }
-  .hl-fn { color: var(--syn-fn); }
-  .hl-line { display: inline-block; min-width: 100%; margin: 0 -14px; padding: 0 14px; }
-  .hl-add { background: var(--diff-add-bg); color: var(--green); }
-  .hl-del { background: var(--diff-del-bg); color: var(--red); }
-  .hl-hunk { color: var(--accent); background: var(--diff-hunk-bg); }
 </style>

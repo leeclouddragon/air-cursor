@@ -436,6 +436,17 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 .btn-danger:hover:not(:disabled) { background: var(--bg-error); border-color: var(--red-border); color: var(--red); }
 .btn-danger:active:not(:disabled) { transform: scale(0.97); }
 .mono { font-family: var(--font-mono); letter-spacing: 0px; font-variant-numeric: tabular-nums; }
+.hl-kw { color: var(--syn-kw); font-weight: 500; }
+.hl-str { color: var(--syn-str); }
+.hl-num { color: var(--syn-num); }
+.hl-com { color: var(--syn-com); font-style: italic; }
+.hl-typ { color: var(--syn-typ); }
+.hl-fn { color: var(--syn-fn); }
+.hl-line { display: inline-block; min-width: calc(100% + 28px); margin: 0 -14px; padding: 0 14px; }
+pre > code { display: block; min-width: max-content; }
+.hl-add { background: var(--diff-add-bg); color: var(--green); }
+.hl-del { background: var(--diff-del-bg); color: var(--red); }
+.hl-hunk { color: var(--accent); background: var(--diff-hunk-bg); }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
