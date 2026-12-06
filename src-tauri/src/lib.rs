@@ -67,7 +67,6 @@ pub fn run() {
             commands::save_clipboard_attachment,
             commands::get_metrics,
             commands::pick_directory,
-            commands::get_default_dir,
             commands::get_display_refresh_rate,
             commands::set_window_theme,
             commands::list_workspace_repos,

@@ -1,759 +1,430 @@
-// Native macOS ProMotion (120Hz) Apple-Physics Spring & Spatial Scaling Engine.
-// Zero dependencies, framerate-independent (60Hz / 120Hz / 144Hz+), and strictly
-// auto-hibernating (0% idle CPU/GPU when settled).
-
+// Apple CASpringAnimation Physics & 120Hz ProMotion Motion Kit (0% idle CPU).
 import type { TransitionConfig } from 'svelte/transition';
 
-export interface SpringConfig {
+export interface SpringSpec {
   stiffness: number;
   damping: number;
-  mass: number;
+  mass?: number;
   precision?: number;
 }
 
-/**
- * Apple CoreAnimation / SwiftUI-calibrated spring presets.
- * - SNAPPY: Popovers, menus, chips, active highlight glide (~1% organic settle)
- * - SMOOTH: Sidebar, sheets, disclosures, canvas transitions (critically damped, zero bounce)
- * - BOUNCY: Toggle knobs, micro tactile feedback (~6-8% lively rebound)
- * - CRISP:  Chevrons, floating toolbars, fast micro-states
- * - SCROLL: Display-linked scroll-to-bottom & streaming auto-follow (critically damped)
- * - ZOOM:   Continuous trackpad pinch & Cmd+/-/0 spatial zoom
- */
 export const SPRING = {
-  SNAPPY: { stiffness: 420, damping: 32, mass: 0.9, precision: 0.001 },
-  SMOOTH: { stiffness: 280, damping: 33.47, mass: 1.0, precision: 0.001 },
-  BOUNCY: { stiffness: 420, damping: 24, mass: 0.9, precision: 0.001 },
-  CRISP: { stiffness: 540, damping: 36, mass: 0.85, precision: 0.001 },
-  SCROLL: { stiffness: 190, damping: 27.6, mass: 1.0, precision: 0.35 },
-  ZOOM: { stiffness: 320, damping: 34, mass: 1.0, precision: 0.0005 },
-} as const satisfies Record<string, SpringConfig>;
+  SNAPPY: { stiffness: 460, damping: 34, mass: 1 } as SpringSpec,
+  SMOOTH: { stiffness: 320, damping: 36, mass: 1 } as SpringSpec,
+  BOUNCY: { stiffness: 520, damping: 28, mass: 1 } as SpringSpec,
+  CRISP: { stiffness: 620, damping: 42, mass: 1 } as SpringSpec,
+  ZOOM: { stiffness: 380, damping: 36, mass: 1, precision: 0.0004 } as SpringSpec,
+} as const;
+
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  );
 }
 
-/**
- * Exact closed-form damped harmonic oscillator response y(t) from 0 -> 1.
- * Matches Apple's CASpringAnimation analytical curve.
- */
-export function evaluateSpring(tSec: number, cfg: SpringConfig): number {
+/** Exact analytical closed-form damped harmonic oscillator x(t) from 0 -> 1. */
+export function evaluateSpring(tSec: number, spec: SpringSpec): number {
   if (tSec <= 0) return 0;
-  const { stiffness: k, damping: c, mass: m } = cfg;
-  const w0 = Math.sqrt(k / m);
-  const zeta = c / (2 * Math.sqrt(k * m));
-
-  if (zeta < 1 - 1e-6) {
+  const m = spec.mass ?? 1;
+  const w0 = Math.sqrt(spec.stiffness / m);
+  const zeta = spec.damping / (2 * Math.sqrt(spec.stiffness * m));
+  if (zeta < 1) {
     const wd = w0 * Math.sqrt(1 - zeta * zeta);
-    const decay = Math.exp(-zeta * w0 * tSec);
-    return 1 - decay * (Math.cos(wd * tSec) + ((zeta * w0) / wd) * Math.sin(wd * tSec));
+    const e = Math.exp(-zeta * w0 * tSec);
+    return 1 - e * (Math.cos(wd * tSec) + ((zeta * w0) / wd) * Math.sin(wd * tSec));
   }
-  if (Math.abs(zeta - 1) <= 1e-6) {
-    const decay = Math.exp(-w0 * tSec);
-    return 1 - decay * (1 + w0 * tSec);
+  if (Math.abs(zeta - 1) < 1e-4) {
+    return 1 - Math.exp(-w0 * tSec) * (1 + w0 * tSec);
   }
   const s = Math.sqrt(zeta * zeta - 1);
   const r1 = -w0 * (zeta - s);
   const r2 = -w0 * (zeta + s);
-  return 1 - (r2 * Math.exp(r1 * tSec) - r1 * Math.exp(r2 * tSec)) / (r2 - r1);
+  const c2 = r1 / (r1 - r2);
+  return 1 - ((1 - c2) * Math.exp(r1 * tSec) + c2 * Math.exp(r2 * tSec));
 }
 
-/**
- * Build a normalized easing function f(0)=0, f(1)=1 for Svelte's Web Animations
- * compositor transitions (which run on CoreAnimation at native 120Hz).
- */
-export function createSpringEasing(
-  cfg: SpringConfig,
-  durationMs: number
-): (t: number) => number {
-  const durSec = Math.max(0.05, durationMs / 1000);
-  const endVal = evaluateSpring(durSec, cfg) || 1;
-  return (t: number) => {
-    if (t <= 0) return 0;
-    if (t >= 1) return 1;
-    return evaluateSpring(t * durSec, cfg) / endVal;
-  };
+export function createSpringEasing(spec: SpringSpec, durationMs = 300): (t: number) => number {
+  const durSec = durationMs / 1000;
+  const endVal = evaluateSpring(durSec, spec) || 1;
+  return (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : evaluateSpring(t * durSec, spec) / endVal);
 }
 
-const easeSnappy300 = createSpringEasing(SPRING.SNAPPY, 300);
-const easeSmooth320 = createSpringEasing(SPRING.SMOOTH, 320);
-const easeCrisp220 = createSpringEasing(SPRING.CRISP, 220);
+const easeSnappy = createSpringEasing(SPRING.SNAPPY, 300);
+const easeSmooth = createSpringEasing(SPRING.SMOOTH, 320);
+const easeCrisp = createSpringEasing(SPRING.CRISP, 220);
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-/**
- * Native macOS NSPopover / Menu scale + lift transition.
- * Anchors to the trigger edge (`origin`) so popovers grow organically out of their button.
- */
 export function macosPopover(
   _node: Element,
-  params: {
-    origin?: string;
-    y?: number;
-    scale?: number;
-    duration?: number;
-  } = {}
+  p: { origin?: string; y?: number; scale?: number; duration?: number } = {}
 ): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const origin = params.origin ?? 'bottom right';
-  const y = reduced ? 0 : (params.y ?? 6);
-  const fromScale = reduced ? 1 : (params.scale ?? 0.93);
-  const duration = reduced ? 100 : (params.duration ?? 260);
-  const easing = reduced ? (t: number) => t : easeSnappy300;
-
+  const r = prefersReducedMotion();
+  const y = r ? 0 : (p.y ?? 6);
+  const s0 = r ? 1 : (p.scale ?? 0.94);
   return {
-    duration,
-    easing,
-    css: (t) => {
-      const scale = fromScale + (1 - fromScale) * t;
-      const ty = (1 - t) * y;
-      const opacity = clamp01(t * 1.35);
-      return `transform-origin: ${origin}; transform: translate3d(0, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}); opacity: ${opacity.toFixed(3)};`;
-    },
+    duration: r ? 90 : (p.duration ?? 240),
+    easing: r ? (t) => t : easeSnappy,
+    css: (t) =>
+      `transform-origin:${p.origin ?? 'bottom right'};transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.45).toFixed(3)};`,
   };
 }
 
-/**
- * Native macOS Spotlight / Sheet scale transition for Cmd+K Command Palette.
- */
 export function macosSheet(
   _node: Element,
-  params: { y?: number; scale?: number; duration?: number } = {}
+  p: { y?: number; scale?: number; duration?: number } = {}
 ): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const y = reduced ? 0 : (params.y ?? -10);
-  const fromScale = reduced ? 1 : (params.scale ?? 0.945);
-  const duration = reduced ? 110 : (params.duration ?? 280);
-  const easing = reduced ? (t: number) => t : easeSnappy300;
-
+  const r = prefersReducedMotion();
+  const y = r ? 0 : (p.y ?? -12);
+  const s0 = r ? 1 : (p.scale ?? 0.94);
   return {
-    duration,
-    easing,
-    css: (t) => {
-      const scale = fromScale + (1 - fromScale) * t;
-      const ty = (1 - t) * y;
-      const opacity = clamp01(t * 1.45);
-      return `transform-origin: center top; transform: translate3d(0, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}); opacity: ${opacity.toFixed(3)};`;
-    },
+    duration: r ? 100 : (p.duration ?? 260),
+    easing: r ? (t) => t : easeSnappy,
+    css: (t) =>
+      `transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.4).toFixed(3)};`,
   };
 }
 
-/**
- * Crisp backdrop fade paired with `macosSheet`.
- */
-export function macosBackdrop(
-  _node: Element,
-  params: { duration?: number } = {}
-): TransitionConfig {
-  const duration = prefersReducedMotion() ? 90 : (params.duration ?? 210);
+export function macosBackdrop(_node: Element, p: { duration?: number } = {}): TransitionConfig {
   return {
-    duration,
-    easing: (t) => 1 - Math.pow(1 - t, 3),
-    css: (t) => `opacity: ${t.toFixed(3)};`,
+    duration: prefersReducedMotion() ? 80 : (p.duration ?? 200),
+    easing: (t) => 1 - (1 - t) ** 3,
+    css: (t) => `opacity:${t.toFixed(3)};`,
   };
 }
 
-/**
- * Smooth macOS disclosure / accordion spring reveal (Sidebar groups, Thinking rail,
- * Tool activity rail, File list, Inline diffs).
- */
 export function macosSlide(
   node: Element,
-  params: { duration?: number; y?: number } = {}
+  p: { duration?: number; y?: number } = {}
 ): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const style = getComputedStyle(node);
-  const height = parseFloat(style.height) || (node as HTMLElement).scrollHeight || 0;
-  const paddingTop = parseFloat(style.paddingTop) || 0;
-  const paddingBottom = parseFloat(style.paddingBottom) || 0;
-  const marginTop = parseFloat(style.marginTop) || 0;
-  const marginBottom = parseFloat(style.marginBottom) || 0;
-  const y = reduced ? 0 : (params.y ?? -4);
-  const duration = reduced ? 90 : (params.duration ?? 280);
-
+  const r = prefersReducedMotion();
+  const st = getComputedStyle(node);
+  const h = parseFloat(st.height) || 0;
+  const pt = parseFloat(st.paddingTop) || 0;
+  const pb = parseFloat(st.paddingBottom) || 0;
+  const mt = parseFloat(st.marginTop) || 0;
+  const mb = parseFloat(st.marginBottom) || 0;
+  const y = r ? 0 : (p.y ?? -4);
   return {
-    duration,
-    easing: reduced ? (t: number) => t : easeSmooth320,
+    duration: r ? 90 : (p.duration ?? 240),
+    easing: r ? (t) => t : easeSmooth,
     css: (t) => {
-      const ct = clamp01(t);
-      const opacity = clamp01(ct * 1.3);
-      const ty = (1 - ct) * y;
-      return [
-        'overflow: hidden',
-        `height: ${(ct * height).toFixed(2)}px`,
-        `padding-top: ${(ct * paddingTop).toFixed(2)}px`,
-        `padding-bottom: ${(ct * paddingBottom).toFixed(2)}px`,
-        `margin-top: ${(ct * marginTop).toFixed(2)}px`,
-        `margin-bottom: ${(ct * marginBottom).toFixed(2)}px`,
-        `opacity: ${opacity.toFixed(3)}`,
-        `transform: translate3d(0, ${ty.toFixed(2)}px, 0)`,
-      ].join('; ') + ';';
+      const c = clamp01(t);
+      return `overflow:hidden;height:${(c * h).toFixed(2)}px;padding-top:${(c * pt).toFixed(2)}px;padding-bottom:${(c * pb).toFixed(2)}px;margin-top:${(c * mt).toFixed(2)}px;margin-bottom:${(c * mb).toFixed(2)}px;opacity:${clamp01(c * 1.3).toFixed(3)};transform:translate3d(0,${((1 - c) * y).toFixed(2)}px,0);`;
     },
   };
 }
 
-/**
- * macOS Control Center / System Settings horizontal drill-down slide for popover subpages.
- */
 export function macosPageSlide(
   _node: Element,
-  params: { direction?: 1 | -1; duration?: number; distance?: number } = {}
+  p: { direction?: 1 | -1; duration?: number; distance?: number } = {}
 ): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const dir = params.direction ?? 1;
-  const duration = reduced ? 80 : (params.duration ?? 180);
-  const travel = reduced ? 0 : (params.distance ?? 10) * dir;
-
+  const r = prefersReducedMotion();
+  const travel = r ? 0 : (p.distance ?? 10) * (p.direction ?? 1);
   return {
-    duration,
-    easing: reduced ? (t: number) => t : easeCrisp220,
-    css: (t) => {
-      const tx = (1 - t) * travel;
-      const opacity = clamp01(t * 1.45);
-      return `transform: translate3d(${tx.toFixed(2)}px, 0, 0); opacity: ${opacity.toFixed(3)};`;
-    },
+    duration: r ? 80 : (p.duration ?? 180),
+    easing: r ? (t) => t : easeCrisp,
+    css: (t) => `transform:translate3d(${((1 - t) * travel).toFixed(2)}px,0,0);opacity:${clamp01(t * 1.45).toFixed(3)};`,
   };
 }
 
-/**
- * Crisp spring pop-in/out for Floating Jump-to-Bottom FAB, banners, pills, Zoom HUD.
- */
 export function macosPop(
   _node: Element,
-  params: { y?: number; scale?: number; duration?: number } = {}
+  p: { y?: number; scale?: number; duration?: number } = {}
 ): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const y = reduced ? 0 : (params.y ?? 6);
-  const fromScale = reduced ? 1 : (params.scale ?? 0.88);
-  const duration = reduced ? 90 : (params.duration ?? 240);
-
+  const r = prefersReducedMotion();
+  const y = r ? 0 : (p.y ?? 6);
+  const s0 = r ? 1 : (p.scale ?? 0.88);
   return {
-    duration,
-    easing: reduced ? (t: number) => t : easeSnappy300,
+    duration: r ? 90 : (p.duration ?? 220),
+    easing: r ? (t) => t : easeSnappy,
+    css: (t) =>
+      `transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.45).toFixed(3)};`,
+  };
+}
+
+export function macosCanvasReveal(_node: Element, p: { duration?: number } = {}): TransitionConfig {
+  const r = prefersReducedMotion();
+  return {
+    duration: r ? 80 : (p.duration ?? 200),
+    easing: r ? (t) => t : easeSmooth,
     css: (t) => {
-      const scale = fromScale + (1 - fromScale) * t;
-      const ty = (1 - t) * y;
-      const opacity = clamp01(t * 1.45);
-      return `transform: translate3d(0, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}); opacity: ${opacity.toFixed(3)};`;
+      const c = clamp01(t);
+      return `opacity:${clamp01(c * 1.35).toFixed(3)};transform:translate3d(0,${((1 - c) * (r ? 0 : 4)).toFixed(2)}px,0);`;
     },
   };
 }
 
-/**
- * Whisper-subtle spatial depth entrance when switching tasks or Draft <-> Active Chat.
- */
-export function macosCanvasReveal(
-  _node: Element,
-  params: { duration?: number } = {}
-): TransitionConfig {
-  const reduced = prefersReducedMotion();
-  const duration = reduced ? 80 : (params.duration ?? 220);
-
-  return {
-    duration,
-    easing: reduced ? (t: number) => t : easeSmooth320,
-    css: (t) => {
-      const ct = clamp01(t);
-      const scale = reduced ? 1 : 0.992 + 0.008 * ct;
-      const ty = reduced ? 0 : (1 - ct) * 4;
-      return `transform-origin: center 25%; transform: translate3d(0, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)}); opacity: ${clamp01(ct * 1.35).toFixed(3)};`;
-    },
-  };
-}
-
-/**
- * Framerate-independent, velocity-preserving, auto-hibernating 1D spring.
- * Integrates with fixed 1ms substeps so 60Hz, 120Hz, 144Hz, and 240Hz displays
- * produce identical physical trajectories and stop rAF immediately at rest.
- */
+/** Frame-rate independent continuous spring driver (sub-stepped 2ms RK-semi-implicit, 0% idle CPU). */
 export class SpringValue {
   value: number;
   target: number;
   velocity = 0;
-
-  private config: SpringConfig;
+  private spec: SpringSpec;
   private onUpdate: (value: number, settled: boolean) => void;
-  private rafId: number | null = null;
+  private raf: number | null = null;
   private lastTs = 0;
 
-  constructor(
-    initial: number,
-    config: SpringConfig,
-    onUpdate: (value: number, settled: boolean) => void
-  ) {
+  constructor(initial: number, spec: SpringSpec, onUpdate: (value: number, settled: boolean) => void) {
     this.value = initial;
     this.target = initial;
-    this.config = config;
+    this.spec = spec;
     this.onUpdate = onUpdate;
   }
 
-  get active(): boolean {
-    return this.rafId !== null;
-  }
-
-  setTarget(nextTarget: number, opts?: { immediate?: boolean; velocity?: number }) {
-    this.target = nextTarget;
-    if (opts?.velocity !== undefined) {
-      this.velocity = opts.velocity;
-    }
-    if (opts?.immediate || prefersReducedMotion()) {
-      this.cancel();
-      this.value = nextTarget;
-      this.velocity = 0;
-      this.onUpdate(this.value, true);
-      return;
-    }
-    const eps = this.config.precision ?? 0.001;
-    if (Math.abs(this.target - this.value) <= eps && Math.abs(this.velocity) <= eps) {
-      this.value = nextTarget;
-      this.velocity = 0;
-      this.onUpdate(this.value, true);
-      return;
-    }
-    if (this.rafId === null && typeof window !== 'undefined') {
-      this.lastTs = performance.now();
-      this.rafId = window.requestAnimationFrame(this.tick);
-    }
-  }
-
-  jump(value: number) {
+  jump(v: number) {
     this.cancel();
-    this.value = value;
-    this.target = value;
+    this.value = v;
+    this.target = v;
     this.velocity = 0;
+    this.onUpdate(v, true);
   }
 
-  cancel() {
-    if (this.rafId !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+  setTarget(next: number) {
+    this.target = next;
+    if (prefersReducedMotion()) return this.jump(next);
+    if (this.raf === null && typeof window !== 'undefined') {
+      this.lastTs = performance.now();
+      this.raf = window.requestAnimationFrame(this.tick);
     }
-    this.velocity = 0;
   }
 
-  /** Step deterministically by `dtMs` milliseconds (exposed for unit tests too). */
   step(dtMs: number): boolean {
-    const clampedMs = Math.min(Math.max(dtMs, 0.5), 40);
-    const { stiffness, damping, mass } = this.config;
-    const eps = this.config.precision ?? 0.001;
-    const substeps = Math.max(1, Math.ceil(clampedMs));
-    const h = (clampedMs / substeps) / 1000;
-
-    for (let i = 0; i < substeps; i++) {
-      const displacement = this.value - this.target;
-      const accel = (-stiffness * displacement - damping * this.velocity) / mass;
-      this.velocity += accel * h;
-      this.value += this.velocity * h;
+    const m = this.spec.mass ?? 1;
+    const prec = this.spec.precision ?? 0.001;
+    let rem = Math.min(dtMs, 64) / 1000;
+    while (rem > 0) {
+      const dt = Math.min(rem, 0.002);
+      const a = (-this.spec.stiffness * (this.value - this.target) - this.spec.damping * this.velocity) / m;
+      this.velocity += a * dt;
+      this.value += this.velocity * dt;
+      rem -= dt;
     }
-
-    const settled =
-      Math.abs(this.target - this.value) <= eps &&
-      Math.abs(this.velocity) <= eps * 12;
-    if (settled) {
+    if (Math.abs(this.value - this.target) <= prec && Math.abs(this.velocity) <= prec * 10) {
       this.value = this.target;
       this.velocity = 0;
+      return true;
     }
-    return settled;
+    return false;
   }
 
   private tick = (now: number) => {
-    const dtMs = now - this.lastTs;
+    this.raf = null;
+    const settled = this.step(Math.max(1, now - this.lastTs));
     this.lastTs = now;
-    const settled = this.step(dtMs);
-    if (settled) {
-      this.rafId = null;
-      this.onUpdate(this.value, true);
-    } else {
-      this.onUpdate(this.value, false);
-      this.rafId = window.requestAnimationFrame(this.tick);
-    }
+    this.onUpdate(this.value, settled);
+    if (!settled) this.raf = window.requestAnimationFrame(this.tick);
   };
+
+  cancel() {
+    if (this.raf !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.raf);
+      this.raf = null;
+    }
+  }
 }
 
-/**
- * Display-linked 120Hz critically-damped scroll controller.
- * Smoothly glides to targets (jump-to-bottom, streaming follow) while
- * yielding immediately the instant the user touches the trackpad or scrollbar.
- */
-export function createSpringScroll(
-  getEl: () => HTMLElement | undefined,
-  onSync?: (scrollTop: number) => void
-) {
-  let spring: SpringValue | null = null;
-  let internalWriting = false;
+export function createSpringScroll(getEl: () => HTMLElement | undefined, onPosition: (top: number) => void) {
+  let raf: number | null = null;
+  let target = 0;
+  let cur = 0;
+  let vel = 0;
+  let last = 0;
+  let writing = false;
+  let followBottom = false;
 
-  function ensureSpring(): SpringValue {
-    if (!spring) {
-      const current = getEl()?.scrollTop ?? 0;
-      spring = new SpringValue(current, SPRING.SCROLL, (val) => {
-        const el = getEl();
-        if (!el) {
-          spring?.cancel();
-          return;
-        }
-        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-        const clamped = Math.min(maxTop, Math.max(0, val));
-        internalWriting = true;
-        el.scrollTop = clamped;
-        internalWriting = false;
-        onSync?.(clamped);
-      });
+  const stop = () => {
+    if (raf !== null) window.cancelAnimationFrame(raf);
+    raf = null;
+    vel = 0;
+    followBottom = false;
+  };
+
+  const loop = (now: number) => {
+    raf = null;
+    const el = getEl();
+    if (!el) return stop();
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    target = followBottom ? maxTop : Math.min(maxTop, Math.max(0, target));
+    const dt = Math.min(32, Math.max(1, now - last)) / 1000;
+    last = now;
+    vel += (-300 * (cur - target) - 35 * vel) * dt;
+    cur += vel * dt;
+
+    if (Math.abs(cur - target) < 0.6 && Math.abs(vel) < 6) {
+      cur = target;
+      vel = 0;
+      writing = true;
+      el.scrollTop = cur;
+      writing = false;
+      onPosition(cur);
+      followBottom = false;
+      return;
     }
-    return spring;
-  }
+    writing = true;
+    el.scrollTop = cur;
+    writing = false;
+    onPosition(cur);
+    raf = window.requestAnimationFrame(loop);
+  };
+
+  const start = (next: number, bottom: boolean) => {
+    const el = getEl();
+    if (!el) return;
+    if (prefersReducedMotion()) {
+      stop();
+      el.scrollTop = next;
+      onPosition(el.scrollTop);
+      return;
+    }
+    followBottom = bottom;
+    target = next;
+    if (raf === null) {
+      cur = el.scrollTop;
+      vel = 0;
+      last = performance.now();
+      raf = window.requestAnimationFrame(loop);
+    }
+  };
 
   return {
-    get isWriting(): boolean {
-      return internalWriting;
+    get isWriting() {
+      return writing;
     },
-    get isActive(): boolean {
-      return spring?.active ?? false;
+    get isActive() {
+      return raf !== null;
     },
-    /** Smoothly glide to a target scrollTop (e.g. clicking Jump-to-Bottom). */
-    scrollTo(targetTop: number, immediate = false) {
+    scrollTo: (top: number) => start(top, false),
+    chaseBottom: () => {
       const el = getEl();
       if (!el) return;
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      const clamped = Math.min(maxTop, Math.max(0, targetTop));
-      const s = ensureSpring();
-      if (!s.active) {
-        s.jump(el.scrollTop);
-      }
-      // If very far (> 2800px), jump closer first so spring covers a snappy perceptual distance
-      if (!immediate && Math.abs(clamped - s.value) > 2800) {
-        s.jump(clamped > s.value ? clamped - 1400 : clamped + 1400);
-      }
-      s.setTarget(clamped, { immediate });
+      if (Math.abs(maxTop - el.scrollTop) < 1.5 && raf === null) return;
+      start(maxTop, true);
     },
-    /** Chase the growing bottom smoothly during live token streaming. */
-    chaseBottom(immediate = false) {
-      const el = getEl();
-      if (!el) return;
-      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (maxTop <= el.scrollTop + 0.5 && !(spring?.active)) return;
-      const s = ensureSpring();
-      if (!s.active) {
-        s.jump(el.scrollTop);
-      }
-      // Keep tiny delta ultra-crisp, larger jumps silky
-      if (immediate || Math.abs(maxTop - el.scrollTop) > 2200) {
-        s.setTarget(maxTop, { immediate: true });
-      } else {
-        s.setTarget(maxTop);
-      }
-    },
-    /** Cancel immediately when user scrolls with trackpad/wheel/keys. */
-    cancel() {
-      spring?.cancel();
-    },
-    destroy() {
-      spring?.cancel();
-      spring = null;
-    },
+    cancel: stop,
+    destroy: stop,
   };
 }
 
-/**
- * Slice a UTF-16 string cleanly without splitting surrogate pairs (emojis / astral chars).
- */
-export function safeSliceChars(text: string, approxChars: number): [string, string] {
-  if (approxChars >= text.length) return [text, ''];
-  if (approxChars <= 0) return ['', text];
-  let idx = approxChars;
-  const code = text.charCodeAt(idx - 1);
-  // Avoid splitting a UTF-16 high surrogate (0xD800..0xDBFF) from its low surrogate
-  if (code >= 0xd800 && code <= 0xdbff && idx < text.length) {
-    idx += 1;
+/** UTF-16 surrogate-safe string slicer (never splits emoji pairs). */
+export function safeSliceChars(str: string, targetCount: number): [string, string] {
+  if (targetCount >= str.length) return [str, ''];
+  let idx = 0;
+  let taken = 0;
+  while (idx < str.length && taken < targetCount) {
+    const cp = str.codePointAt(idx)!;
+    idx += cp > 0xffff ? 2 : 1;
+    taken++;
   }
-  return [text.slice(0, idx), text.slice(idx)];
+  return [str.slice(0, idx), str.slice(idx)];
 }
 
-export interface StreamSmootherEntry {
+export interface StreamChunk {
   taskId: string;
   messageId: string;
   field: 'text' | 'thinking';
+  delta: string;
   seq: number;
   timestamp: number;
-  buffer: string;
 }
 
-/**
- * 120Hz Adaptive Stream Smoother.
- * Turns chunky CLI bursts (e.g. 80 chars every 90ms) into fluid ProMotion token flow
- * while auto-accelerating on backlog and flushing instantaneously on turn completion.
- * Zero idle CPU: rAF stops the frame all buffers empty.
- */
-export function createStreamSmoother(
-  onEmit: (entries: Array<Omit<StreamSmootherEntry, 'buffer'> & { delta: string }>) => void
-) {
-  const queue = new Map<string, StreamSmootherEntry>();
-  let rafId: number | null = null;
-  let lastTs = 0;
+export function createStreamSmoother(onEmit: (entries: StreamChunk[]) => void) {
+  const queue = new Map<string, StreamChunk>();
+  let raf: number | null = null;
 
-  const keyOf = (taskId: string, messageId: string, field: 'text' | 'thinking') =>
-    `${taskId}\0${messageId}\0${field}`;
+  const stop = () => {
+    if (raf !== null) window.cancelAnimationFrame(raf);
+    raf = null;
+  };
 
-  function schedule() {
-    if (rafId !== null || typeof window === 'undefined') return;
-    lastTs = performance.now();
-    rafId = window.requestAnimationFrame(tick);
-  }
-
-  function tick(now: number) {
-    rafId = null;
-    if (queue.size === 0) return;
-
-    const dtMs = Math.min(34, Math.max(4, now - lastTs));
-    lastTs = now;
-    // Scale release rate by frame time (normalized to 8.33ms = 120Hz frame)
-    const frameFactor = dtMs / 8.333;
-    const out: Array<Omit<StreamSmootherEntry, 'buffer'> & { delta: string }> = [];
-
-    for (const [k, entry] of queue.entries()) {
-      const len = entry.buffer.length;
-      if (len === 0) {
-        queue.delete(k);
+  const step = () => {
+    raf = null;
+    const out: StreamChunk[] = [];
+    for (const [key, item] of queue.entries()) {
+      const rem = item.delta.length;
+      if (rem <= 6 || rem > 1600) {
+        out.push(item);
+        queue.delete(key);
         continue;
       }
-      // Adaptive catch-up: release smoothly when small, accelerate cleanly if large burst arrives
-      const take =
-        len <= 4 || prefersReducedMotion()
-          ? len
-          : Math.min(len, Math.max(2, Math.ceil(len * 0.24 * frameFactor)));
-
-      const [head, rest] = safeSliceChars(entry.buffer, take);
-      entry.buffer = rest;
-      out.push({
-        taskId: entry.taskId,
-        messageId: entry.messageId,
-        field: entry.field,
-        seq: entry.seq,
-        timestamp: entry.timestamp,
-        delta: head,
-      });
-      if (rest.length === 0) {
-        queue.delete(k);
-      }
+      const take = Math.max(3, Math.ceil(rem * (rem > 240 ? 0.42 : 0.3)));
+      const [head, rest] = safeSliceChars(item.delta, take);
+      out.push({ ...item, delta: head });
+      if (rest) item.delta = rest;
+      else queue.delete(key);
     }
-
-    if (out.length > 0) {
-      onEmit(out);
-    }
-    if (queue.size > 0) {
-      rafId = window.requestAnimationFrame(tick);
-    }
-  }
+    if (out.length) onEmit(out);
+    if (queue.size > 0) raf = window.requestAnimationFrame(step);
+  };
 
   return {
-    push(
-      taskId: string,
-      messageId: string,
-      field: 'text' | 'thinking',
-      delta: string,
-      seq: number,
-      timestamp: number
-    ) {
+    push(taskId: string, messageId: string, field: 'text' | 'thinking', delta: string, seq: number, timestamp: number) {
       if (!delta) return;
-      const k = keyOf(taskId, messageId, field);
-      const existing = queue.get(k);
-      if (existing) {
-        existing.buffer += delta;
-        existing.seq = seq;
-        existing.timestamp = timestamp;
+      if (prefersReducedMotion()) return onEmit([{ taskId, messageId, field, delta, seq, timestamp }]);
+      const key = `${taskId}:${messageId}:${field}`;
+      const prev = queue.get(key);
+      if (prev) {
+        prev.delta += delta;
+        prev.seq = seq;
+        prev.timestamp = timestamp;
       } else {
-        queue.set(k, { taskId, messageId, field, seq, timestamp, buffer: delta });
+        queue.set(key, { taskId, messageId, field, delta, seq, timestamp });
       }
-      schedule();
+      if (raf === null) raf = window.requestAnimationFrame(step);
     },
-
-    /** Flush immediately (0ms delay) for a specific task or all tasks. */
     flush(taskId?: string) {
-      const out: Array<Omit<StreamSmootherEntry, 'buffer'> & { delta: string }> = [];
-      for (const [k, entry] of queue.entries()) {
-        if (taskId && entry.taskId !== taskId) continue;
-        if (entry.buffer.length > 0) {
-          out.push({
-            taskId: entry.taskId,
-            messageId: entry.messageId,
-            field: entry.field,
-            seq: entry.seq,
-            timestamp: entry.timestamp,
-            delta: entry.buffer,
-          });
+      const out: StreamChunk[] = [];
+      for (const [k, v] of queue.entries()) {
+        if (!taskId || v.taskId === taskId) {
+          out.push(v);
+          queue.delete(k);
         }
-        queue.delete(k);
       }
-      if (queue.size === 0 && rafId !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      if (out.length > 0) {
-        onEmit(out);
-      }
+      if (!queue.size) stop();
+      if (out.length) onEmit(out);
     },
-
     clear(taskId?: string) {
-      if (!taskId) {
-        queue.clear();
-      } else {
-        for (const [k, entry] of queue.entries()) {
-          if (entry.taskId === taskId) queue.delete(k);
-        }
-      }
-      if (queue.size === 0 && rafId !== null && typeof window !== 'undefined') {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
+      if (!taskId) queue.clear();
+      else for (const [k, v] of queue.entries()) if (v.taskId === taskId) queue.delete(k);
+      if (!queue.size) stop();
     },
-
-    destroy() {
-      this.clear();
+    destroy: () => {
+      queue.clear();
+      stop();
     },
   };
 }
 
-/**
- * Measure the real WebView rAF cadence briefly (e.g. 24 frames = ~200ms on 120Hz)
- * and immediately stop, so we know whether ProMotion 120Hz is live.
- */
-export function probeEffectiveFps(samples = 24): Promise<number> {
+export function probeEffectiveFps(samples = 18): Promise<number> {
   if (typeof window === 'undefined') return Promise.resolve(60);
   return new Promise((resolve) => {
-    let count = 0;
-    let firstTs = 0;
-    const step = (ts: number) => {
-      if (count === 0) {
-        firstTs = ts;
+    const dts: number[] = [];
+    let last = 0;
+    const frame = (now: number) => {
+      if (last > 0) {
+        const dt = now - last;
+        if (dt > 2 && dt < 50) dts.push(dt);
       }
-      count++;
-      if (count <= samples) {
-        window.requestAnimationFrame(step);
+      last = now;
+      if (dts.length >= samples) {
+        dts.sort((a, b) => a - b);
+        const hz = Math.round(1000 / (dts[Math.floor(dts.length / 2)] || 16.67));
+        resolve(hz >= 105 ? 120 : hz >= 80 ? 90 : 60);
         return;
       }
-      const elapsed = ts - firstTs;
-      if (elapsed <= 0) {
-        resolve(60);
-        return;
-      }
-      const rawFps = (samples / elapsed) * 1000;
-      // Snap cleanly to common Apple display rates (60 / 90 / 120 / 144)
-      if (rawFps >= 105) resolve(120);
-      else if (rawFps >= 80) resolve(90);
-      else resolve(60);
+      window.requestAnimationFrame(frame);
     };
-    window.requestAnimationFrame(step);
+    window.requestAnimationFrame(frame);
   });
 }
 
-/**
- * Smooth native macOS theme crossfade using WebKit View Transitions API when available.
- */
 export function withThemeTransition(apply: () => void) {
-  const doc = document as Document & {
-    startViewTransition?: (cb: () => void) => unknown;
-  };
-  if (!prefersReducedMotion() && typeof doc.startViewTransition === 'function') {
-    doc.startViewTransition(() => {
-      apply();
-    });
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+  if (typeof document !== 'undefined' && typeof doc.startViewTransition === 'function' && !prefersReducedMotion()) {
+    doc.startViewTransition(apply);
   } else {
     apply();
   }
-}
-
-/**
- * Svelte Action: GPU-composited sliding spring pill indicator (macOS Segmented Control feel).
- * Automatically tracks whichever child matches `selector` inside the container and
- * moves `.spring-pill-bg` with a 120Hz velocity-preserving spring.
- */
-export function slidingPill(
-  container: HTMLElement,
-  params: { selector: string; dep?: unknown; pillClass?: string }
-) {
-  const pill = document.createElement('div');
-  pill.className = params.pillClass ?? 'spring-pill-bg';
-  pill.setAttribute('aria-hidden', 'true');
-  pill.style.position = 'absolute';
-  pill.style.top = '0';
-  pill.style.left = '0';
-  pill.style.pointerEvents = 'none';
-  pill.style.opacity = '0';
-  container.prepend(pill);
-
-  let x = 0;
-  let y = 0;
-  let w = 0;
-  let h = 0;
-  let initialized = false;
-
-  const applyTransform = () => {
-    pill.style.width = `${w.toFixed(2)}px`;
-    pill.style.height = `${h.toFixed(2)}px`;
-    pill.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
-  };
-
-  const sx = new SpringValue(0, SPRING.SNAPPY, (v) => {
-    x = v;
-    applyTransform();
-  });
-  const sy = new SpringValue(0, SPRING.SNAPPY, (v) => {
-    y = v;
-    applyTransform();
-  });
-  const sw = new SpringValue(0, SPRING.SNAPPY, (v) => {
-    w = v;
-    applyTransform();
-  });
-  const sh = new SpringValue(0, SPRING.SNAPPY, (v) => {
-    h = v;
-    applyTransform();
-  });
-
-  function sync(immediate = false) {
-    const active = container.querySelector<HTMLElement>(params.selector);
-    if (!active) {
-      pill.style.opacity = '0';
-      initialized = false;
-      return;
-    }
-    const nx = active.offsetLeft;
-    const ny = active.offsetTop;
-    const nw = active.offsetWidth;
-    const nh = active.offsetHeight;
-    if (nw <= 0 || nh <= 0) return;
-
-    const snap = immediate || !initialized;
-    initialized = true;
-    pill.style.opacity = '1';
-    sx.setTarget(nx, { immediate: snap });
-    sy.setTarget(ny, { immediate: snap });
-    sw.setTarget(nw, { immediate: snap });
-    sh.setTarget(nh, { immediate: snap });
-  }
-
-  let ro: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(() => sync(true));
-    ro.observe(container);
-  }
-
-  window.requestAnimationFrame(() => sync(true));
-
-  return {
-    update(next: { selector: string; dep?: unknown; pillClass?: string }) {
-      params = next;
-      window.requestAnimationFrame(() => sync(false));
-    },
-    destroy() {
-      ro?.disconnect();
-      sx.cancel();
-      sy.cancel();
-      sw.cancel();
-      sh.cancel();
-      pill.remove();
-    },
-  };
 }

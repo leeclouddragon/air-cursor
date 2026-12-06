@@ -189,59 +189,56 @@ fn enriched_path() -> std::ffi::OsString {
     std::env::join_paths(entries).unwrap_or(current)
 }
 
+const STD_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+const FULL_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+fn model_opt(id: &str, label: &str, efforts: &[&str], def: &str) -> ModelOption {
+    ModelOption {
+        id: id.into(),
+        label: label.into(),
+        efforts: efforts.iter().map(|s| (*s).into()).collect(),
+        default_effort: def.into(),
+    }
+}
+
+fn ensure_model(models: &mut Vec<ModelOption>, cfg: Option<&String>, efforts: &[&str], def: &str) {
+    if let Some(m) = cfg {
+        if !models.iter().any(|x| &x.id == m) {
+            models.insert(0, model_opt(m, m, efforts, def));
+        }
+    }
+}
+
 fn binary(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let local = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
-    std::env::split_paths(&path)
-        .chain(local)
-        .chain([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ])
+    std::env::split_paths(&enriched_path())
         .filter_map(|p| std::path::absolute(p.join(name)).ok())
         .find(|p| {
-            let Ok(meta) = p.metadata() else {
-                return false;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            {
+            p.metadata().is_ok_and(|meta| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(not(unix))]
                 meta.is_file()
-            }
+            })
         })
 }
 
 fn codex_config_defaults() -> (Option<String>, Option<String>) {
-    let Some(home) = std::env::var_os("HOME") else {
-        return (None, None);
-    };
-    let Ok(text) = fs::read_to_string(PathBuf::from(home).join(".codex/config.toml")) else {
-        return (None, None);
-    };
-    let mut model = None;
-    let mut effort = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('#') || line.starts_with('[') {
-            if line.starts_with('[') {
-                break;
-            }
-            continue;
-        }
+    let Some(home) = std::env::var_os("HOME") else { return (None, None) };
+    let Ok(text) = fs::read_to_string(PathBuf::from(home).join(".codex/config.toml")) else { return (None, None) };
+    let (mut model, mut effort) = (None, None);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') { break; }
+        if line.starts_with('#') { continue; }
         if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
-            if val.is_empty() {
-                continue;
-            }
-            if key == "model" {
-                model = Some(val);
-            } else if key == "model_reasoning_effort" {
-                effort = Some(val);
+            let val = v.trim().trim_matches(['"', '\'']).to_owned();
+            if val.is_empty() { continue; }
+            match k.trim() {
+                "model" => model = Some(val),
+                "model_reasoning_effort" => effort = Some(val),
+                _ => {}
             }
         }
     }
@@ -250,161 +247,59 @@ fn codex_config_defaults() -> (Option<String>, Option<String>) {
 
 fn codex_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
     let (cfg_model, cfg_effort) = codex_config_defaults();
-    let mut models: Vec<ModelOption> = Vec::new();
+    let mut models = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
-        if let Ok(raw) = fs::read_to_string(PathBuf::from(home).join(".codex/models_cache.json")) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                let arr = val
-                    .as_array()
-                    .or_else(|| val.get("models").and_then(|v| v.as_array()));
-                if let Some(list) = arr {
-                    for item in list {
-                        let vis = item.get("visibility").and_then(|v| v.as_str()).unwrap_or("list");
-                        if vis != "list" {
-                            continue;
-                        }
-                        let Some(slug) = item.get("slug").or_else(|| item.get("id")).and_then(|v| v.as_str()) else {
-                            continue;
-                        };
-                        let label = item
-                            .get("display_name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(slug)
-                            .to_owned();
-                        let mut efforts: Vec<String> = item
-                            .get("supported_reasoning_levels")
-                            .and_then(|v| v.as_array())
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|e| {
-                                        e.as_str()
-                                            .or_else(|| e.get("effort").and_then(|x| x.as_str()))
-                                            .map(str::to_owned)
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if efforts.is_empty() {
-                            efforts = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
-                        }
-                        let default_effort = item
-                            .get("default_reasoning_level")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| "high".into());
-                        models.push(ModelOption {
-                            id: slug.to_owned(),
-                            label,
-                            efforts,
-                            default_effort,
-                        });
-                    }
+        if let Ok(val) = fs::read_to_string(PathBuf::from(home).join(".codex/models_cache.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .ok_or(())
+        {
+            if let Some(list) = val.as_array().or_else(|| val.get("models").and_then(|v| v.as_array())) {
+                for item in list {
+                    if item.get("visibility").and_then(|v| v.as_str()).unwrap_or("list") != "list" { continue; }
+                    let Some(slug) = item.get("slug").or_else(|| item.get("id")).and_then(|v| v.as_str()) else { continue };
+                    let label = item.get("display_name").and_then(|v| v.as_str()).unwrap_or(slug).to_owned();
+                    let mut efforts: Vec<String> = item
+                        .get("supported_reasoning_levels")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|e| e.as_str().or_else(|| e.get("effort").and_then(|x| x.as_str())).map(str::to_owned)).collect())
+                        .unwrap_or_default();
+                    if efforts.is_empty() { efforts = STD_EFFORTS.iter().map(|s| (*s).into()).collect(); }
+                    let default_effort = item.get("default_reasoning_level").and_then(|v| v.as_str()).unwrap_or("high").into();
+                    models.push(ModelOption { id: slug.into(), label, efforts, default_effort });
                 }
             }
         }
     }
     if models.is_empty() {
-        let standard = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
         models = vec![
-            ModelOption {
-                id: "gpt-5.3-codex".into(),
-                label: "GPT-5.3 Codex".into(),
-                efforts: standard.clone(),
-                default_effort: "high".into(),
-            },
-            ModelOption {
-                id: "gpt-5.2-codex".into(),
-                label: "GPT-5.2 Codex".into(),
-                efforts: standard,
-                default_effort: "high".into(),
-            },
+            model_opt("gpt-5.3-codex", "GPT-5.3 Codex", STD_EFFORTS, "high"),
+            model_opt("gpt-5.2-codex", "GPT-5.2 Codex", STD_EFFORTS, "high"),
         ];
     }
-    if let Some(m) = &cfg_model {
-        if !models.iter().any(|x| &x.id == m) {
-            models.insert(
-                0,
-                ModelOption {
-                    id: m.clone(),
-                    label: m.clone(),
-                    efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-                    default_effort: cfg_effort.clone().unwrap_or_else(|| "high".into()),
-                },
-            );
-        }
-    }
+    ensure_model(&mut models, cfg_model.as_ref(), STD_EFFORTS, cfg_effort.as_deref().unwrap_or("high"));
     let default_model = cfg_model.or_else(|| models.first().map(|m| m.id.clone()));
-    let default_effort = cfg_effort.or_else(|| {
-        default_model
-            .as_deref()
-            .and_then(|dm| models.iter().find(|m| m.id == dm))
-            .map(|m| m.default_effort.clone())
-    });
+    let default_effort = cfg_effort.or_else(|| default_model.as_deref().and_then(|dm| models.iter().find(|m| m.id == dm)).map(|m| m.default_effort.clone()));
     (models, default_model, default_effort)
 }
 
 fn claude_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
-    let mut cfg_model: Option<String> = None;
-    if let Some(home) = std::env::var_os("HOME") {
-        if let Ok(raw) = fs::read_to_string(PathBuf::from(home).join(".claude/settings.json")) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                cfg_model = val
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-        }
-    }
-    let full_efforts = vec![
-        "low".into(),
-        "medium".into(),
-        "high".into(),
-        "xhigh".into(),
-        "max".into(),
-    ];
+    let cfg_model = std::env::var_os("HOME")
+        .and_then(|h| fs::read_to_string(PathBuf::from(h).join(".claude/settings.json")).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.get("model")?.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
     let mut models = vec![
-        ModelOption {
-            id: "opus".into(),
-            label: "Claude Opus".into(),
-            efforts: full_efforts.clone(),
-            default_effort: "high".into(),
-        },
-        ModelOption {
-            id: "sonnet".into(),
-            label: "Claude Sonnet".into(),
-            efforts: full_efforts.clone(),
-            default_effort: "high".into(),
-        },
-        ModelOption {
-            id: "haiku".into(),
-            label: "Claude Haiku".into(),
-            efforts: vec!["low".into(), "medium".into(), "high".into()],
-            default_effort: "medium".into(),
-        },
+        model_opt("opus", "Claude Opus", FULL_EFFORTS, "high"),
+        model_opt("sonnet", "Claude Sonnet", FULL_EFFORTS, "high"),
+        model_opt("haiku", "Claude Haiku", &["low", "medium", "high"], "medium"),
     ];
-    if let Some(m) = &cfg_model {
-        if !models.iter().any(|x| &x.id == m) {
-            models.insert(
-                0,
-                ModelOption {
-                    id: m.clone(),
-                    label: m.clone(),
-                    efforts: full_efforts,
-                    default_effort: "high".into(),
-                },
-            );
-        }
-    }
-    let default_model = cfg_model.or_else(|| Some("opus".into()));
-    (models, default_model, Some("high".into()))
+    ensure_model(&mut models, cfg_model.as_ref(), FULL_EFFORTS, "high");
+    (models, cfg_model.or_else(|| Some("opus".into())), Some("high".into()))
 }
 
 fn split_agy_effort(id: &str) -> (&str, Option<&str>) {
     for suffix in ["xhigh", "high", "medium", "low", "max"] {
-        let tag = format!("-{suffix}");
-        if let Some(base) = id.strip_suffix(&tag) {
+        if let Some(base) = id.strip_suffix(&format!("-{suffix}")) {
             return (base, Some(suffix));
         }
     }
@@ -412,118 +307,57 @@ fn split_agy_effort(id: &str) -> (&str, Option<&str>) {
 }
 
 fn strip_effort_paren(label: &str) -> String {
-    let trimmed = label.trim();
-    if let Some(idx) = trimmed.rfind(" (") {
-        if trimmed.ends_with(')') {
-            return trimmed[..idx].trim().to_owned();
-        }
-    }
-    trimmed.to_owned()
+    let t = label.trim();
+    t.rfind(" (").filter(|_| t.ends_with(')')).map(|i| t[..i].trim()).unwrap_or(t).to_owned()
 }
 
 pub(super) fn resolve_agy_model_id(base: &str, effort: Option<&str>) -> String {
-    if split_agy_effort(base).1.is_some() {
+    if split_agy_effort(base).1.is_some() || base.starts_with("gemini-pro-orchestrator") {
         return base.to_owned();
     }
-    let Some(eff) = effort.filter(|s| !s.is_empty()) else {
-        return base.to_owned();
-    };
-    if base.starts_with("gemini-pro-orchestrator") {
-        return base.to_owned();
+    match effort.filter(|s| !s.is_empty()) {
+        Some(eff) => format!("{base}-{eff}"),
+        None => base.to_owned(),
     }
-    format!("{base}-{eff}")
 }
 
 fn agy_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
     static AGY_CACHE: OnceLock<Vec<ModelOption>> = OnceLock::new();
     let models = AGY_CACHE
         .get_or_init(|| {
-            let mut order: Vec<String> = Vec::new();
-            let mut by_base: HashMap<String, (String, Vec<String>)> = HashMap::new();
-            if let Some(bin) = binary("agy") {
-                if let Ok(out) = std::process::Command::new(bin)
-                    .arg("models")
-                    .env("PATH", enriched_path())
-                    .output()
-                {
-                    if out.status.success() {
-                        let text = String::from_utf8_lossy(&out.stdout);
-                        for line in text.lines() {
-                            let Some((raw_id, raw_label)) = line.split_once('\t') else {
-                                continue;
-                            };
-                            let id = raw_id.trim();
-                            if id.is_empty() || id.starts_with("Fetching") {
-                                continue;
-                            }
-                            let (base, eff) = split_agy_effort(id);
-                            let entry = by_base.entry(base.to_owned()).or_insert_with(|| {
-                                order.push(base.to_owned());
-                                (strip_effort_paren(raw_label), Vec::new())
-                            });
-                            if let Some(e) = eff {
-                                if !entry.1.iter().any(|x| x == e) {
-                                    entry.1.push(e.to_owned());
-                                }
-                            }
-                        }
-                    }
+            let (mut order, mut by_base): (Vec<String>, HashMap<String, (String, Vec<String>)>) = (vec![], HashMap::new());
+            if let Some(out) = binary("agy").and_then(|bin| std::process::Command::new(bin).arg("models").env("PATH", enriched_path()).output().ok()).filter(|o| o.status.success()) {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let Some((id, label)) = line.split_once('\t').map(|(a, b)| (a.trim(), b)) else { continue };
+                    if id.is_empty() || id.starts_with("Fetching") { continue; }
+                    let (base, eff) = split_agy_effort(id);
+                    let entry = by_base.entry(base.into()).or_insert_with(|| { order.push(base.into()); (strip_effort_paren(label), vec![]) });
+                    if let Some(e) = eff.filter(|e| !entry.1.iter().any(|x| x == e)) { entry.1.push(e.into()); }
                 }
             }
-            let rank = |e: &str| match e {
-                "low" => 0,
-                "medium" => 1,
-                "high" => 2,
-                "xhigh" => 3,
-                "max" => 4,
-                _ => 5,
-            };
+            let rank = |e: &str| ["low", "medium", "high", "xhigh", "max"].iter().position(|&x| x == e).unwrap_or(5);
             let mut list: Vec<ModelOption> = order
                 .into_iter()
                 .filter_map(|base| {
                     let (label, mut efforts) = by_base.remove(&base)?;
                     efforts.sort_by_key(|e| rank(e));
-                    let default_effort = if efforts.iter().any(|e| e == "high") {
-                        "high".into()
-                    } else {
-                        efforts.first().cloned().unwrap_or_default()
-                    };
-                    Some(ModelOption {
-                        id: base,
-                        label,
-                        efforts,
-                        default_effort,
-                    })
+                    let default_effort = if efforts.iter().any(|e| e == "high") { "high".into() } else { efforts.first().cloned().unwrap_or_default() };
+                    Some(ModelOption { id: base, label, efforts, default_effort })
                 })
                 .collect();
             if list.is_empty() {
                 list = vec![
-                    ModelOption {
-                        id: "gemini-4-neon".into(),
-                        label: "Gemini 4 Neon".into(),
-                        efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-                        default_effort: "high".into(),
-                    },
-                    ModelOption {
-                        id: "gemini-4-carbon".into(),
-                        label: "Gemini 4 Carbon".into(),
-                        efforts: vec!["low".into(), "medium".into(), "high".into()],
-                        default_effort: "high".into(),
-                    },
-                    ModelOption {
-                        id: "claude-opus-5-5".into(),
-                        label: "Claude Opus 5.5".into(),
-                        efforts: vec!["low".into(), "medium".into(), "high".into()],
-                        default_effort: "high".into(),
-                    },
+                    model_opt("gemini-4-neon", "Gemini 4 Neon", STD_EFFORTS, "high"),
+                    model_opt("gemini-4-carbon", "Gemini 4 Carbon", &["low", "medium", "high"], "high"),
+                    model_opt("claude-opus-5-5", "Claude Opus 5.5", &["low", "medium", "high"], "high"),
                 ];
             }
             list
         })
         .clone();
-    let default_model = models.first().map(|m| m.id.clone());
-    let default_effort = models.first().map(|m| m.default_effort.clone());
-    (models, default_model, default_effort)
+    let dm = models.first().map(|m| m.id.clone());
+    let de = models.first().map(|m| m.default_effort.clone());
+    (models, dm, de)
 }
 
 impl SessionPool {

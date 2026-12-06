@@ -341,8 +341,11 @@ export function runUiLint(rootDir: string): LintIssue[] {
   }
 
   const tauriConfText = readFileSync(join(rootDir, 'src-tauri/tauri.conf.json'), 'utf8');
-  const appSvelteText = readFileSync(join(srcDir, 'App.svelte'), 'utf8');
-  issues.push(...lintChromeAxisAlignment(tauriConfText, appCssText, appSvelteText));
+  const chromeSources = svelteFiles
+    .filter((f) => f.endsWith('/App.svelte') || f.endsWith('/Sidebar.svelte'))
+    .map((f) => readFileSync(f, 'utf8'))
+    .join('\n');
+  issues.push(...lintChromeAxisAlignment(tauriConfText, appCssText, chromeSources));
 
   return issues;
 }
