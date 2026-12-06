@@ -1322,18 +1322,11 @@
                   >
                     <span class="group-ico">
                       <CliIcon type={group.cliType} size={15} />
-                      {#if group.waitingCount > 0}
-                        <span class="ico-pip pip-waiting"></span>
-                      {:else if group.runningCount > 0}
-                        <span class="ico-pip pip-running"></span>
-                      {/if}
                     </span>
                     <span class="group-title">{group.label}</span>
 
                     <div class="group-right">
-                      {#if group.waitingCount > 0}
-                        <span class="group-badge badge-wait">{group.waitingCount} 待确认</span>
-                      {:else if group.tasks.length > 0}
+                      {#if group.tasks.length > 0}
                         <span class="group-count mono">{group.tasks.length}</span>
                       {:else if !group.available}
                         <span class="group-muted">未装</span>
@@ -1409,11 +1402,7 @@
                             <span class="row-label">{task.title}</span>
                           {/if}
 
-                          {#if task.status === 'waiting_approval'}
-                            <span class="row-wait">待确认</span>
-                          {:else}
-                            <span class="row-pill mono">{folderName(task.project_dir)}</span>
-                          {/if}
+                          <span class="row-pill mono">{folderName(task.project_dir)}</span>
 
                           <button
                             class="row-close"
@@ -1477,9 +1466,7 @@
                     <span class="group-title">{proj.name}</span>
 
                     <div class="group-right">
-                      {#if proj.waitingCount > 0}
-                        <span class="group-badge badge-wait">{proj.waitingCount}</span>
-                      {:else if proj.tasks.length > 0}
+                      {#if proj.tasks.length > 0}
                         <span class="group-count mono">{proj.tasks.length}</span>
                       {/if}
                       <button
@@ -1547,11 +1534,7 @@
                             <span class="row-label">{task.title}</span>
                           {/if}
 
-                          {#if task.status === 'waiting_approval'}
-                            <span class="row-wait">待确认</span>
-                          {:else}
-                            <span class="cli-tag mono">{cliShort(task.cli_type)}</span>
-                          {/if}
+                          <span class="cli-tag mono">{cliShort(task.cli_type)}</span>
 
                           <button
                             class="row-close"
@@ -2382,23 +2365,6 @@
     justify-content: center;
   }
 
-  .group-badge {
-    height: 17px;
-    padding: 0 5px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .badge-wait {
-    background: var(--bg-approval);
-    color: var(--amber);
-    border: 1px solid var(--amber-border);
-  }
-
   .group-muted {
     font-size: 11px;
     color: var(--text-faint);
@@ -2498,13 +2464,6 @@
     flex-shrink: 0;
   }
 
-  .row-wait {
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--amber);
-    flex-shrink: 0;
-  }
-
   .row-close {
     display: none;
     width: 19px;
@@ -2519,7 +2478,6 @@
   }
 
   .session-row:hover .row-pill,
-  .session-row:hover .row-wait,
   .session-row:hover .cli-tag {
     display: none;
   }
