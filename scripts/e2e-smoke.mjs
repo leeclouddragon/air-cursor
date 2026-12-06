@@ -132,12 +132,11 @@ async function run() {
     await page.waitForSelector('.queue-strip .queue-row', { timeout: 5_000 });
     await page.locator('.pill-stop').click();
 
-    // Appearance modal + Dark mode switch + zero overflow
+    // Appearance modal + Dark mode switch (wait for document.startViewTransition) + zero overflow
     await page.locator('.footer-settings').click();
     await page.waitForSelector('.ap-card', { timeout: 5_000 });
     await page.locator('.ap-seg-btn', { hasText: 'Dark' }).click();
-    const darkTheme = await page.evaluate(() => document.documentElement.dataset.theme);
-    assert(darkTheme === 'dark', `Expected dark theme after toggle, got "${darkTheme}"`);
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', undefined, { timeout: 5_000 });
     const darkOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth
     );
