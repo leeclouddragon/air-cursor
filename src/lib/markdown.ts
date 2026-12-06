@@ -373,3 +373,16 @@ export function highlightCodeLines(code: string, lang: string): HighlightSpan[][
   lruSet(highlightCache, key, res, 256);
   return res;
 }
+
+const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export function highlightCodeHtml(code: string, lang: string): string {
+  return highlightCodeLines(code, lang)
+    .map((line) => {
+      if (line.length === 1 && (line[0].cls === 'add' || line[0].cls === 'del' || line[0].cls === 'hunk')) {
+        return `<span class="hl-line hl-${line[0].cls}">${escHtml(line[0].text)}</span>`;
+      }
+      return line.map((sp) => (sp.cls ? `<span class="hl-${sp.cls}">${escHtml(sp.text)}</span>` : escHtml(sp.text))).join('');
+    })
+    .join('\n');
+}

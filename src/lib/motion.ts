@@ -56,48 +56,43 @@ const easeSnappy = createSpringEasing(SPRING.SNAPPY, 300);
 const easeSmooth = createSpringEasing(SPRING.SMOOTH, 320);
 const easeCrisp = createSpringEasing(SPRING.CRISP, 220);
 
-export function macosPopover(
-  _node: Element,
-  p: { origin?: string; y?: number; scale?: number; duration?: number } = {}
+function fx(
+  dur: number,
+  easing: (t: number) => number,
+  x: number,
+  y: number,
+  s0: number,
+  opMul: number,
+  origin?: string
 ): TransitionConfig {
   const r = prefersReducedMotion();
-  const y = r ? 0 : (p.y ?? 6);
-  const s0 = r ? 1 : (p.scale ?? 0.94);
   return {
-    duration: r ? 90 : (p.duration ?? 240),
-    easing: r ? (t) => t : easeSnappy,
-    css: (t) =>
-      `transform-origin:${p.origin ?? 'bottom right'};transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.45).toFixed(3)};`,
+    duration: r ? 90 : dur,
+    easing: r ? (t) => t : easing,
+    css: (t) => {
+      const c = clamp01(t);
+      const tx = r ? 0 : (1 - c) * x;
+      const ty = r ? 0 : (1 - c) * y;
+      const sc = r || s0 === 1 ? '' : ` scale(${(s0 + (1 - s0) * t).toFixed(4)})`;
+      const og = origin ? `transform-origin:${origin};` : '';
+      return `${og}transform:translate3d(${tx.toFixed(2)}px,${ty.toFixed(2)}px,0)${sc};opacity:${clamp01(c * opMul).toFixed(3)};`;
+    },
   };
 }
 
-export function macosSheet(
-  _node: Element,
-  p: { y?: number; scale?: number; duration?: number } = {}
-): TransitionConfig {
-  const r = prefersReducedMotion();
-  const y = r ? 0 : (p.y ?? -12);
-  const s0 = r ? 1 : (p.scale ?? 0.94);
-  return {
-    duration: r ? 100 : (p.duration ?? 260),
-    easing: r ? (t) => t : easeSnappy,
-    css: (t) =>
-      `transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.4).toFixed(3)};`,
-  };
-}
+export const macosPopover = (_n: Element, p: { origin?: string; y?: number; scale?: number; duration?: number } = {}) =>
+  fx(p.duration ?? 240, easeSnappy, 0, p.y ?? 6, p.scale ?? 0.94, 1.45, p.origin ?? 'bottom right');
 
-export function macosBackdrop(_node: Element, p: { duration?: number } = {}): TransitionConfig {
-  return {
-    duration: prefersReducedMotion() ? 80 : (p.duration ?? 200),
-    easing: (t) => 1 - (1 - t) ** 3,
-    css: (t) => `opacity:${t.toFixed(3)};`,
-  };
-}
+export const macosSheet = (_n: Element, p: { y?: number; scale?: number; duration?: number } = {}) =>
+  fx(p.duration ?? 260, easeSnappy, 0, p.y ?? -12, p.scale ?? 0.94, 1.4);
 
-export function macosSlide(
-  node: Element,
-  p: { duration?: number; y?: number } = {}
-): TransitionConfig {
+export const macosBackdrop = (_n: Element, p: { duration?: number } = {}): TransitionConfig => ({
+  duration: prefersReducedMotion() ? 80 : (p.duration ?? 200),
+  easing: (t) => 1 - (1 - t) ** 3,
+  css: (t) => `opacity:${t.toFixed(3)};`,
+});
+
+export function macosSlide(node: Element, p: { duration?: number; y?: number } = {}): TransitionConfig {
   const r = prefersReducedMotion();
   const st = getComputedStyle(node);
   const h = parseFloat(st.height) || 0;
@@ -116,45 +111,14 @@ export function macosSlide(
   };
 }
 
-export function macosPageSlide(
-  _node: Element,
-  p: { direction?: 1 | -1; duration?: number; distance?: number } = {}
-): TransitionConfig {
-  const r = prefersReducedMotion();
-  const travel = r ? 0 : (p.distance ?? 10) * (p.direction ?? 1);
-  return {
-    duration: r ? 80 : (p.duration ?? 180),
-    easing: r ? (t) => t : easeCrisp,
-    css: (t) => `transform:translate3d(${((1 - t) * travel).toFixed(2)}px,0,0);opacity:${clamp01(t * 1.45).toFixed(3)};`,
-  };
-}
+export const macosPageSlide = (_n: Element, p: { direction?: 1 | -1; duration?: number; distance?: number } = {}) =>
+  fx(p.duration ?? 180, easeCrisp, (p.distance ?? 10) * (p.direction ?? 1), 0, 1, 1.45);
 
-export function macosPop(
-  _node: Element,
-  p: { y?: number; scale?: number; duration?: number } = {}
-): TransitionConfig {
-  const r = prefersReducedMotion();
-  const y = r ? 0 : (p.y ?? 6);
-  const s0 = r ? 1 : (p.scale ?? 0.88);
-  return {
-    duration: r ? 90 : (p.duration ?? 220),
-    easing: r ? (t) => t : easeSnappy,
-    css: (t) =>
-      `transform:translate3d(0,${((1 - t) * y).toFixed(2)}px,0) scale(${(s0 + (1 - s0) * t).toFixed(4)});opacity:${clamp01(t * 1.45).toFixed(3)};`,
-  };
-}
+export const macosPop = (_n: Element, p: { y?: number; scale?: number; duration?: number } = {}) =>
+  fx(p.duration ?? 220, easeSnappy, 0, p.y ?? 6, p.scale ?? 0.88, 1.45);
 
-export function macosCanvasReveal(_node: Element, p: { duration?: number } = {}): TransitionConfig {
-  const r = prefersReducedMotion();
-  return {
-    duration: r ? 80 : (p.duration ?? 200),
-    easing: r ? (t) => t : easeSmooth,
-    css: (t) => {
-      const c = clamp01(t);
-      return `opacity:${clamp01(c * 1.35).toFixed(3)};transform:translate3d(0,${((1 - c) * (r ? 0 : 4)).toFixed(2)}px,0);`;
-    },
-  };
-}
+export const macosCanvasReveal = (_n: Element, p: { duration?: number } = {}) =>
+  fx(p.duration ?? 200, easeSmooth, 0, 4, 1, 1.35);
 
 /** Frame-rate independent continuous spring driver (sub-stepped 2ms RK-semi-implicit, 0% idle CPU). */
 export class SpringValue {
@@ -186,7 +150,7 @@ export class SpringValue {
     if (prefersReducedMotion()) return this.jump(next);
     if (this.raf === null && typeof window !== 'undefined') {
       this.lastTs = performance.now();
-      this.raf = window.requestAnimationFrame(this.tick);
+      this.raf = requestAnimationFrame(this.tick);
     }
   }
 
@@ -214,12 +178,12 @@ export class SpringValue {
     const settled = this.step(Math.max(1, now - this.lastTs));
     this.lastTs = now;
     this.onUpdate(this.value, settled);
-    if (!settled) this.raf = window.requestAnimationFrame(this.tick);
+    if (!settled) this.raf = requestAnimationFrame(this.tick);
   };
 
   cancel() {
     if (this.raf !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(this.raf);
+      cancelAnimationFrame(this.raf);
       this.raf = null;
     }
   }
@@ -235,7 +199,7 @@ export function createSpringScroll(getEl: () => HTMLElement | undefined, onPosit
   let followBottom = false;
 
   const stop = () => {
-    if (raf !== null) window.cancelAnimationFrame(raf);
+    if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
     vel = 0;
     followBottom = false;
@@ -266,7 +230,7 @@ export function createSpringScroll(getEl: () => HTMLElement | undefined, onPosit
     el.scrollTop = cur;
     writing = false;
     onPosition(cur);
-    raf = window.requestAnimationFrame(loop);
+    raf = requestAnimationFrame(loop);
   };
 
   const start = (next: number, bottom: boolean) => {
@@ -284,7 +248,7 @@ export function createSpringScroll(getEl: () => HTMLElement | undefined, onPosit
       cur = el.scrollTop;
       vel = 0;
       last = performance.now();
-      raf = window.requestAnimationFrame(loop);
+      raf = requestAnimationFrame(loop);
     }
   };
 
@@ -335,7 +299,7 @@ export function createStreamSmoother(onEmit: (entries: StreamChunk[]) => void) {
   let raf: number | null = null;
 
   const stop = () => {
-    if (raf !== null) window.cancelAnimationFrame(raf);
+    if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
   };
 
@@ -356,7 +320,7 @@ export function createStreamSmoother(onEmit: (entries: StreamChunk[]) => void) {
       else queue.delete(key);
     }
     if (out.length) onEmit(out);
-    if (queue.size > 0) raf = window.requestAnimationFrame(step);
+    if (queue.size > 0) raf = requestAnimationFrame(step);
   };
 
   return {
@@ -372,7 +336,7 @@ export function createStreamSmoother(onEmit: (entries: StreamChunk[]) => void) {
       } else {
         queue.set(key, { taskId, messageId, field, delta, seq, timestamp });
       }
-      if (raf === null) raf = window.requestAnimationFrame(step);
+      if (raf === null) raf = requestAnimationFrame(step);
     },
     flush(taskId?: string) {
       const out: StreamChunk[] = [];
@@ -414,9 +378,9 @@ export function probeEffectiveFps(samples = 18): Promise<number> {
         resolve(hz >= 105 ? 120 : hz >= 80 ? 90 : 60);
         return;
       }
-      window.requestAnimationFrame(frame);
+      requestAnimationFrame(frame);
     };
-    window.requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
   });
 }
 

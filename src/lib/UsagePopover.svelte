@@ -63,8 +63,9 @@
   }
 </script>
 
-<div class="usage-pop-wrap" transition:macosPopover={{ origin: 'bottom left', y: 6, duration: 190 }}>
+<div class="usage-pop-wrap" transition:macosPopover={{ origin: 'bottom left', y: 6, duration: 170 }}>
   <GlassSurface
+    variant="menu"
     class="usage-pop"
     shadow="float"
     role="dialog"
@@ -77,24 +78,11 @@
       <span class="usage-title">{i18n.t.usageTitle}</span>
       <div class="usage-head-right">
         <div class="usage-seg" role="radiogroup" aria-label={i18n.t.usageTitle}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={range === 'today'}
-            class="usage-seg-btn {range === 'today' ? 'is-active' : ''}"
-            onclick={() => (range = 'today')}
-          >
-            {i18n.t.usageToday}
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={range === 'week'}
-            class="usage-seg-btn {range === 'week' ? 'is-active' : ''}"
-            onclick={() => (range = 'week')}
-          >
-            {i18n.t.usageWeek}
-          </button>
+          {#each (['today', 'week'] as const) as r (r)}
+            <button type="button" role="radio" aria-checked={range === r} class="usage-seg-btn {range === r ? 'is-active' : ''}" onclick={() => (range = r)}>
+              {r === 'today' ? i18n.t.usageToday : i18n.t.usageWeek}
+            </button>
+          {/each}
         </div>
         <button
           class="usage-refresh"
@@ -175,11 +163,11 @@
     left: 16px;
     bottom: 58px;
     width: 304px;
-    z-index: 95;
+    z-index: var(--z-popover);
   }
   .usage-pop-wrap :global(.usage-pop) {
-    border-radius: 15px;
-    padding: 13px 15px;
+    border-radius: 14px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -276,7 +264,7 @@
   }
   .usage-track {
     width: 100%;
-    height: 4px;
+    height: 5px;
     border-radius: 999px;
     background: var(--bg-surface-hover);
     overflow: hidden;
