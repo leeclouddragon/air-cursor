@@ -19,7 +19,10 @@ This regenerates:
 - `src-tauri/icons/icon.icns` (full macOS `.iconset`)
 
 ## Usage Rules
-- **macOS App / Dock / DMG**: Always use the full `1024×1024` icon with the white rounded baseplate (`rx="222"`).
-- **Web / Docs / Small UI (< 48px)**: Strip the white baseplate and crop tightly to `viewBox="190 142 644 740"` (or square `142 142 740 740` for favicons). Never shrink the padded `1024×1024` white squircle into a small navbar lockup.
+- **macOS App / Dock / DMG (`824 / 1024` Apple HIG Grid)**:
+  - Canvas is `1024×1024` with **`100px` transparent padding** on all four sides.
+  - White squircle plate sits at **`x=100, y=100, width=824, height=824, rx=185.4`** (`80.5%` of canvas — matching Cursor's `80.1%` and Antigravity's `81.6%`). Never export a `100%` full-bleed `1024×1024` plate to `.icns`, or macOS Tahoe+ will shrink it inside an auto-generated tile ("Squircle Jail").
+  - Inner Balanced hexagon + blade fills **`~74%`** of the `824px` squircle height (matching Cursor's `71.5%`).
+- **Web / Docs / Small UI (< 48px)**: Strip the white baseplate and crop tightly to `viewBox="190 142 644 740"` (or square `142 142 740 740` for favicons). Never shrink the padded desktop squircle into a small navbar lockup.
 - **Dark Surfaces**: Switch the blade facets to light platinum (`#FFFFFF → #CFD3DA`) and the isometric container walls to graphite (`#35373C / #5C5F66 / #46484E`) so contrast stays crisp.
 - **Independence**: AirCursor is an independent MIT open-source project and is not affiliated with Anysphere (Cursor), OpenAI, Anthropic, or Google.
