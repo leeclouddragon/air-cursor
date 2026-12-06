@@ -2626,19 +2626,19 @@
   }
 
   .pip-running {
-    background: var(--accent);
+    background: var(--dot-running);
   }
 
   .pip-waiting {
-    background: var(--amber);
+    background: var(--dot-waiting);
   }
 
   .pip-unread {
-    background: var(--green);
+    background: var(--dot-done);
   }
 
   .pip-error {
-    background: var(--red);
+    background: var(--dot-error);
   }
 
   .group-title {
@@ -2869,37 +2869,35 @@
   }
 
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     flex-shrink: 0;
   }
 
   .dot-draft {
-    border: 1.5px solid var(--text-muted);
+    border: 1.4px solid var(--dot-idle);
     background: transparent;
   }
 
   .dot-idle {
-    width: 6px;
-    height: 6px;
-    background: var(--text-faint);
+    background: var(--dot-idle);
   }
 
   .dot-running {
-    background: var(--accent);
+    background: var(--dot-running);
   }
 
   .dot-waiting {
-    background: var(--amber);
+    background: var(--dot-waiting);
   }
 
   .dot-unread {
-    background: var(--green);
+    background: var(--dot-done);
   }
 
   .dot-error {
-    background: var(--red);
+    background: var(--dot-error);
   }
 
   /* Honest AirCursor Memory Footer */

@@ -1094,7 +1094,7 @@
   }
 
   .dot-think {
-    background: var(--text-faint);
+    background: var(--dot-idle);
   }
 
   .rail-btn:hover {
@@ -1145,22 +1145,22 @@
   }
 
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     flex-shrink: 0;
   }
 
   .dot-running {
-    background: var(--accent);
+    background: var(--dot-running);
   }
 
   .dot-done {
-    background: var(--green);
+    background: var(--dot-done);
   }
 
   .dot-failed {
-    background: var(--red);
+    background: var(--dot-error);
   }
 
   .approval-card {

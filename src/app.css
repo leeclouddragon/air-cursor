@@ -55,6 +55,13 @@
   --red-solid: #c92a2a;
   --red-solid-hover: #b91c1c;
 
+  /* Soft status indicator dots (lighter than text tokens) */
+  --dot-idle: rgba(29, 29, 29, 0.2);
+  --dot-running: #60a5fa;
+  --dot-waiting: #e59a45;
+  --dot-done: #52b788;
+  --dot-error: #f07b7b;
+
   /* Cursor Light syntax & diff colors */
   --syn-kw: #9b2393;
   --syn-str: #b31d28;
@@ -153,6 +160,13 @@
   --red-border: rgba(255, 127, 122, 0.34);
   --red-solid: #b91c1c;
   --red-solid-hover: #dc2626;
+
+  /* Soft status indicator dots */
+  --dot-idle: rgba(245, 245, 245, 0.22);
+  --dot-running: rgba(96, 165, 250, 0.8);
+  --dot-waiting: rgba(245, 179, 86, 0.82);
+  --dot-done: rgba(115, 214, 151, 0.75);
+  --dot-error: rgba(248, 113, 113, 0.8);
 
   /* Cursor Dark syntax & diff colors */
   --syn-kw: #c586c0;
