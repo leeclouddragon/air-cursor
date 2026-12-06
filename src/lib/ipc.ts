@@ -36,16 +36,35 @@ export const ipc = {
   async createTask(
     project_dir: string,
     cli_type: CliType,
-    title?: string
+    title?: string,
+    config?: { model?: string | null; effort?: string | null; fast_mode?: boolean }
   ): Promise<TaskSummary> {
     if (isTauriRuntime()) {
       return tauriInvoke<TaskSummary>('create_task', {
         project_dir,
         cli_type,
         title: title ?? null,
+        model: config?.model ?? null,
+        effort: config?.effort ?? null,
+        fast_mode: config?.fast_mode ?? false,
       });
     }
-    return mockEngine.createTask(project_dir, cli_type, title);
+    return mockEngine.createTask(project_dir, cli_type, title, config);
+  },
+
+  async updateTaskConfig(
+    task_id: string,
+    config: { model?: string | null; effort?: string | null; fast_mode?: boolean }
+  ): Promise<TaskSummary> {
+    if (isTauriRuntime()) {
+      return tauriInvoke<TaskSummary>('update_task_config', {
+        task_id,
+        model: config.model ?? null,
+        effort: config.effort ?? null,
+        fast_mode: config.fast_mode ?? false,
+      });
+    }
+    return mockEngine.updateTaskConfig(task_id, config);
   },
 
   async renameTask(task_id: string, title: string): Promise<TaskSummary> {

@@ -18,14 +18,34 @@ const CLI_CATALOG: CliInfo[] = [
     version: '0.172.0',
     available: true,
     baseline_cli_mb: 40.4,
+    default_model: 'gpt-6.2-astra',
+    default_effort: 'xhigh',
+    supports_fast: true,
+    models: [
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default_effort: 'xhigh' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default_effort: 'high' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default_effort: 'high' },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium' },
+      { id: 'gpt-6-astra', label: 'GPT-6-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'medium' },
+    ],
   },
   {
     cli_type: 'agy',
     label: 'Agy CLI',
     binary_path: '/Users/liyunlong/.local/bin/agy',
-    version: '1.5.21',
+    version: '1.5.25',
     available: true,
     baseline_cli_mb: 76.0,
+    default_model: 'gemini-4-neon',
+    default_effort: 'high',
+    supports_fast: false,
+    models: [
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], default_effort: 'high' },
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'], default_effort: 'high' },
+      { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'], default_effort: 'high' },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'], default_effort: 'high' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'], default_effort: 'high' },
+    ],
   },
   {
     cli_type: 'claude',
@@ -34,6 +54,14 @@ const CLI_CATALOG: CliInfo[] = [
     version: '2.1.314',
     available: true,
     baseline_cli_mb: 103.0,
+    default_model: 'opus',
+    default_effort: 'high',
+    supports_fast: false,
+    models: [
+      { id: 'opus', label: 'Claude Opus', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'high' },
+      { id: 'sonnet', label: 'Claude Sonnet', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'high' },
+      { id: 'haiku', label: 'Claude Haiku', efforts: ['low', 'medium', 'high'], default_effort: 'medium' },
+    ],
   },
   {
     cli_type: 'grok_build',
@@ -42,6 +70,8 @@ const CLI_CATALOG: CliInfo[] = [
     version: null,
     available: false,
     baseline_cli_mb: 120.0,
+    models: [],
+    supports_fast: false,
   },
 ];
 
@@ -67,6 +97,9 @@ function seed() {
     can_rollback: true,
     preview_url: 'http://localhost:5173',
     last_summary: 'Aligned 3-column pricing grid spacing and fixed mobile button wrapping.',
+    model: 'gpt-6.2-astra',
+    effort: 'xhigh',
+    fast_mode: false,
   };
   const t2: TaskSummary = {
     task_id: 'task-2',
@@ -78,6 +111,9 @@ function seed() {
     can_rollback: true,
     preview_url: null,
     last_summary: 'Added UTF-8 BOM prefix; waiting for permission to run export tests.',
+    model: 'opus',
+    effort: 'high',
+    fast_mode: false,
   };
 
   const t3: TaskSummary = {
@@ -90,6 +126,9 @@ function seed() {
     can_rollback: false,
     preview_url: null,
     last_summary: 'Checking hero SVG dimensions and dark-mode contrast tokens.',
+    model: 'gemini-4-neon',
+    effort: 'high',
+    fast_mode: false,
   };
 
   tasks.set(t1.task_id, t1);
@@ -238,13 +277,15 @@ export const mockEngine = {
   async createTask(
     project_dir: string,
     cli_type: CliType,
-    title?: string
+    title?: string,
+    config?: { model?: string | null; effort?: string | null; fast_mode?: boolean }
   ): Promise<TaskSummary> {
     const id = `task-${Date.now().toString(36)}`;
-    const folder = project_dir.split('/').filter(Boolean).pop() || '新项目';
+    const folder = project_dir.split('/').filter(Boolean).pop() || 'project';
+    const cli = CLI_CATALOG.find((c) => c.cli_type === cli_type);
     const summary: TaskSummary = {
       task_id: id,
-      title: title?.trim() || `${folder} 任务`,
+      title: title?.trim() || `${folder} Task`,
       project_dir: project_dir.trim() || '~/Projects/app',
       cli_type,
       status: 'idle',
@@ -252,11 +293,30 @@ export const mockEngine = {
       can_rollback: false,
       preview_url: null,
       last_summary: null,
+      model: config?.model ?? cli?.default_model ?? null,
+      effort: config?.effort ?? cli?.default_effort ?? null,
+      fast_mode: config?.fast_mode ?? false,
     };
     if (!title?.trim()) unnamedTasks.add(id);
     tasks.set(id, summary);
     messages.set(id, []);
     return summary;
+  },
+
+  async updateTaskConfig(
+    task_id: string,
+    config: { model?: string | null; effort?: string | null; fast_mode?: boolean }
+  ): Promise<TaskSummary> {
+    const existing = tasks.get(task_id);
+    if (!existing) throw new Error('Task not found');
+    const updated: TaskSummary = {
+      ...existing,
+      model: config.model ?? existing.model ?? null,
+      effort: config.effort ?? existing.effort ?? null,
+      fast_mode: config.fast_mode ?? existing.fast_mode ?? false,
+    };
+    tasks.set(task_id, updated);
+    return updated;
   },
 
   async renameTask(task_id: string, title: string): Promise<TaskSummary> {

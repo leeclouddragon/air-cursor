@@ -20,9 +20,17 @@
   const SIDEBAR_STORAGE_KEY = 'aircursor-sidebar-collapsed';
   const LAST_TASK_STORAGE_KEY = 'aircursor-last-task';
   const LAST_CLI_STORAGE_KEY = 'aircursor-last-cli';
+  const CLI_CONFIGS_STORAGE_KEY = 'aircursor-cli-configs-v1';
   const ZOOM_STORAGE_KEY = 'aircursor-zoom';
 
   type Theme = 'light' | 'dark';
+  type ConfigMenuPage = 'root' | 'model' | 'effort' | 'agent';
+
+  interface CliRuntimePrefs {
+    model?: string;
+    effort?: string;
+    fast_mode?: boolean;
+  }
 
   interface PaletteItem {
     id: string;
@@ -46,6 +54,8 @@
   let showMetricsPopover = $state(false);
   let showMoreMenu = $state(false);
   let showCliMenu = $state(false);
+  let configMenuPage = $state<ConfigMenuPage>('root');
+  let cliPrefs = $state<Record<string, CliRuntimePrefs>>({});
 
   let clis = $state<CliInfo[]>([]);
   let repos = $state<string[]>([]);
@@ -222,6 +232,67 @@
   const activeCliInfo = $derived(
     clis.find((c) => c.cli_type === currentCliType) ?? null
   );
+
+  const activeCliModels = $derived(activeCliInfo?.models ?? []);
+
+  const currentModelId = $derived.by(() => {
+    const explicit = activeTask?.model ?? cliPrefs[currentCliType]?.model;
+    if (explicit) return explicit;
+    return activeCliInfo?.default_model ?? activeCliModels[0]?.id ?? null;
+  });
+
+  const currentModelObj = $derived(
+    activeCliModels.find((m) => m.id === currentModelId) ?? null
+  );
+
+  const currentModelLabel = $derived(
+    currentModelObj?.label ??
+      currentModelId ??
+      activeCliInfo?.label ??
+      cliLabel(currentCliType)
+  );
+
+  const activeModelEfforts = $derived(currentModelObj?.efforts ?? []);
+
+  const currentEffort = $derived.by(() => {
+    const explicit = activeTask?.effort ?? cliPrefs[currentCliType]?.effort;
+    if (explicit && (activeModelEfforts.length === 0 || activeModelEfforts.includes(explicit))) {
+      return explicit;
+    }
+    return (
+      currentModelObj?.default_effort ??
+      activeCliInfo?.default_effort ??
+      activeModelEfforts[0] ??
+      null
+    );
+  });
+
+  const currentFastMode = $derived(
+    Boolean(
+      activeCliInfo?.supports_fast &&
+        (activeTask ? activeTask.fast_mode : cliPrefs[currentCliType]?.fast_mode)
+    )
+  );
+
+  function formatEffort(eff: string | null): string {
+    if (!eff) return i18n.t.popDefault;
+    switch (eff.toLowerCase()) {
+      case 'low':
+        return 'Low';
+      case 'medium':
+        return 'Medium';
+      case 'high':
+        return 'High';
+      case 'xhigh':
+        return 'XHigh';
+      case 'max':
+        return 'Max';
+      case 'ultra':
+        return 'Ultra';
+      default:
+        return eff;
+    }
+  }
 
   const canGoBack = $derived(navIndex > 0);
   const canGoForward = $derived(
@@ -547,6 +618,11 @@
       if (savedZoom >= 0.85 && savedZoom <= 1.25) {
         uiZoom = savedZoom;
       }
+      const savedPrefs = localStorage.getItem(CLI_CONFIGS_STORAGE_KEY);
+      if (savedPrefs) {
+        const parsed = JSON.parse(savedPrefs);
+        if (parsed && typeof parsed === 'object') cliPrefs = parsed;
+      }
     } catch {
       // ignore
     }
@@ -613,7 +689,10 @@
   });
 
   function handleWindowClick() {
-    if (showCliMenu) showCliMenu = false;
+    if (showCliMenu) {
+      showCliMenu = false;
+      configMenuPage = 'root';
+    }
     if (showMoreMenu) showMoreMenu = false;
     if (showMetricsPopover) showMetricsPopover = false;
   }
@@ -853,8 +932,69 @@
     }
   }
 
+  function saveCliPrefs(cliType: CliType, patch: CliRuntimePrefs) {
+    const next = {
+      ...cliPrefs,
+      [cliType]: { ...(cliPrefs[cliType] ?? {}), ...patch },
+    };
+    cliPrefs = next;
+    try {
+      localStorage.setItem(CLI_CONFIGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  async function applyModelConfig(patch: {
+    model?: string | null;
+    effort?: string | null;
+    fast_mode?: boolean;
+  }) {
+    const nextModel =
+      patch.model !== undefined ? patch.model : currentModelId;
+    const targetModelObj =
+      activeCliModels.find((m) => m.id === nextModel) ?? null;
+    let nextEffort =
+      patch.effort !== undefined ? patch.effort : currentEffort;
+    if (
+      targetModelObj &&
+      targetModelObj.efforts.length > 0 &&
+      (!nextEffort || !targetModelObj.efforts.includes(nextEffort))
+    ) {
+      nextEffort = targetModelObj.default_effort || targetModelObj.efforts[0];
+    }
+    const nextFast =
+      patch.fast_mode !== undefined ? patch.fast_mode : currentFastMode;
+
+    saveCliPrefs(currentCliType, {
+      model: nextModel ?? undefined,
+      effort: nextEffort ?? undefined,
+      fast_mode: nextFast,
+    });
+
+    if (activeTask) {
+      const targetId = activeTask.task_id;
+      tasks = tasks.map((t) =>
+        t.task_id === targetId
+          ? { ...t, model: nextModel, effort: nextEffort, fast_mode: nextFast }
+          : t
+      );
+      try {
+        const updated = await ipc.updateTaskConfig(targetId, {
+          model: nextModel,
+          effort: nextEffort,
+          fast_mode: nextFast,
+        });
+        tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
+      } catch (err) {
+        showError(err, i18n.t.errUpdateConfig);
+      }
+    }
+  }
+
   function handleSelectCli(cliType: CliType) {
     showCliMenu = false;
+    configMenuPage = 'root';
     selectedCli = cliType;
     if (activeTask && activeTask.cli_type !== cliType) {
       startDraft(activeTask.project_dir, cliType);
@@ -928,7 +1068,13 @@
           clis.find((c) => c.cli_type === selectedCli && c.available)?.cli_type ??
           clis.find((c) => c.available)?.cli_type ??
           selectedCli;
-        const created = await ipc.createTask(dir!, cliChoice);
+        const choiceInfo = clis.find((c) => c.cli_type === cliChoice);
+        const choicePrefs = cliPrefs[cliChoice] ?? {};
+        const created = await ipc.createTask(dir!, cliChoice, undefined, {
+          model: choicePrefs.model ?? choiceInfo?.default_model ?? null,
+          effort: choicePrefs.effort ?? choiceInfo?.default_effort ?? null,
+          fast_mode: Boolean(choiceInfo?.supports_fast && choicePrefs.fast_mode),
+        });
         tasks = [created, ...tasks];
         activeTaskId = created.task_id;
         targetTask = created;
@@ -1976,17 +2122,31 @@
             <div class="pill-right">
               <div class="cli-select-wrap">
                 <button
-                  class="cli-select-btn"
+                  class="cli-select-btn {showCliMenu ? 'is-open' : ''}"
                   title={activeTask
                     ? i18n.t.switchEngineNewTask
                     : i18n.t.switchEngineDraft}
                   onclick={(e) => {
                     e.stopPropagation();
-                    showCliMenu = !showCliMenu;
+                    if (showCliMenu) {
+                      showCliMenu = false;
+                      configMenuPage = 'root';
+                    } else {
+                      configMenuPage = 'root';
+                      showCliMenu = true;
+                    }
                   }}
                 >
                   <CliIcon type={currentCliType} size={14} />
-                  <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
+                  <span class="cli-btn-model">{currentModelLabel}</span>
+                  {#if currentEffort}
+                    <span class="cli-btn-effort">{formatEffort(currentEffort)}</span>
+                  {/if}
+                  {#if currentFastMode}
+                    <svg class="cli-btn-fast" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-label={i18n.t.popFast}>
+                      <path d="M6.8 1L2.2 6.8h3.2L4.9 11l4.9-6H6.5L6.8 1z" />
+                    </svg>
+                  {/if}
                   <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
                     <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
                   </svg>
@@ -1994,27 +2154,150 @@
 
                 {#if showCliMenu}
                   <div
-                    class="cli-menu"
+                    class="cfg-popover"
                     role="menu"
                     tabindex="-1"
                     onclick={(e) => e.stopPropagation()}
-                    onkeydown={(e) => e.key === 'Escape' && (showCliMenu = false)}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        showCliMenu = false;
+                        configMenuPage = 'root';
+                      }
+                    }}
                   >
-                    {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
+                    {#if configMenuPage === 'root'}
+                      {#if activeCliInfo?.supports_fast}
+                        <button
+                          class="cfg-row"
+                          role="switch"
+                          aria-checked={currentFastMode}
+                          onclick={() => applyModelConfig({ fast_mode: !currentFastMode })}
+                        >
+                          <span class="cfg-label">{i18n.t.popFast}</span>
+                          <span class="toggle-track {currentFastMode ? 'is-on' : ''}">
+                            <span class="toggle-knob"></span>
+                          </span>
+                        </button>
+                      {/if}
+
+                      {#if activeModelEfforts.length > 0}
+                        <button
+                          class="cfg-row"
+                          onclick={() => (configMenuPage = 'effort')}
+                        >
+                          <span class="cfg-label">{i18n.t.popEffort}</span>
+                          <span class="cfg-val">
+                            <span>{formatEffort(currentEffort)}</span>
+                            <span class="cfg-chev">›</span>
+                          </span>
+                        </button>
+                      {/if}
+
+                      {#if activeCliModels.length > 0}
+                        <button
+                          class="cfg-row"
+                          onclick={() => (configMenuPage = 'model')}
+                        >
+                          <span class="cfg-label">{i18n.t.popModel}</span>
+                          <span class="cfg-val">
+                            <span class="cfg-val-text">{currentModelLabel}</span>
+                            <span class="cfg-chev">›</span>
+                          </span>
+                        </button>
+                      {/if}
+
+                      <div class="cfg-divider"></div>
+
                       <button
-                        class="cli-menu-item {currentCliType === c.cli_type ? 'selected' : ''}"
-                        disabled={!c.available}
-                        onclick={() => handleSelectCli(c.cli_type)}
+                        class="cfg-row"
+                        onclick={() => (configMenuPage = 'agent')}
                       >
-                        <span class="cli-menu-left">
-                          <CliIcon type={c.cli_type} size={14} />
-                          <span>{c.label}</span>
-                        </span>
-                        <span class="mono cli-mb">
-                          {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
+                        <span class="cfg-label">{i18n.t.popAgent}</span>
+                        <span class="cfg-val">
+                          <CliIcon type={currentCliType} size={13} />
+                          <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
+                          <span class="cfg-chev">›</span>
                         </span>
                       </button>
-                    {/each}
+                    {:else if configMenuPage === 'model'}
+                      <button
+                        class="cfg-back"
+                        onclick={() => (configMenuPage = 'root')}
+                      >
+                        <span class="cfg-chev-back">‹</span>
+                        <span>{i18n.t.popModel}</span>
+                      </button>
+                      <div class="cfg-sublist">
+                        {#each activeCliModels as m (m.id)}
+                          <button
+                            class="cfg-opt {currentModelId === m.id ? 'selected' : ''}"
+                            onclick={() => {
+                              applyModelConfig({ model: m.id });
+                              configMenuPage = 'root';
+                            }}
+                          >
+                            <span class="cfg-opt-label">{m.label}</span>
+                            {#if currentModelId === m.id}
+                              <span class="cfg-check">✓</span>
+                            {/if}
+                          </button>
+                        {/each}
+                      </div>
+                    {:else if configMenuPage === 'effort'}
+                      <button
+                        class="cfg-back"
+                        onclick={() => (configMenuPage = 'root')}
+                      >
+                        <span class="cfg-chev-back">‹</span>
+                        <span>{i18n.t.popEffort}</span>
+                      </button>
+                      <div class="cfg-sublist">
+                        {#each activeModelEfforts as eff (eff)}
+                          <button
+                            class="cfg-opt {currentEffort === eff ? 'selected' : ''}"
+                            onclick={() => {
+                              applyModelConfig({ effort: eff });
+                              configMenuPage = 'root';
+                            }}
+                          >
+                            <span class="cfg-opt-label">{formatEffort(eff)}</span>
+                            {#if currentEffort === eff}
+                              <span class="cfg-check">✓</span>
+                            {/if}
+                          </button>
+                        {/each}
+                      </div>
+                    {:else if configMenuPage === 'agent'}
+                      <button
+                        class="cfg-back"
+                        onclick={() => (configMenuPage = 'root')}
+                      >
+                        <span class="cfg-chev-back">‹</span>
+                        <span>{i18n.t.popAgent}</span>
+                      </button>
+                      <div class="cfg-sublist">
+                        {#each clis.filter((c) => c.cli_type !== 'grok_build') as c (c.cli_type)}
+                          <button
+                            class="cfg-opt {currentCliType === c.cli_type ? 'selected' : ''}"
+                            disabled={!c.available}
+                            onclick={() => handleSelectCli(c.cli_type)}
+                          >
+                            <span class="cli-menu-left">
+                              <CliIcon type={c.cli_type} size={14} />
+                              <span>{c.label}</span>
+                            </span>
+                            <span class="cfg-agent-right">
+                              <span class="mono cli-mb">
+                                {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
+                              </span>
+                              {#if currentCliType === c.cli_type}
+                                <span class="cfg-check">✓</span>
+                              {/if}
+                            </span>
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/if}
               </div>
@@ -3082,64 +3365,216 @@
   }
 
   .cli-select-btn {
-    height: 26px;
-    padding: 0 8px;
+    height: 28px;
+    padding: 0 9px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-size: var(--fs-sm);
-    color: var(--text-secondary);
+    color: var(--text-primary);
     white-space: nowrap;
   }
 
-  .cli-select-btn:hover {
+  .cli-select-btn:hover,
+  .cli-select-btn.is-open {
     background: var(--bg-surface-hover);
+  }
+
+  .cli-btn-model {
+    font-weight: 480;
     color: var(--text-primary);
   }
 
-  .cli-menu {
+  .cli-btn-effort {
+    color: var(--text-muted);
+    font-weight: 420;
+  }
+
+  .cli-btn-fast {
+    color: var(--amber);
+    flex-shrink: 0;
+  }
+
+  /* Cursor-style Unified Model / Effort / Fast / Agent Popover */
+  .cfg-popover {
     position: absolute;
     right: 0;
-    bottom: 34px;
-    min-width: 184px;
-    padding: 4px;
-    border-radius: var(--radius-lg);
+    bottom: 36px;
+    width: 248px;
+    padding: 6px;
+    border-radius: 14px;
     border: 1px solid var(--border-strong);
     background: var(--bg-composer);
     box-shadow: var(--float-shadow);
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     z-index: 40;
   }
 
-  .cli-menu-item {
+  .cfg-row {
     width: 100%;
-    padding: 6px 9px;
-    border-radius: var(--radius-sm);
+    height: 33px;
+    padding: 0 9px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     font-size: var(--fs-sm);
     color: var(--text-primary);
     text-align: left;
+  }
+
+  .cfg-row:hover {
+    background: var(--bg-surface-hover);
+  }
+
+  .cfg-label {
+    font-weight: 450;
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .cfg-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-muted);
+    min-width: 0;
+  }
+
+  .cfg-val-text {
+    max-width: 132px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cfg-chev {
+    font-size: 14px;
+    line-height: 1;
+    color: var(--text-faint);
+  }
+
+  .cfg-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 6px;
+  }
+
+  .toggle-track {
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--bg-active);
+    border: 1px solid var(--border-strong);
+    padding: 1px;
+    display: inline-flex;
+    align-items: center;
+    transition: background 120ms ease;
+    flex-shrink: 0;
+  }
+
+  .toggle-track.is-on {
+    background: var(--text-primary);
+    border-color: var(--text-primary);
+  }
+
+  .toggle-knob {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--bg-composer);
+    transform: translateX(0);
+    transition: transform 120ms ease;
+  }
+
+  .toggle-track.is-on .toggle-knob {
+    transform: translateX(13px);
+  }
+
+  .cfg-back {
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    margin-bottom: 2px;
+    border-radius: 7px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    color: var(--text-muted);
+    text-align: left;
+  }
+
+  .cfg-back:hover {
+    color: var(--text-primary);
+    background: var(--bg-surface-hover);
+  }
+
+  .cfg-chev-back {
+    font-size: 15px;
+    line-height: 1;
+  }
+
+  .cfg-sublist {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 230px;
+    overflow-y: auto;
+  }
+
+  .cfg-opt {
+    width: 100%;
+    height: 31px;
+    padding: 0 9px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--fs-sm);
+    color: var(--text-primary);
+    text-align: left;
+  }
+
+  .cfg-opt:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
+
+  .cfg-opt.selected {
+    background: var(--bg-active);
+    font-weight: 500;
+  }
+
+  .cfg-opt-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cfg-agent-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .cfg-check {
+    font-size: 12px;
+    color: var(--text-primary);
+    flex-shrink: 0;
   }
 
   .cli-menu-left {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-  }
-
-  .cli-menu-item:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
-  }
-
-  .cli-menu-item.selected {
-    background: var(--bg-active);
-    font-weight: 500;
   }
 
   .cli-mb {

@@ -21,6 +21,14 @@ pub enum TaskStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub default_effort: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CliInfo {
     pub cli_type: CliType,
     pub label: String,
@@ -28,6 +36,14 @@ pub struct CliInfo {
     pub version: Option<String>,
     pub available: bool,
     pub baseline_cli_mb: f64,
+    #[serde(default)]
+    pub models: Vec<ModelOption>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
+    #[serde(default)]
+    pub supports_fast: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +57,12 @@ pub struct TaskSummary {
     pub can_rollback: bool,
     pub preview_url: Option<String>,
     pub last_summary: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub fast_mode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

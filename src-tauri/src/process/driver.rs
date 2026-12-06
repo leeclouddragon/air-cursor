@@ -127,6 +127,29 @@ impl Driver {
     pub fn title_changed(&mut self, title: String) {
         self.emit(TaskStreamPayload::TaskTitleChanged { title });
     }
+    pub async fn apply_config(&mut self, task: TaskSummary) -> Result<()> {
+        let model_changed =
+            self.task.model != task.model || self.task.effort != task.effort;
+        self.task = task;
+        if self.kind == CliType::Agy && model_changed && !self.session.is_empty() {
+            if let Some(base) = self.task.model.as_deref().filter(|s| !s.is_empty()) {
+                let resolved =
+                    super::resolve_agy_model_id(base, self.task.effort.as_deref());
+                let _ = self
+                    .write(json!({
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "session/set_model",
+                        "params": {
+                            "sessionId": self.session,
+                            "modelId": resolved,
+                        }
+                    }))
+                    .await;
+            }
+        }
+        Ok(())
+    }
     fn status(&mut self, status: TaskStatus) {
         self.task.status = status;
         self.emit(TaskStreamPayload::TaskStatusChanged {
@@ -207,7 +230,20 @@ impl Driver {
         }
         match self.kind {
             CliType::Codex => {
-                json!({"id":3,"method":"turn/start","params":{"threadId":self.session,"summary":"auto","input":[{"type":"text","text":prompt}]}})
+                let mut params = json!({
+                    "threadId": self.session,
+                    "summary": "auto",
+                    "input": [{"type": "text", "text": prompt}]
+                });
+                if let Some(obj) = params.as_object_mut() {
+                    if let Some(m) = self.task.model.as_deref().filter(|s| !s.is_empty()) {
+                        obj.insert("model".into(), json!(m));
+                    }
+                    if let Some(e) = self.task.effort.as_deref().filter(|s| !s.is_empty()) {
+                        obj.insert("effort".into(), json!(e));
+                    }
+                }
+                json!({"id": 3, "method": "turn/start", "params": params})
             }
             CliType::Agy => {
                 json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":prompt}]}})
@@ -513,8 +549,24 @@ impl Driver {
                     if self.session.is_empty() {
                         return Err("CLI returned no session identifier".into());
                     }
+                    if self.kind == CliType::Agy {
+                        if let Some(base) = self.task.model.as_deref().filter(|s| !s.is_empty()) {
+                            let resolved =
+                                super::resolve_agy_model_id(base, self.task.effort.as_deref());
+                            self.replies.push(json!({
+                                "jsonrpc": "2.0",
+                                "id": 4,
+                                "method": "session/set_model",
+                                "params": {
+                                    "sessionId": self.session,
+                                    "modelId": resolved,
+                                }
+                            }));
+                        }
+                    }
                     self.initialized();
                 }
+                Some("4") => {}
                 Some("3") if self.kind == CliType::Agy => self.complete(None)?,
                 Some("3") if self.turn.is_some() => {
                     let r: Rpc = parse(f.result)?;

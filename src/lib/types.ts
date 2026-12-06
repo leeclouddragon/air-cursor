@@ -5,6 +5,13 @@ export type CliType = 'codex' | 'claude' | 'agy' | 'grok_build';
 
 export type TaskStatus = 'running' | 'waiting_approval' | 'idle' | 'error';
 
+export interface ModelOption {
+  id: string;
+  label: string;
+  efforts: string[];
+  default_effort: string;
+}
+
 export interface CliInfo {
   cli_type: CliType;
   label: string;
@@ -12,6 +19,10 @@ export interface CliInfo {
   version: string | null;
   available: boolean;
   baseline_cli_mb: number; // Reference single-CLI footprint in MB
+  models?: ModelOption[];
+  default_model?: string | null;
+  default_effort?: string | null;
+  supports_fast?: boolean;
 }
 
 export interface TaskSummary {
@@ -24,6 +35,9 @@ export interface TaskSummary {
   can_rollback: boolean;
   preview_url: string | null;
   last_summary: string | null;
+  model?: string | null;
+  effort?: string | null;
+  fast_mode?: boolean;
 }
 
 export interface ToolActivityCard {

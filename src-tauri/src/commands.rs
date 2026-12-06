@@ -35,10 +35,34 @@ pub async fn create_task(
     project_dir: String,
     cli_type: CliType,
     title: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    fast_mode: Option<bool>,
 ) -> Result<TaskSummary, String> {
     state
         .sessions
-        .create_task(project_dir, cli_type, title)
+        .create_task_with_config(
+            project_dir,
+            cli_type,
+            title,
+            model,
+            effort,
+            fast_mode.unwrap_or(false),
+        )
+        .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn update_task_config(
+    state: State<'_, AppState>,
+    task_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    fast_mode: Option<bool>,
+) -> Result<TaskSummary, String> {
+    state
+        .sessions
+        .update_task_config(&task_id, model, effort, fast_mode.unwrap_or(false))
         .await
 }
 

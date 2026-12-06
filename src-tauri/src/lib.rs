@@ -43,6 +43,7 @@ pub fn run() {
             commands::detect_clis,
             commands::list_tasks,
             commands::create_task,
+            commands::update_task_config,
             commands::close_task,
             commands::rename_task,
             commands::open_local_path,

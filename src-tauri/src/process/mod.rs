@@ -11,7 +11,7 @@ use std::{
     process::Stdio,
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -215,6 +215,317 @@ fn binary(name: &str) -> Option<PathBuf> {
         })
 }
 
+fn codex_config_defaults() -> (Option<String>, Option<String>) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return (None, None);
+    };
+    let Ok(text) = fs::read_to_string(PathBuf::from(home).join(".codex/config.toml")) else {
+        return (None, None);
+    };
+    let mut model = None;
+    let mut effort = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('#') || line.starts_with('[') {
+            if line.starts_with('[') {
+                break;
+            }
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+            if val.is_empty() {
+                continue;
+            }
+            if key == "model" {
+                model = Some(val);
+            } else if key == "model_reasoning_effort" {
+                effort = Some(val);
+            }
+        }
+    }
+    (model, effort)
+}
+
+fn codex_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
+    let (cfg_model, cfg_effort) = codex_config_defaults();
+    let mut models: Vec<ModelOption> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        if let Ok(raw) = fs::read_to_string(PathBuf::from(home).join(".codex/models_cache.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let arr = val
+                    .as_array()
+                    .or_else(|| val.get("models").and_then(|v| v.as_array()));
+                if let Some(list) = arr {
+                    for item in list {
+                        let vis = item.get("visibility").and_then(|v| v.as_str()).unwrap_or("list");
+                        if vis != "list" {
+                            continue;
+                        }
+                        let Some(slug) = item.get("slug").or_else(|| item.get("id")).and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let label = item
+                            .get("display_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(slug)
+                            .to_owned();
+                        let mut efforts: Vec<String> = item
+                            .get("supported_reasoning_levels")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|e| {
+                                        e.as_str()
+                                            .or_else(|| e.get("effort").and_then(|x| x.as_str()))
+                                            .map(str::to_owned)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if efforts.is_empty() {
+                            efforts = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
+                        }
+                        let default_effort = item
+                            .get("default_reasoning_level")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "high".into());
+                        models.push(ModelOption {
+                            id: slug.to_owned(),
+                            label,
+                            efforts,
+                            default_effort,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if models.is_empty() {
+        let standard = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
+        models = vec![
+            ModelOption {
+                id: "gpt-5.3-codex".into(),
+                label: "GPT-5.3 Codex".into(),
+                efforts: standard.clone(),
+                default_effort: "high".into(),
+            },
+            ModelOption {
+                id: "gpt-5.2-codex".into(),
+                label: "GPT-5.2 Codex".into(),
+                efforts: standard,
+                default_effort: "high".into(),
+            },
+        ];
+    }
+    if let Some(m) = &cfg_model {
+        if !models.iter().any(|x| &x.id == m) {
+            models.insert(
+                0,
+                ModelOption {
+                    id: m.clone(),
+                    label: m.clone(),
+                    efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                    default_effort: cfg_effort.clone().unwrap_or_else(|| "high".into()),
+                },
+            );
+        }
+    }
+    let default_model = cfg_model.or_else(|| models.first().map(|m| m.id.clone()));
+    let default_effort = cfg_effort.or_else(|| {
+        default_model
+            .as_deref()
+            .and_then(|dm| models.iter().find(|m| m.id == dm))
+            .map(|m| m.default_effort.clone())
+    });
+    (models, default_model, default_effort)
+}
+
+fn claude_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
+    let mut cfg_model: Option<String> = None;
+    if let Some(home) = std::env::var_os("HOME") {
+        if let Ok(raw) = fs::read_to_string(PathBuf::from(home).join(".claude/settings.json")) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                cfg_model = val
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+    }
+    let full_efforts = vec![
+        "low".into(),
+        "medium".into(),
+        "high".into(),
+        "xhigh".into(),
+        "max".into(),
+    ];
+    let mut models = vec![
+        ModelOption {
+            id: "opus".into(),
+            label: "Claude Opus".into(),
+            efforts: full_efforts.clone(),
+            default_effort: "high".into(),
+        },
+        ModelOption {
+            id: "sonnet".into(),
+            label: "Claude Sonnet".into(),
+            efforts: full_efforts.clone(),
+            default_effort: "high".into(),
+        },
+        ModelOption {
+            id: "haiku".into(),
+            label: "Claude Haiku".into(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            default_effort: "medium".into(),
+        },
+    ];
+    if let Some(m) = &cfg_model {
+        if !models.iter().any(|x| &x.id == m) {
+            models.insert(
+                0,
+                ModelOption {
+                    id: m.clone(),
+                    label: m.clone(),
+                    efforts: full_efforts,
+                    default_effort: "high".into(),
+                },
+            );
+        }
+    }
+    let default_model = cfg_model.or_else(|| Some("opus".into()));
+    (models, default_model, Some("high".into()))
+}
+
+fn split_agy_effort(id: &str) -> (&str, Option<&str>) {
+    for suffix in ["xhigh", "high", "medium", "low", "max"] {
+        let tag = format!("-{suffix}");
+        if let Some(base) = id.strip_suffix(&tag) {
+            return (base, Some(suffix));
+        }
+    }
+    (id, None)
+}
+
+fn strip_effort_paren(label: &str) -> String {
+    let trimmed = label.trim();
+    if let Some(idx) = trimmed.rfind(" (") {
+        if trimmed.ends_with(')') {
+            return trimmed[..idx].trim().to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+pub(super) fn resolve_agy_model_id(base: &str, effort: Option<&str>) -> String {
+    if split_agy_effort(base).1.is_some() {
+        return base.to_owned();
+    }
+    let Some(eff) = effort.filter(|s| !s.is_empty()) else {
+        return base.to_owned();
+    };
+    if base.starts_with("gemini-pro-orchestrator") {
+        return base.to_owned();
+    }
+    format!("{base}-{eff}")
+}
+
+fn agy_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String>) {
+    static AGY_CACHE: OnceLock<Vec<ModelOption>> = OnceLock::new();
+    let models = AGY_CACHE
+        .get_or_init(|| {
+            let mut order: Vec<String> = Vec::new();
+            let mut by_base: HashMap<String, (String, Vec<String>)> = HashMap::new();
+            if let Some(bin) = binary("agy") {
+                if let Ok(out) = std::process::Command::new(bin)
+                    .arg("models")
+                    .env("PATH", enriched_path())
+                    .output()
+                {
+                    if out.status.success() {
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        for line in text.lines() {
+                            let Some((raw_id, raw_label)) = line.split_once('\t') else {
+                                continue;
+                            };
+                            let id = raw_id.trim();
+                            if id.is_empty() || id.starts_with("Fetching") {
+                                continue;
+                            }
+                            let (base, eff) = split_agy_effort(id);
+                            let entry = by_base.entry(base.to_owned()).or_insert_with(|| {
+                                order.push(base.to_owned());
+                                (strip_effort_paren(raw_label), Vec::new())
+                            });
+                            if let Some(e) = eff {
+                                if !entry.1.iter().any(|x| x == e) {
+                                    entry.1.push(e.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let rank = |e: &str| match e {
+                "low" => 0,
+                "medium" => 1,
+                "high" => 2,
+                "xhigh" => 3,
+                "max" => 4,
+                _ => 5,
+            };
+            let mut list: Vec<ModelOption> = order
+                .into_iter()
+                .filter_map(|base| {
+                    let (label, mut efforts) = by_base.remove(&base)?;
+                    efforts.sort_by_key(|e| rank(e));
+                    let default_effort = if efforts.iter().any(|e| e == "high") {
+                        "high".into()
+                    } else {
+                        efforts.first().cloned().unwrap_or_default()
+                    };
+                    Some(ModelOption {
+                        id: base,
+                        label,
+                        efforts,
+                        default_effort,
+                    })
+                })
+                .collect();
+            if list.is_empty() {
+                list = vec![
+                    ModelOption {
+                        id: "gemini-4-neon".into(),
+                        label: "Gemini 4 Neon".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                        default_effort: "high".into(),
+                    },
+                    ModelOption {
+                        id: "gemini-4-carbon".into(),
+                        label: "Gemini 4 Carbon".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        default_effort: "high".into(),
+                    },
+                    ModelOption {
+                        id: "claude-opus-5-5".into(),
+                        label: "Claude Opus 5.5".into(),
+                        efforts: vec!["low".into(), "medium".into(), "high".into()],
+                        default_effort: "high".into(),
+                    },
+                ];
+            }
+            list
+        })
+        .clone();
+    let default_model = models.first().map(|m| m.id.clone());
+    let default_effort = models.first().map(|m| m.default_effort.clone());
+    (models, default_model, default_effort)
+}
+
 impl SessionPool {
     pub fn new(tx: mpsc::Sender<TaskEventEnvelope>, db: StorageEngine) -> Self {
         Self {
@@ -227,13 +538,33 @@ impl SessionPool {
         CLIS.iter()
             .map(|&(cli_type, name, label, baseline_cli_mb)| {
                 let path = binary(name);
+                let available = path.is_some() && cli_type != CliType::GrokBuild;
+                let (models, default_model, default_effort, supports_fast) = match cli_type {
+                    CliType::Codex => {
+                        let (m, dm, de) = codex_models_and_defaults();
+                        (m, dm, de, true)
+                    }
+                    CliType::Claude => {
+                        let (m, dm, de) = claude_models_and_defaults();
+                        (m, dm, de, false)
+                    }
+                    CliType::Agy => {
+                        let (m, dm, de) = agy_models_and_defaults();
+                        (m, dm, de, false)
+                    }
+                    CliType::GrokBuild => (vec![], None, None, false),
+                };
                 CliInfo {
                     cli_type,
                     label: label.into(),
-                    available: path.is_some() && cli_type != CliType::GrokBuild,
+                    available,
                     binary_path: path.map(|p| p.to_string_lossy().into_owned()),
                     version: None,
                     baseline_cli_mb,
+                    models,
+                    default_model,
+                    default_effort,
+                    supports_fast,
                 }
             })
             .collect()
@@ -261,6 +592,18 @@ impl SessionPool {
         cli: CliType,
         title: Option<String>,
     ) -> Result<TaskSummary> {
+        self.create_task_with_config(dir, cli, title, None, None, false)
+            .await
+    }
+    pub async fn create_task_with_config(
+        &self,
+        dir: String,
+        cli: CliType,
+        title: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        fast_mode: bool,
+    ) -> Result<TaskSummary> {
         let dir = if let Some(rest) = dir.strip_prefix("~/") {
             PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unset")?).join(rest)
         } else {
@@ -270,9 +613,14 @@ impl SessionPool {
         if !dir.is_dir() {
             return Err("project must be a directory".into());
         }
-        let task = self
-            .db
-            .create_task(dir.to_string_lossy().into_owned(), cli, title)?;
+        let task = self.db.create_task_with_config(
+            dir.to_string_lossy().into_owned(),
+            cli,
+            title,
+            model,
+            effort,
+            fast_mode,
+        )?;
         let slot = self.slot(&task.task_id);
         let mut live = slot.live.lock().await;
         match self.launch(task.clone(), &slot).await {
@@ -286,6 +634,40 @@ impl SessionPool {
                 Err(e)
             }
         }
+    }
+    pub async fn update_task_config(
+        &self,
+        id: &str,
+        model: Option<String>,
+        effort: Option<String>,
+        fast_mode: bool,
+    ) -> Result<TaskSummary> {
+        let updated = self.db.update_task_config(id, model, effort, fast_mode)?;
+        let slot = self.slots.lock().unwrap().get(id).cloned();
+        if let Some(slot) = slot {
+            let mut live = slot.live.lock().await;
+            if let Some(worker) = live.as_ref() {
+                let mut driver = worker.driver.lock().await;
+                let prev_fast = driver.task.fast_mode;
+                let prev_model = driver.task.model.clone();
+                let prev_effort = driver.task.effort.clone();
+                let is_idle = driver.turn.is_none();
+                driver.apply_config(updated.clone()).await?;
+                let needs_respawn = is_idle
+                    && match updated.cli_type {
+                        CliType::Claude => prev_model != updated.model || prev_effort != updated.effort,
+                        CliType::Codex => prev_fast != updated.fast_mode,
+                        _ => false,
+                    };
+                drop(driver);
+                if needs_respawn {
+                    if let Some(old) = live.take() {
+                        old.close().await?;
+                    }
+                }
+            }
+        }
+        Ok(updated)
     }
     async fn launch(&self, task: TaskSummary, slot: &Slot) -> Result<Live> {
         let name = CLIS.iter().find(|c| c.0 == task.cli_type).unwrap().1;
@@ -304,6 +686,15 @@ impl SessionPool {
         match task.cli_type {
             CliType::Codex => {
                 cmd.arg("app-server");
+                if let Some(m) = task.model.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["-c", &format!("model=\"{m}\"")]);
+                }
+                if let Some(e) = task.effort.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["-c", &format!("model_reasoning_effort=\"{e}\"")]);
+                }
+                if task.fast_mode {
+                    cmd.args(["-c", "service_tier=\"fast\""]);
+                }
             }
             CliType::Claude => {
                 cmd.args([
@@ -317,6 +708,12 @@ impl SessionPool {
                     "--permission-prompt-tool",
                     "stdio",
                 ]);
+                if let Some(m) = task.model.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["--model", m]);
+                }
+                if let Some(e) = task.effort.as_deref().filter(|s| !s.is_empty()) {
+                    cmd.args(["--effort", e]);
+                }
                 if let Some(id) = &previous {
                     cmd.args(["--resume", id]);
                 }

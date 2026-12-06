@@ -97,16 +97,25 @@ impl StorageEngine {
         let migration = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        if migration
-            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-            .map_err(err)?
-            == 0
-        {
+        let user_ver: u32 = migration
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(err)?;
+        if user_ver < 1 {
             migration
                 .execute_batch(
                     "ALTER TABLE messages ADD COLUMN thinking TEXT;
                 ALTER TABLE tasks ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;
                 PRAGMA user_version=1;",
+                )
+                .map_err(err)?;
+        }
+        if user_ver < 2 {
+            migration
+                .execute_batch(
+                    "ALTER TABLE tasks ADD COLUMN model TEXT;
+                ALTER TABLE tasks ADD COLUMN effort TEXT;
+                ALTER TABLE tasks ADD COLUMN fast_mode INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version=2;",
                 )
                 .map_err(err)?;
         }
@@ -181,14 +190,14 @@ impl StorageEngine {
 
     pub fn list_tasks(&self, cursor: Option<u64>, limit: usize) -> Result<Vec<TaskSummary>> {
         let db = self.reader.lock().unwrap();
-        let mut sql = db.prepare_cached("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE seq < ? ORDER BY seq DESC LIMIT ?").map_err(err)?;
+        let mut sql = db.prepare_cached("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE seq < ? ORDER BY seq DESC LIMIT ?").map_err(err)?;
         let rows = sql
             .query_map(params![bound(cursor), limit], task_row)
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
     pub fn get_task(&self, id: &str) -> Result<TaskSummary> {
-        self.reader.lock().unwrap().query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE id=?", [id],task_row).map_err(err)
+        self.reader.lock().unwrap().query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [id],task_row).map_err(err)
     }
     pub fn create_task(
         &self,
@@ -196,22 +205,57 @@ impl StorageEngine {
         cli: CliType,
         title: Option<String>,
     ) -> Result<TaskSummary> {
+        self.create_task_with_config(dir, cli, title, None, None, false)
+    }
+    pub fn create_task_with_config(
+        &self,
+        dir: String,
+        cli: CliType,
+        title: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        fast_mode: bool,
+    ) -> Result<TaskSummary> {
+        let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let id = self.write(move |db| {
             let folder = Path::new(&dir).file_name().and_then(|s|s.to_str()).unwrap_or("project");
             let auto_title = title.as_deref().is_none_or(|s|s.trim().is_empty());
             let title = title.map(|s|s.trim().to_owned()).filter(|s|!s.is_empty())
-                .unwrap_or_else(||format!("{folder} 任务"));
+                .unwrap_or_else(||format!("{folder} Task"));
             // Preserve the public task-{hex} format. Its numeric suffix is the
             // stable exclusive cursor, including for tasks created in the same ms.
             db.query_row(
                 "WITH next(n) AS (SELECT max(?, coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)+1))
-                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title)
-                 SELECT n,printf('task-%x',n),?,?,?,?,?,? FROM next RETURNING id",
-                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title],
+                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title,model,effort,fast_mode)
+                 SELECT n,printf('task-%x',n),?,?,?,?,?,?,?,?,? FROM next RETURNING id",
+                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title,model,effort,fast_mode],
                 |row|row.get::<_,String>(0),
             )
         })?;
         self.get_task(&id)
+    }
+    pub fn update_task_config(
+        &self,
+        id: &str,
+        model: Option<String>,
+        effort: Option<String>,
+        fast_mode: bool,
+    ) -> Result<TaskSummary> {
+        let task = id.to_owned();
+        let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self.write(move |db| {
+            db.execute(
+                "UPDATE tasks SET model=?,effort=?,fast_mode=? WHERE id=?",
+                params![model, effort, fast_mode, task],
+            )?;
+            db.query_row(
+                "SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
+                [&task],
+                task_row,
+            )
+        })
     }
     pub fn rename_task(&self, id: &str, title: String) -> Result<TaskSummary> {
         let title = title.trim().to_owned();
@@ -221,7 +265,7 @@ impl StorageEngine {
         let task = id.to_owned();
         self.write(move |db|{
             db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,now_ms(),task])?;
-            db.query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary FROM tasks WHERE id=?", [&task],task_row)
+            db.query_row("SELECT id,title,dir,cli,status,updated,rollback,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [&task],task_row)
         })
     }
     pub fn remove_task(&self, id: &str) -> Result<()> {
@@ -489,6 +533,9 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
         can_rollback: r.get(6)?,
         preview_url: r.get(7)?,
         last_summary: r.get(8)?,
+        model: r.get(9)?,
+        effort: r.get(10)?,
+        fast_mode: r.get::<_, Option<bool>>(11)?.unwrap_or(false),
     })
 }
 
