@@ -12,7 +12,7 @@
 
 ## Quality & Design-System Gates
 Before opening or updating a PR, all of the following must pass with 0 errors:
-- `bun run check` (all 20 `scripts/ui-lint.ts` rules + `tsc --noEmit`)
+- `bun run check` (all `scripts/ui-lint.ts` design-system rules + `tsc --noEmit`)
 - `bun test`
 - `bun run build` (total `dist/assets/*.js` must stay under the 220 KB raw JS CI budget)
 - `cargo test --manifest-path src-tauri/Cargo.toml`
