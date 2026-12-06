@@ -65,7 +65,7 @@
       onkeydown={onKeydown}
     >
       <div class="palette-input-row">
-        <Icon name="search" size={15} class="palette-search-ico" />
+        <Icon name="search" size={16} class="palette-search-ico" />
         <input
           bind:this={inputEl}
           class="palette-input"

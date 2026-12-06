@@ -266,11 +266,15 @@ impl StorageEngine {
             )?;
             if existing == 0 {
                 let mut ins = db.prepare_cached(
-                    "INSERT INTO messages(task,seq,id,role,text,created,thinking) VALUES(?,?,?,?,?,?,?)",
+                    "INSERT INTO messages(task,seq,id,role,text,created,summary,thinking) VALUES(?,?,?,?,?,?,?,?)",
+                )?;
+                let mut ins_tool = db.prepare_cached(
+                    "INSERT OR IGNORE INTO tools(task,msg,id,card) VALUES(?,?,?,?)",
                 )?;
                 for (idx, item) in history.iter().enumerate() {
                     let seq = (idx as u64) + 1;
                     let msg_id = format!("hist-{seq}");
+                    let summary_json = item.turn_summary.as_ref().map(json).transpose()?;
                     ins.execute(params![
                         task_id,
                         seq,
@@ -278,8 +282,19 @@ impl StorageEngine {
                         json(&item.role)?,
                         item.text,
                         item.created_at,
+                        summary_json,
                         item.thinking
                     ])?;
+                    if let Some(tools) = &item.tools {
+                        for tool in tools {
+                            ins_tool.execute(params![
+                                task_id,
+                                msg_id,
+                                tool.tool_id,
+                                json(tool)?
+                            ])?;
+                        }
+                    }
                 }
             }
             Ok(())

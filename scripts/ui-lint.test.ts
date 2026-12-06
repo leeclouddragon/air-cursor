@@ -4,6 +4,7 @@ import {
   lintComposerContentParity,
   lintCssTokensFile,
   lintI18nFile,
+  lintSidebarTitleAlignment,
   lintSvelteFile,
   runUiLint,
 } from './ui-lint';
@@ -89,7 +90,52 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(mismatch[0].rule).toBe('typography/composer-content-parity');
   });
 
-  test('current AirCursor workspace passes all 12 design-system rules with 0 issues', () => {
+  test('enforces left-alignment between sidebar Project names and Session titles', () => {
+    const aligned = lintSidebarTitleAlignment(`
+      <style>
+        .project-rows { display: flex; flex-direction: column; }
+        .project-head { padding: 0 6px 0 10px; gap: 8px; }
+        .session-row { padding: 0 8px 0 10px; gap: 8px; }
+      </style>
+    `);
+    expect(aligned).toEqual([]);
+
+    const misalignedNested = lintSidebarTitleAlignment(`
+      <style>
+        .project-head { padding: 0 6px 0 10px; gap: 8px; }
+        .session-row { padding: 0 8px 0 10px; gap: 8px; }
+        .session-row.is-nested { padding-left: 20px; }
+      </style>
+    `);
+    expect(misalignedNested.length).toBe(1);
+    expect(misalignedNested[0].rule).toBe('layout/sidebar-title-alignment');
+
+    const misalignedContainer = lintSidebarTitleAlignment(`
+      <style>
+        .project-rows { padding-left: 12px; }
+        .project-head { padding: 0 6px 0 10px; gap: 8px; }
+        .session-row { padding: 0 8px 0 10px; gap: 8px; }
+      </style>
+    `);
+    expect(misalignedContainer.length).toBe(1);
+    expect(misalignedContainer[0].rule).toBe('layout/sidebar-title-alignment');
+  });
+
+  test('enforces 3-tier icon sizes (12/14/16) and uniform stroke-width (1.35/1.65)', () => {
+    const badUsage = `<Icon name="search" size={13.5} /><CliIcon type="codex" size={11} />`;
+    const usageIssues = lintSvelteFile('BadIcons.svelte', badUsage);
+    expect(usageIssues.filter((i) => i.rule === 'icons/canonical-size-scale').length).toBe(2);
+
+    const badRegistry = `
+<script>let { size = 15 } = $props();</script>
+<svg><path d="M0 0" stroke-width="1.2" /></svg>
+`;
+    const regIssues = lintSvelteFile('src/lib/Icon.svelte', badRegistry);
+    expect(regIssues.some((i) => i.rule === 'icons/canonical-size-scale')).toBe(true);
+    expect(regIssues.some((i) => i.rule === 'icons/uniform-stroke-width')).toBe(true);
+  });
+
+  test('current AirCursor workspace passes all 15 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });

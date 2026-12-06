@@ -2,7 +2,7 @@
 /**
  * AirCursor UI Design-System Linter (`bun run lint`)
  *
- * Enforces the Codex Desktop 5-step typography & macOS Tahoe UI spec automatically (12 rules):
+ * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (15 rules):
  *  1. typography/no-raw-font-size      — All component font-size values must use canonical `var(--fs-*)`
  *  2. typography/canonical-scale       — Only canonical `--fs-*` / `--lh-*` tokens may be used
  *  3. typography/min-12px-floor        — No `--fs-*` definition below 12px (zero illegible 10/11px text)
@@ -15,6 +15,9 @@
  * 10. a11y/focus-visible-discipline    — Forbid bare `:focus` outlines on interactive controls
  * 11. layout/chrome-axis-alignment     — Verify traffic lights, sidebar chrome & main chrome share y-axis
  * 12. typography/composer-content-parity — Enforce composer input, assistant prose, and user bubble all use `--fs-content`
+ * 13. layout/sidebar-title-alignment   — Enforce left-alignment between sidebar Project names and Session titles
+ * 14. icons/canonical-size-scale       — Lock 3-tier Cursor/Codex icon sizes (12 / 14 / 16px) in CSS & all `<Icon>`/`<CliIcon>`
+ * 15. icons/uniform-stroke-width       — Restrict vector icon strokes in `Icon.svelte` / `CliIcon.svelte` to 1.35 | 1.65
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -44,8 +47,17 @@ export const EXACT_LH_SPEC: Record<string, string> = {
   '--lh-h1': '28px',
 };
 
+export const EXACT_ICON_SPEC: Record<string, string> = {
+  '--icon-xs': '12px',
+  '--icon-sm': '14px',
+  '--icon-md': '16px',
+};
+
 export const CANONICAL_FS_TOKENS = new Set(Object.keys(EXACT_FS_SPEC));
 export const CANONICAL_LH_TOKENS = new Set(Object.keys(EXACT_LH_SPEC));
+export const CANONICAL_ICON_TOKENS = new Set(Object.keys(EXACT_ICON_SPEC));
+export const ALLOWED_ICON_SIZES = new Set([12, 14, 16]);
+export const ALLOWED_ICON_STROKES = new Set(['1.35', '1.65']);
 
 const ALLOWED_WEIGHTS = new Set(['400', '500', '600', 'inherit']);
 const ALLOWED_FONT_FAMILY_VALUES = new Set(['var(--font-sans)', 'var(--font-mono)', 'inherit']);
@@ -149,6 +161,38 @@ export function lintCssTokensFile(file: string, content: string): LintIssue[] {
           line: 1,
           rule: 'typography/exact-token-values',
           message: `Missing canonical line-height token "${token}: ${expected}".`,
+        });
+      }
+    }
+    const seenIcon = new Map<string, string>();
+    for (const m of clean.matchAll(/(--icon-[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      const token = m[1];
+      const val = m[2].trim();
+      const line = lineOfOffset(clean, m.index ?? 0);
+      seenIcon.set(token, val);
+      if (!CANONICAL_ICON_TOKENS.has(token)) {
+        issues.push({
+          file,
+          line,
+          rule: 'icons/canonical-size-scale',
+          message: `Non-canonical icon token "${token}" defined in ${file}. Allowed: ${[...CANONICAL_ICON_TOKENS].join(', ')}.`,
+        });
+      } else if (EXACT_ICON_SPEC[token] !== val) {
+        issues.push({
+          file,
+          line,
+          rule: 'icons/canonical-size-scale',
+          message: `Icon token "${token}" must be "${EXACT_ICON_SPEC[token]}" (Cursor/Codex 3-tier spec), got "${val}".`,
+        });
+      }
+    }
+    for (const [token, expected] of Object.entries(EXACT_ICON_SPEC)) {
+      if (!seenIcon.has(token)) {
+        issues.push({
+          file,
+          line: 1,
+          rule: 'icons/canonical-size-scale',
+          message: `Missing canonical icon token "${token}: ${expected}".`,
         });
       }
     }
@@ -355,6 +399,43 @@ export function lintSvelteFile(file: string, content: string): LintIssue[] {
     });
   }
 
+  // Rule 14: enforce canonical 3-tier Cursor/Codex icon sizes (12 / 14 / 16px) on every <Icon> and <CliIcon>
+  for (const m of templateOnly.matchAll(/<(?:Icon|CliIcon)\b[^>]*\bsize=\{\s*([0-9.]+)\s*\}/g)) {
+    const sizeVal = Number(m[1]);
+    if (!ALLOWED_ICON_SIZES.has(sizeVal)) {
+      const line = lineOfOffset(content, m.index ?? 0);
+      issues.push({
+        file,
+        line,
+        rule: 'icons/canonical-size-scale',
+        message: `Disallowed icon size={${m[1]}}. Use canonical 3-tier scale: 12, 14, or 16.`,
+      });
+    }
+  }
+
+  // Rules 14 & 15 (icon registries): lock default size & stroke-width in Icon.svelte / CliIcon.svelte
+  if (file.endsWith('Icon.svelte')) {
+    const defMatch = content.match(/\bsize\s*=\s*([0-9.]+)/);
+    if (defMatch && !ALLOWED_ICON_SIZES.has(Number(defMatch[1]))) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, defMatch.index ?? 0),
+        rule: 'icons/canonical-size-scale',
+        message: `Icon registry default size=${defMatch[1]} must be 12, 14, or 16.`,
+      });
+    }
+    for (const m of templateOnly.matchAll(/\bstroke-width="([^"]+)"/g)) {
+      if (!ALLOWED_ICON_STROKES.has(m[1])) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, m.index ?? 0),
+          rule: 'icons/uniform-stroke-width',
+          message: `Disallowed icon stroke-width="${m[1]}". Use uniform 1.35 (outline) or 1.65 (emphasis).`,
+        });
+      }
+    }
+  }
+
   return issues;
 }
 
@@ -499,6 +580,97 @@ export function lintComposerContentParity(
   return issues;
 }
 
+function parsePxToken(val: string): number | null {
+  const trimmed = val.trim();
+  if (trimmed === '0') return 0;
+  const m = trimmed.match(/^(-?\d+(?:\.\d+)?)px$/i);
+  return m ? Number(m[1]) : null;
+}
+
+function parseBoxLeftPx(body: string, prop: 'padding' | 'margin'): number | null {
+  let left: number | null = null;
+  for (const m of body.matchAll(new RegExp(`\\b(${prop}|${prop}-left)\\s*:\\s*([^;}\\n]+)`, 'gi'))) {
+    const name = m[1].toLowerCase();
+    const raw = m[2].trim();
+    if (name === `${prop}-left`) {
+      const px = parsePxToken(raw);
+      if (px !== null) left = px;
+    } else {
+      const parts = raw.split(/\s+/);
+      const token = parts.length === 1 ? parts[0] : parts.length === 4 ? parts[3] : parts[1];
+      const px = token ? parsePxToken(token) : null;
+      if (px !== null) left = px;
+    }
+  }
+  return left;
+}
+
+function parseGapPx(body: string): number | null {
+  const m = body.match(/\b(?:column-)?gap\s*:\s*([^;}\n]+)/i);
+  if (!m) return null;
+  const parts = m[1].trim().split(/\s+/);
+  return parsePxToken(parts[parts.length - 1]);
+}
+
+/** Rule 13: Sidebar Project names and Session titles (both under Projects and standalone) must share the exact same left x-axis. */
+export function lintSidebarTitleAlignment(sidebarText: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const styleMatch = sidebarText.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i);
+  const css = stripCssComments(styleMatch ? styleMatch[1] : sidebarText);
+
+  const projectHead = css.match(/(?:^|[\s}])\.project-head\s*\{([^}]+)\}/);
+  const sessionRow = css.match(/(?:^|[\s}])\.session-row\s*\{([^}]+)\}/);
+  if (!projectHead || !sessionRow) {
+    issues.push({
+      file: 'src/lib/Sidebar.svelte',
+      line: 1,
+      rule: 'layout/sidebar-title-alignment',
+      message: 'Missing ".project-head" or ".session-row" rule required for sidebar title left-alignment check.',
+    });
+    return issues;
+  }
+
+  const projectPadLeft = parseBoxLeftPx(projectHead[1], 'padding') ?? 0;
+  const projectMarginLeft = parseBoxLeftPx(projectHead[1], 'margin') ?? 0;
+  const projectGap = parseGapPx(projectHead[1]) ?? 0;
+  const projectOffset = projectPadLeft + projectMarginLeft + projectGap;
+
+  const sessionPadLeft = parseBoxLeftPx(sessionRow[1], 'padding') ?? 0;
+  const sessionMarginLeft = parseBoxLeftPx(sessionRow[1], 'margin') ?? 0;
+  const sessionGap = parseGapPx(sessionRow[1]) ?? 0;
+  const sessionOffset = sessionPadLeft + sessionMarginLeft + sessionGap;
+
+  let projectRowsIndent = 0;
+  for (const m of css.matchAll(/(?:^|[,\s}])\.project-rows(?:\s*,[^{]*)?\s*\{([^}]+)\}/g)) {
+    projectRowsIndent += (parseBoxLeftPx(m[1], 'padding') ?? 0) + (parseBoxLeftPx(m[1], 'margin') ?? 0);
+  }
+
+  const nestedRule = css.match(/(?:^|[\s}])\.session-row\.is-nested\s*\{([^}]+)\}/);
+  const nestedPadLeft = nestedRule ? (parseBoxLeftPx(nestedRule[1], 'padding') ?? sessionPadLeft) : sessionPadLeft;
+  const nestedMarginLeft = nestedRule ? (parseBoxLeftPx(nestedRule[1], 'margin') ?? sessionMarginLeft) : sessionMarginLeft;
+  const nestedGap = nestedRule ? (parseGapPx(nestedRule[1]) ?? sessionGap) : sessionGap;
+  const nestedOffset = projectRowsIndent + nestedPadLeft + nestedMarginLeft + nestedGap;
+
+  if (Math.abs(projectOffset - sessionOffset) > 0.5) {
+    issues.push({
+      file: 'src/lib/Sidebar.svelte',
+      line: 1,
+      rule: 'layout/sidebar-title-alignment',
+      message: `Session title left offset (${sessionOffset}px + icon) does not match Project name left offset (${projectOffset}px + icon).`,
+    });
+  }
+  if (Math.abs(projectOffset - nestedOffset) > 0.5) {
+    issues.push({
+      file: 'src/lib/Sidebar.svelte',
+      line: 1,
+      rule: 'layout/sidebar-title-alignment',
+      message: `Nested session title left offset (${nestedOffset}px + icon) does not match Project name left offset (${projectOffset}px + icon).`,
+    });
+  }
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -538,6 +710,9 @@ export function runUiLint(rootDir: string): LintIssue[] {
   const messageListText = readFileSync(join(srcDir, 'lib/VirtualMessageList.svelte'), 'utf8');
   issues.push(...lintComposerContentParity(composerText, markdownText, messageListText));
 
+  const sidebarText = readFileSync(join(srcDir, 'lib/Sidebar.svelte'), 'utf8');
+  issues.push(...lintSidebarTitleAlignment(sidebarText));
+
   return issues;
 }
 
@@ -545,7 +720,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (12 design-system rules passed)');
+    console.log('ui-lint: 0 issues (15 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {

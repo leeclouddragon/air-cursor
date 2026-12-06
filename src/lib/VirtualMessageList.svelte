@@ -273,7 +273,9 @@
   const isThinkingOpen = (item: ChatItem) =>
     item.id in expandedThinking ? expandedThinking[item.id] : isRunning && item.id === lastAssistantId && !item.text;
   const isGroupOpen = (id: string, tools: ToolActivityCard[]) =>
-    id in expandedGroups ? expandedGroups[id] : tools.some((t) => t.status === 'running' || t.status === 'failed');
+    id in expandedGroups
+      ? expandedGroups[id]
+      : tools.some((t) => t.status === 'running') || (id === lastAssistantId && tools.some((t) => t.status === 'failed'));
 
   function groupSummary(tools: ToolActivityCard[]): string {
     const running = tools.find((t) => t.status === 'running');
@@ -314,7 +316,7 @@
               {#each i18n.t.draftChips as chip}
                 <button class="quick-link" onclick={() => onQuickPrompt?.(chip.prompt)}>
                   <span>{chip.label}</span>
-                  <Icon name="arrow-up-right" size={11} class="quick-arrow" />
+                  <Icon name="arrow-up-right" size={12} class="quick-arrow" />
                 </button>
               {/each}
             </div>
@@ -356,7 +358,7 @@
                     <button class="activity-toggle" onclick={() => (expandedThinking[item.id] = !thinkOpen)}>
                       <span class="dot {isRunning && item.id === lastAssistantId && !item.text ? 'dot-running is-pulsing' : 'dot-think'}"></span>
                       <span class="activity-title">{isRunning && item.id === lastAssistantId && !item.text ? i18n.t.thinkingActive : i18n.t.thinkingDone}</span>
-                      <Icon name="chevron-right" size={11} class="chev-svg {thinkOpen ? 'is-open' : ''}" />
+                      <Icon name="chevron-right" size={12} class="chev-svg {thinkOpen ? 'is-open' : ''}" />
                     </button>
                     {#if thinkOpen}
                       <div class="thinking-rail" transition:macosSlide={{ duration: 200 }}>
@@ -373,7 +375,7 @@
                     <button class="activity-toggle" onclick={() => (expandedGroups[item.id] = !open)}>
                       <span class="dot dot-{gStatus} {gStatus === 'running' ? 'is-pulsing' : ''}"></span>
                       <span class="activity-title">{groupSummary(item.tools)}</span>
-                      <Icon name="chevron-right" size={11} class="chev-svg {open ? 'is-open' : ''}" />
+                      <Icon name="chevron-right" size={12} class="chev-svg {open ? 'is-open' : ''}" />
                     </button>
                     {#if open}
                       <div class="activity-rail" transition:macosSlide={{ duration: 200 }}>
@@ -383,7 +385,7 @@
                             <div class="rail-row">
                               <button class="rail-btn" onclick={() => (expandedTools[tool.tool_id] = !expandedTools[tool.tool_id])}>
                                 <span class="rail-kind-ico kind-{tool.status} {tool.status === 'running' ? 'is-pulsing' : ''}">
-                                  {#if kind !== 'other'}<Icon name={TOOL_ICONS[kind]} size={13} />{:else}<span class="rail-dot-inner"></span>{/if}
+                                  {#if kind !== 'other'}<Icon name={TOOL_ICONS[kind]} size={14} />{:else}<span class="rail-dot-inner"></span>{/if}
                                 </span>
                                 <span class="rail-label {kind === 'shell' ? 'mono rail-shell' : ''}">{displayToolLabel(tool.action_label, kind)}</span>
                                 {#if tool.tail_lines.length}
@@ -393,7 +395,7 @@
                               {#if tool.log_file_path && onOpenLocalPath}
                                 <button class="rail-open-log" title={i18n.t.openFullLog} onclick={() => onOpenLocalPath?.(tool.log_file_path!)}>
                                   <span>{i18n.t.logLink}</span>
-                                  <Icon name="arrow-up-right" size={10} />
+                                  <Icon name="arrow-up-right" size={12} />
                                 </button>
                               {/if}
                             </div>
@@ -435,7 +437,7 @@
                       </div>
                     {:else}
                       <div class="approval-resolved {item.approval.resolved === 'allowed' ? 'is-allowed' : 'is-denied'}">
-                        <Icon name={item.approval.resolved === 'allowed' ? 'check' : 'close'} size={13} />
+                        <Icon name={item.approval.resolved === 'allowed' ? 'check' : 'close'} size={14} />
                         <span>{item.approval.resolved === 'allowed' ? i18n.t.approvedMsg : i18n.t.deniedMsg}</span>
                       </div>
                     {/if}
@@ -455,7 +457,7 @@
                           {#if stats.hasStats}
                             <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
                           {/if}
-                          <Icon name="chevron-right" size={11} class="chev-svg {filesOpen ? 'is-open' : ''}" />
+                          <Icon name="chevron-right" size={12} class="chev-svg {filesOpen ? 'is-open' : ''}" />
                         </button>
                       {:else}
                         <span class="summary-preview-label"><span class="dot dot-done"></span><span>{i18n.t.previewReady}</span></span>
@@ -464,7 +466,7 @@
                         {#if item.turn_summary.preview_url}
                           <button class="btn-preview btn-sm" onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}>
                             <span>{i18n.t.openPreview}</span>
-                            <Icon name="arrow-up-right" size={11} />
+                            <Icon name="arrow-up-right" size={12} />
                           </button>
                         {/if}
                       </div>
@@ -499,7 +501,7 @@
                   <div class="float-actions">
                     {#if onQuickPrompt}
                       <button class="float-act-btn" title={i18n.t.quoteToComposer} aria-label={i18n.t.quoteToComposer} onclick={() => onQuickPrompt?.(item.text)}>
-                        <Icon name="reply" size={13} />
+                        <Icon name="reply" size={14} />
                       </button>
                     {/if}
                     <button
@@ -508,7 +510,7 @@
                       aria-label={i18n.t.copyReply}
                       onclick={() => copyMessage(item.id, item.text)}
                     >
-                      <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={13} />
+                      <Icon name={copiedMsgId === item.id ? 'check' : 'copy'} size={14} />
                     </button>
                   </div>
                 {/if}
@@ -544,7 +546,7 @@
           springScroll.scrollTo(viewportEl.scrollHeight);
         }}
       >
-        <Icon name="arrow-down" size={14} />
+        <Icon name="arrow-down" size={16} />
       </GlassSurface>
     </div>
   {/if}
@@ -601,7 +603,7 @@
   .rail-row, .file-row-wrap { display: flex; align-items: center; gap: 4px; }
   .rail-btn { flex: 1; min-width: 0; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; padding: 4px 7px; text-align: left; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .rail-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .rail-kind-ico { width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
+  .rail-kind-ico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
   .rail-kind-ico.kind-running { color: var(--dot-running); }
   .rail-kind-ico.kind-failed { color: var(--red); }
   .rail-dot-inner { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

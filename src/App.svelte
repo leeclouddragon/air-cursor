@@ -9,6 +9,7 @@
   import Sidebar from './lib/Sidebar.svelte';
   import Composer, { type SlashCmd } from './lib/Composer.svelte';
   import CommandPalette, { type PaletteItem } from './lib/CommandPalette.svelte';
+  import AppearanceModal, { type AppearanceState } from './lib/AppearanceModal.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
   import { GlassLens, GlassSurface, GlassSwap } from './lib/liquid-glass';
   import {
@@ -24,6 +25,7 @@
   import type { ChatItem, CliInfo, CliType, SystemMetrics, TaskEventEnvelope, TaskSummary } from './lib/types';
 
   const K_THEME = 'aircursor-theme-v2';
+  const K_APPEARANCE = 'aircursor-appearance-v1';
   const K_SIDEBAR = 'aircursor-sidebar-collapsed';
   const K_TASK = 'aircursor-last-task';
   const K_CLI = 'aircursor-last-cli';
@@ -36,7 +38,17 @@
     fast_mode?: boolean;
   }
 
-  let theme = $state<'light' | 'dark'>('light');
+  let appearance = $state<AppearanceState>({
+    mode: 'system',
+    preset: 'cursor',
+    accent: 'default',
+    contrast: 'default',
+  });
+  let systemPrefersDark = $state(false);
+  const theme = $derived<'light' | 'dark'>(
+    appearance.mode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : appearance.mode
+  );
+  let showAppearance = $state(false);
   let uiZoom = $state(1);
   let committedZoom = $state(1);
   let visualZoom = $state(1);
@@ -149,6 +161,7 @@
       { cmd: '/new', desc: i18n.t.slashNew, run: clear(() => startDraft(currentDir)) },
       { cmd: '/open', desc: i18n.t.slashOpen, run: clear(() => currentDir && openLocal(currentDir)) },
       { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
+      { cmd: '/appearance', desc: i18n.t.slashAppearance, run: clear(() => (showAppearance = true)) },
       { cmd: '/lang', desc: i18n.t.slashLang, run: clear(() => i18n.toggle()) },
       { cmd: '/folder', desc: i18n.t.slashFolder, run: clear(handlePickFolder) },
     ];
@@ -161,6 +174,7 @@
       { id: 'act-new', group: i18n.t.paletteGroupActions, label: i18n.t.paletteNewTask, meta: '⌘N', run: () => startDraft('') },
       { id: 'act-folder', group: i18n.t.paletteGroupActions, label: i18n.t.palettePickFolder, run: handlePickFolder },
       { id: 'act-lang', group: i18n.t.paletteGroupActions, label: i18n.t.paletteSwitchLang, meta: i18n.locale === 'en' ? 'EN / 中' : '中 / EN', run: () => i18n.toggle() },
+      { id: 'act-appearance', group: i18n.t.paletteGroupActions, label: i18n.t.appearanceTitle, meta: '⌘,', run: () => (showAppearance = true) },
       { id: 'act-theme', group: i18n.t.paletteGroupActions, label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
       { id: 'act-zi', group: i18n.t.paletteGroupActions, label: i18n.t.zoomCurrent(Math.round(uiZoom * 100)), meta: '⌘+', run: () => adjustZoom(0.05) },
       { id: 'act-zo', group: i18n.t.paletteGroupActions, label: i18n.t.zoomOut, meta: '⌘-', run: () => adjustZoom(-0.05) },
@@ -172,9 +186,14 @@
   });
 
   $effect(() => {
-    document.documentElement.dataset.theme = theme;
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    root.dataset.preset = appearance.preset;
+    root.dataset.accent = appearance.accent;
+    root.dataset.contrast = appearance.contrast;
     void ipc.setWindowTheme(theme);
     store.set(K_THEME, theme);
+    store.set(K_APPEARANCE, JSON.stringify(appearance));
   });
   $effect(() => store.set(K_SIDEBAR, sidebarCollapsed ? '1' : '0'));
   $effect(() => store.set(K_CLI, selectedCli));
@@ -195,8 +214,14 @@
     errorTimer = null;
   }
 
+  function applyAppearance(next: AppearanceState) {
+    withThemeTransition(() => {
+      appearance = next;
+    });
+  }
+
   function toggleTheme() {
-    withThemeTransition(() => (theme = theme === 'light' ? 'dark' : 'light'));
+    applyAppearance({ ...appearance, mode: theme === 'light' ? 'dark' : 'light' });
   }
 
   function setZoomTarget(raw: number, hud = true) {
@@ -218,9 +243,31 @@
   };
   const refreshMetrics = () => void ipc.getMetrics().then((m) => (metrics = m)).catch(() => {});
 
+  let colorSchemeMedia: MediaQueryList | null = null;
+  const onColorSchemeChange = (e: MediaQueryListEvent) => (systemPrefersDark = e.matches);
+
   onMount(async () => {
-    const t = store.get(K_THEME);
-    if (t === 'light' || t === 'dark') theme = t;
+    colorSchemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+    systemPrefersDark = colorSchemeMedia.matches;
+    colorSchemeMedia.addEventListener('change', onColorSchemeChange);
+
+    try {
+      const savedAp = store.get(K_APPEARANCE);
+      if (savedAp) {
+        const parsed = JSON.parse(savedAp) as Partial<AppearanceState>;
+        appearance = {
+          mode: parsed.mode === 'light' || parsed.mode === 'dark' || parsed.mode === 'system' ? parsed.mode : 'system',
+          preset: parsed.preset === 'cursor' || parsed.preset === 'codex' || parsed.preset === 'antigravity' ? parsed.preset : 'cursor',
+          accent: parsed.accent === 'default' || parsed.accent === 'orange' || parsed.accent === 'graphite' || parsed.accent === 'emerald' || parsed.accent === 'indigo' ? parsed.accent : 'default',
+          contrast: parsed.contrast === 'strong' ? 'strong' : 'default',
+        };
+      } else {
+        const legacy = store.get(K_THEME);
+        if (legacy === 'light' || legacy === 'dark') appearance = { ...appearance, mode: legacy };
+      }
+    } catch {
+      // ignore corrupt appearance cache
+    }
     sidebarCollapsed = store.get(K_SIDEBAR) === '1';
     const c = store.get(K_CLI) as CliType | null;
     if (c === 'codex' || c === 'claude' || c === 'agy') selectedCli = c;
@@ -277,6 +324,7 @@
     unlistenDrop?.();
     streamSmoother.destroy();
     zoomSpring.cancel();
+    colorSchemeMedia?.removeEventListener('change', onColorSchemeChange);
     window.removeEventListener('keydown', onGlobalKey);
     window.removeEventListener('click', closeMenus);
     window.removeEventListener('wheel', onPinchWheel);
@@ -578,7 +626,10 @@
 
   function onGlobalKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      if (showPalette) {
+      if (showAppearance) {
+        e.preventDefault();
+        showAppearance = false;
+      } else if (showPalette) {
         e.preventDefault();
         showPalette = false;
       } else closeMenus();
@@ -586,7 +637,12 @@
     }
     if (!(e.metaKey || e.ctrlKey)) return;
     const k = e.key.toLowerCase();
-    if (k === 'k' && !e.shiftKey) {
+    if (k === ',' && !e.shiftKey) {
+      e.preventDefault();
+      showPalette = false;
+      showMoreMenu = false;
+      showAppearance = !showAppearance;
+    } else if (k === 'k' && !e.shiftKey) {
       e.preventDefault();
       showPalette = !showPalette;
       paletteQuery = '';
@@ -616,7 +672,7 @@
 </script>
 
 <div class="stage-root">
-  <div class="shell {showPalette ? 'is-recessed' : ''}" style={Math.abs(zoomScaleRatio - 1) > 0.0005 ? `transform: scale(${zoomScaleRatio.toFixed(4)});` : ''}>
+  <div class="shell {showPalette || showAppearance ? 'is-recessed' : ''}" style={Math.abs(zoomScaleRatio - 1) > 0.0005 ? `transform: scale(${zoomScaleRatio.toFixed(4)});` : ''}>
     <Sidebar
       collapsed={sidebarCollapsed}
       {clis}
@@ -648,12 +704,12 @@
           {#if sidebarCollapsed}
             <div transition:macosPop={{ y: 0, scale: 0.86, duration: 200 }}>
               <GlassSurface as="button" variant="orb" shadow="subtle" class="glass-icon-btn" title={i18n.t.expandSidebar} ariaLabel={i18n.t.expandSidebar} onclick={() => (sidebarCollapsed = false)}>
-                <Icon name="sidebar" size={14} />
+                <Icon name="sidebar" size={16} />
               </GlassSurface>
             </div>
             {#if activeTask}
               <div class="collapsed-title" transition:macosPop={{ y: -2, scale: 0.96, duration: 180 }}>
-                <CliIcon type={currentCliType} size={14} />
+                <CliIcon type={currentCliType} size={16} />
                 <span class="tab-pill-title"><GlassSwap text={activeTask.title} /></span>
               </div>
             {/if}
@@ -683,7 +739,7 @@
                 showMoreMenu = !showMoreMenu;
               }}
             >
-              <Icon name="more" size={14} />
+              <Icon name="more" size={16} />
             </GlassSurface>
 
             {#if showMoreMenu}
@@ -709,6 +765,9 @@
                   <button class="more-item" onclick={() => { showMoreMenu = false; i18n.toggle(); }}>
                     <span>{i18n.t.switchLangLabel}</span><span class="mono more-kbd">{i18n.locale === 'en' ? '中文' : 'EN'}</span>
                   </button>
+                  <button class="more-item" onclick={() => { showMoreMenu = false; showAppearance = true; }}>
+                    <span>{i18n.t.appearanceTitle}</span><span class="mono more-kbd">⌘,</span>
+                  </button>
                   <button class="more-item" onclick={() => { showMoreMenu = false; toggleTheme(); }}>
                     <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
                   </button>
@@ -727,7 +786,7 @@
       {#if errorNotice}
         <div class="error-strip" role="alert" transition:macosPop={{ y: -6, scale: 0.96, duration: 200 }}>
           <span>{errorNotice}</span>
-          <button class="error-close" onclick={clearError} aria-label={i18n.t.closeError}><Icon name="close" size={12} /></button>
+          <button class="error-close" onclick={clearError} aria-label={i18n.t.closeError}><Icon name="close" size={14} /></button>
         </div>
       {/if}
 
@@ -755,13 +814,13 @@
             <div class="draft-inner">
               <div class="draft-dir-row">
                 <button class="draft-dir-link mono" onclick={handlePickFolder}>
-                  <Icon name="folder" size={14} />
+                  <Icon name="folder" size={16} />
                   <span>{draftDir ? shortPath(draftDir) : i18n.t.noProject}</span>
-                  <Icon name="chevron-down" size={11} />
+                  <Icon name="chevron-down" size={12} />
                 </button>
                 {#if draftDir}
                   <button class="draft-dir-clear" title={i18n.t.noProject} aria-label={i18n.t.noProject} onclick={() => (draftDir = '')}>
-                    <Icon name="close" size={11} />
+                    <Icon name="close" size={12} />
                   </button>
                 {/if}
               </div>
@@ -781,7 +840,7 @@
                       onclick={() => (selectedCli = c.cli_type)}
                     >
                       <span class="engine-content">
-                        <CliIcon type={c.cli_type} size={14} />
+                        <CliIcon type={c.cli_type} size={16} />
                         <span>{cliGroupName(c.cli_type)}</span>
                       </span>
                     </button>
@@ -793,7 +852,7 @@
                 {#each i18n.t.draftChips as chip}
                   <button class="draft-chip" onclick={() => { draftText = chip.prompt; composerRef?.focus(); }}>
                     <span>{chip.label}</span>
-                    <Icon name="arrow-up-right" size={11} class="chip-arrow" />
+                    <Icon name="arrow-up-right" size={12} class="chip-arrow" />
                   </button>
                 {/each}
               </div>
@@ -843,6 +902,15 @@
 
   {#if showPalette}
     <CommandPalette items={paletteItems} bind:query={paletteQuery} onClose={() => (showPalette = false)} />
+  {/if}
+
+  {#if showAppearance}
+    <AppearanceModal
+      value={appearance}
+      resolvedTheme={theme}
+      onChange={applyAppearance}
+      onClose={() => (showAppearance = false)}
+    />
   {/if}
 </div>
 

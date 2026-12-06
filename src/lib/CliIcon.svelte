@@ -11,15 +11,15 @@
     class?: string;
   }
 
-  let { type, size = 15, class: className = '' }: Props = $props();
+  let { type, size = 16, class: className = '' }: Props = $props();
   const gradId = `agy-brand-${++nextGradId}`;
 </script>
 
 {#if type === 'codex'}
-  <!-- OpenAI / Codex CLI official brand mark -->
+  <!-- OpenAI / Codex CLI official brand mark (2.5u optical padding to match 16x16 UI icons) -->
   <svg
     class="cli-svg cli-svg-codex {className}"
-    viewBox="0 0 24 24"
+    viewBox="-3 -3 30 30"
     width={size}
     height={size}
     role="img"
@@ -31,10 +31,10 @@
     />
   </svg>
 {:else if type === 'claude'}
-  <!-- Anthropic Claude Code official starburst brand mark -->
+  <!-- Anthropic Claude Code official starburst brand mark (2.5u optical padding) -->
   <svg
     class="cli-svg cli-svg-claude {className}"
-    viewBox="0 0 24 24"
+    viewBox="-3 -3 30 30"
     width={size}
     height={size}
     role="img"
@@ -78,8 +78,8 @@
     role="img"
     aria-label={type}
   >
-    <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" stroke="currentColor" stroke-width="1.3" />
-    <path d="M5.2 6.2L7.4 8l-2.2 1.8M8.8 9.8h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" stroke="currentColor" stroke-width="1.35" />
+    <path d="M5.2 6.2L7.4 8l-2.2 1.8M8.8 9.8h2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
   </svg>
 {/if}
 

@@ -75,7 +75,7 @@
           title={local.lineSuffix ? `${local.cleanPath}:${local.lineSuffix}` : local.cleanPath}
           onclick={(e) => handleLinkClick(e, tok.href)}
         >
-          <Icon name="file" size={12} class="md-file-ico" />
+          <Icon name="file" size={14} class="md-file-ico" />
           <span class="md-file-label">{tok.label}</span>
           {#if local.lineSuffix && !tok.label.includes(`:${local.lineSuffix}`)}
             <span class="md-file-line mono">:{local.lineSuffix}</span>
@@ -97,7 +97,7 @@
     <li class={item.checked !== undefined ? 'md-task-item' : ''}>
       {#if item.checked !== undefined}
         <span class="md-check {item.checked ? 'is-checked' : ''}" aria-hidden="true">
-          {#if item.checked}<Icon name="check" size={10} />{/if}
+          {#if item.checked}<Icon name="check" size={12} />{/if}
         </span>
         <div class="md-task-body">
           <span>{@render renderInline(item.content)}</span>

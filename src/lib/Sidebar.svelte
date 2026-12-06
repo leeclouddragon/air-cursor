@@ -119,10 +119,10 @@
             : 'idle';
 </script>
 
-{#snippet sessionRow(task: TaskSummary, nested: boolean)}
+{#snippet sessionRow(task: TaskSummary)}
   {@const dot = dotClass(task)}
   <div
-    class="session-row {nested ? 'is-nested' : ''} {task.task_id === activeTaskId ? 'active' : ''}"
+    class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
     role="button"
     tabindex="0"
     title={`${task.title} · ${task.project_dir ? folderName(task.project_dir) : i18n.t.noProject} · ${cliGroupName(task.cli_type)} (${i18n.t.doubleClickRename})`}
@@ -135,7 +135,7 @@
     onkeydown={(e) => e.key === 'Enter' && onSelectTask(task.task_id)}
   >
     <span class="ico-slot" title={cliGroupName(task.cli_type)}>
-      <CliIcon type={task.cli_type} size={13.5} />
+      <CliIcon type={task.cli_type} size={16} />
       {#if dot !== 'idle'}<span class="ico-pip pip-{dot}"></span>{/if}
     </span>
 
@@ -168,7 +168,7 @@
           aria-label={i18n.t.closeTaskAria}
           onclick={(e) => onCloseTask(e, task.task_id)}
         >
-          <Icon name="close" size={11} />
+          <Icon name="close" size={12} />
         </button>
       {/if}
     </div>
@@ -180,10 +180,10 @@
     <header class="sidebar-chrome" data-tauri-drag-region>
       <div class="chrome-pair">
         <button class="chrome-btn" title={i18n.t.collapseSidebar} aria-label={i18n.t.collapseSidebar} onclick={onCollapse}>
-          <Icon name="sidebar" size={15} />
+          <Icon name="sidebar" size={16} />
         </button>
         <button class="chrome-btn {showPalette ? 'is-on' : ''}" title={i18n.t.searchTooltip} aria-label={i18n.t.searchAria} onclick={onOpenPalette}>
-          <Icon name="search" size={14} />
+          <Icon name="search" size={16} />
         </button>
       </div>
 
@@ -199,9 +199,9 @@
           }}
         >
           {#if agentFilter}
-            <CliIcon type={agentFilter} size={13} />
+            <CliIcon type={agentFilter} size={16} />
           {:else}
-            <Icon name="filter" size={13} />
+            <Icon name="filter" size={16} />
           {/if}
         </button>
 
@@ -234,7 +234,7 @@
                   }}
                 >
                   <span class="filter-item-left">
-                    <CliIcon type={c.cli_type} size={13} />
+                    <CliIcon type={c.cli_type} size={16} />
                     <span>{cliGroupName(c.cli_type)}</span>
                   </span>
                   {#if agentFilter === c.cli_type}<Icon name="check" size={12} />{/if}
@@ -248,7 +248,7 @@
 
     <div class="sidebar-top-controls">
       <button class="nav-row {!activeTask && !draftDir.trim() ? 'is-active-draft' : ''}" onclick={() => onStartDraft('', agentFilter ?? undefined)}>
-        <Icon name="plus" size={14} />
+        <Icon name="plus" size={16} class="nav-ico" />
         <span>{i18n.t.newTask}</span>
         <span class="nav-kbd mono">⌘N</span>
       </button>
@@ -260,7 +260,7 @@
           <div class="section-head">
             <span class="section-label">{i18n.t.sectionProjects}</span>
             <button class="section-btn" title={i18n.t.pickProjectFolder} aria-label={i18n.t.pickProjectFolder} onclick={onPickFolder}>
-              <Icon name="plus" size={12} />
+              <Icon name="plus" size={14} />
             </button>
           </div>
 
@@ -278,7 +278,7 @@
                   onclick={() => toggleProject(proj.dir)}
                   onkeydown={(e) => e.key === 'Enter' && toggleProject(proj.dir)}
                 >
-                  <span class="ico-slot"><Icon name="folder" size={13.5} class="proj-ico" /></span>
+                  <span class="ico-slot"><Icon name="folder" size={16} class="proj-ico" /></span>
                   <span class="row-label">{proj.name}</span>
                   <button
                     class="row-action"
@@ -290,21 +290,21 @@
                       onStartDraft(proj.dir, agentFilter ?? undefined);
                     }}
                   >
-                    <Icon name="plus" size={12} />
+                    <Icon name="plus" size={14} />
                   </button>
                 </div>
 
                 {#if open}
                   <div class="project-rows" transition:macosSlide={{ duration: 180 }}>
                     {#if proj.hasDraft}
-                      <div class="session-row is-nested active is-draft-row">
-                        <span class="ico-slot"><CliIcon type={selectedCli} size={13.5} /></span>
+                      <div class="session-row active is-draft-row">
+                        <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
                         <span class="row-label">{i18n.t.draftTitle}</span>
                         <span class="row-time-static">{i18n.t.justNow}</span>
                       </div>
                     {/if}
                     {#each shownTasks as task (task.task_id)}
-                      {@render sessionRow(task, true)}
+                      {@render sessionRow(task)}
                     {/each}
                     {#if proj.tasks.length > PROJECT_ROWS_CAP}
                       <button class="more-toggle is-nested" onclick={() => toggleProjectExpandRows(proj.dir)}>
@@ -334,21 +334,21 @@
             aria-label={i18n.t.newConversationNoProject}
             onclick={() => onStartDraft('', agentFilter ?? undefined)}
           >
-            <Icon name="plus" size={12} />
+            <Icon name="plus" size={14} />
           </button>
         </div>
 
         <div class="section-list">
           {#if showStandaloneDraft}
             <div class="session-row active is-draft-row">
-              <span class="ico-slot"><CliIcon type={selectedCli} size={13.5} /></span>
+              <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
               <span class="row-label">{i18n.t.draftTitle}</span>
               <span class="row-time-static">{i18n.t.justNow}</span>
             </div>
           {/if}
 
           {#each standaloneTasks as task (task.task_id)}
-            {@render sessionRow(task, false)}
+            {@render sessionRow(task)}
           {/each}
 
           {#if !showStandaloneDraft && standaloneTasks.length === 0}
@@ -461,6 +461,8 @@
     font-weight: 500;
   }
   .nav-row:hover { background: var(--bg-surface-hover); }
+  .nav-row :global(.nav-ico) { color: var(--text-secondary); }
+  .nav-row:hover :global(.nav-ico) { color: var(--text-primary); }
   .nav-row.is-active-draft { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); }
   .nav-kbd { margin-left: auto; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); }
 
@@ -480,11 +482,11 @@
     justify-content: space-between;
     gap: 6px;
     padding: 2px 4px 2px 10px;
-    min-height: 22px;
+    min-height: 24px;
   }
   .section-label {
-    font-size: var(--fs-code);
-    line-height: var(--lh-code);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
     font-weight: 500;
     color: var(--text-muted);
     user-select: none;
@@ -524,6 +526,7 @@
   .project-head:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .project-head :global(.proj-ico) { color: var(--text-muted); }
 
+  /* Match .project-head left padding (10px) + .ico-slot (15px) + gap (8px) = 33px so Session titles left-align with Project names. */
   .session-row {
     width: 100%;
     height: 32px;
@@ -539,14 +542,13 @@
     user-select: none;
     transition: background-color 140ms ease, color 140ms ease;
   }
-  .session-row.is-nested { padding-left: 20px; }
   .session-row:hover { background: var(--bg-surface-hover); }
   .session-row.active { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); font-weight: 500; }
   .session-row.is-draft-row { color: var(--text-secondary); }
 
   .ico-slot {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     position: relative;
     display: inline-flex;
     align-items: center;
@@ -568,7 +570,7 @@
   .pip-unread { background: var(--dot-done); }
   @keyframes soft-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.84); } }
 
-  .row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
   .row-rename {
     flex: 1;
     min-width: 0;
@@ -625,7 +627,8 @@
     line-height: var(--lh-code);
     color: var(--text-muted);
   }
-  .more-toggle.is-nested { padding-left: 20px; }
+  /* Align "Show more" label with the 33px Project/Session text rail (23px margin + 10px padding). */
+  .more-toggle.is-nested { margin-left: 23px; }
   .more-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
 
   .empty-hint {

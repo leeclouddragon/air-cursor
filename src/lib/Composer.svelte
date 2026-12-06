@@ -165,7 +165,7 @@
               aria-label={i18n.t.removeAria}
               onclick={() => (pendingAttachments = pendingAttachments.filter((_, i) => i !== idx))}
             >
-              <Icon name="close" size={10} />
+              <Icon name="close" size={12} />
             </button>
           </span>
         {/each}
@@ -199,7 +199,7 @@
       <div class="pill-toolbar">
         <div class="pill-left">
           <button class="pill-plus" title={i18n.t.attachTitle} aria-label={i18n.t.attachAria} onclick={() => fileInputEl?.click()}>
-            <Icon name="plus" size={14} />
+            <Icon name="plus" size={16} />
           </button>
 
           {#if !activeTask}
@@ -209,7 +209,7 @@
               onclick={onDirClick}
             >
               <span>{currentDir ? folderName(currentDir) : i18n.t.noProject}</span>
-              <Icon name="chevron-down" size={11} />
+              <Icon name="chevron-down" size={12} />
             </button>
           {/if}
         </div>
@@ -224,13 +224,13 @@
                 showCliMenu = !showCliMenu;
               }}
             >
-              <CliIcon type={currentCliType} size={13.5} />
+              <CliIcon type={currentCliType} size={16} />
               <span class="cli-btn-model"><GlassSwap text={currentModelLabel} /></span>
               {#if currentEffort}
                 <span class="cli-btn-effort"><GlassSwap text={formatEffort(currentEffort)} /></span>
               {/if}
-              {#if currentFastMode}<Icon name="bolt" size={11} class="cli-btn-fast" />{/if}
-              <Icon name="chevron-down" size={11} class="cli-chev {showCliMenu ? 'is-open' : ''}" />
+              {#if currentFastMode}<Icon name="bolt" size={12} class="cli-btn-fast" />{/if}
+              <Icon name="chevron-down" size={12} class="cli-chev {showCliMenu ? 'is-open' : ''}" />
             </button>
 
             {#if showCliMenu}
@@ -273,7 +273,7 @@
                             <span class="cfg-label">{i18n.t.popEffort}</span>
                             <span class="cfg-val">
                               <span>{formatEffort(currentEffort)}</span>
-                              <Icon name="chevron-right" size={11} class="cfg-chev-ico" />
+                              <Icon name="chevron-right" size={12} class="cfg-chev-ico" />
                             </span>
                           </button>
                         {/if}
@@ -283,7 +283,7 @@
                             <span class="cfg-label">{i18n.t.popModel}</span>
                             <span class="cfg-val">
                               <span class="cfg-val-text">{currentModelLabel}</span>
-                              <Icon name="chevron-right" size={11} class="cfg-chev-ico" />
+                              <Icon name="chevron-right" size={12} class="cfg-chev-ico" />
                             </span>
                           </button>
                         {/if}
@@ -293,14 +293,14 @@
                         <button class="cfg-row" onclick={() => go('agent')}>
                           <span class="cfg-label">{i18n.t.popAgent}</span>
                           <span class="cfg-val">
-                            <CliIcon type={currentCliType} size={13} />
+                            <CliIcon type={currentCliType} size={16} />
                             <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
-                            <Icon name="chevron-right" size={11} class="cfg-chev-ico" />
+                            <Icon name="chevron-right" size={12} class="cfg-chev-ico" />
                           </span>
                         </button>
                       {:else}
                         <button class="cfg-back" onclick={() => go('root')}>
-                          <Icon name="chevron-left" size={11} />
+                          <Icon name="chevron-left" size={12} />
                           <span>{page === 'model' ? i18n.t.popModel : page === 'effort' ? i18n.t.popEffort : i18n.t.popAgent}</span>
                         </button>
                         <div class="cfg-sublist">
@@ -341,7 +341,7 @@
                                 }}
                               >
                                 <span class="cli-menu-left">
-                                  <CliIcon type={c.cli_type} size={13.5} />
+                                  <CliIcon type={c.cli_type} size={16} />
                                   <span>{c.label}</span>
                                 </span>
                                 <span class="cfg-agent-right">
@@ -362,7 +362,7 @@
 
           {#if activeTask?.status === 'running'}
             <GlassSurface as="button" variant="tinted" shadow="subtle" class="pill-send pill-stop" title={i18n.t.stopTitle} ariaLabel={i18n.t.stopTitle} onclick={onStop}>
-              <Icon name="stop" size={11} />
+              <Icon name="stop" size={12} />
             </GlassSurface>
           {:else}
             <GlassSurface
@@ -375,7 +375,7 @@
               disabled={sending || !draftText.trim()}
               onclick={onSend}
             >
-              <Icon name="arrow-up" size={14} />
+              <Icon name="arrow-up" size={16} />
             </GlassSurface>
           {/if}
         </div>
