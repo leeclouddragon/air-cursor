@@ -5,14 +5,42 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build DMG as workflow artifact without publishing a GitHub Release"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  preflight:
+    name: Pre-Release Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Verify lint, types, tests & production bundle budget
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun test
+          bun run build
+          bun run bundle:check
+
   release-macos-arm64:
     name: Build & Publish macOS Apple Silicon DMG
+    needs: preflight
     runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +59,13 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Verify Rust tests before packaging
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build & publish GitHub Release (tagged v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Ad-hoc sign by default so zero Apple Developer fee/setup is needed
@@ -39,7 +73,47 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "AirCursor ${{ github.ref_name }}"
-          releaseBody: "Built for Apple Silicon MacBook Air. First launch without Apple notarization: run `xattr -cr /Applications/AirCursor.app`."
+          releaseBody: |
+            Built for Apple Silicon macOS (ad-hoc signed, zero telemetry).
+
+            **First launch on macOS (without Apple notarization):**
+            ```bash
+            xattr -cr /Applications/AirCursor.app
+            ```
           releaseDraft: false
           prerelease: false
           args: --target aarch64-apple-darwin
+
+      - name: Upload SHA256 checksums & append auto-generated release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          DMG_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/dmg"
+          if [ -d "${DMG_DIR}" ]; then
+            (cd "${DMG_DIR}" && shasum -a 256 *.dmg > SHA256SUMS.txt)
+            gh release upload "${TAG_NAME}" "${DMG_DIR}/SHA256SUMS.txt" --clobber
+          fi
+          NOTES=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG_NAME}" --jq '.body' || true)
+          if [ -n "${NOTES}" ]; then
+            BODY=$(printf "Built for Apple Silicon macOS (ad-hoc signed, zero telemetry).\n\n**First launch on macOS (without Apple notarization):**\n\`\`\`bash\nxattr -cr /Applications/AirCursor.app\n\`\`\`\n\n---\n\n%s\n" "${NOTES}")
+            gh release edit "${TAG_NAME}" --notes "${BODY}"
+          fi
+
+      - name: Dry-run DMG build (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          bun run build
+          bunx @tauri-apps/cli@2 build --target aarch64-apple-darwin --bundles dmg
+
+      - name: Upload dry-run DMG artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirCursor-macos-arm64-dry-run
+          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          retention-days: 7

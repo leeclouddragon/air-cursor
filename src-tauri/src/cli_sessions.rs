@@ -519,7 +519,7 @@ fn discover_claude(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
             })
         })
         .collect();
-    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     out.truncate(MAX_PER_PROVIDER);
     out
 }
@@ -533,7 +533,7 @@ pub fn discover_recent_sessions() -> Vec<ExternalSession> {
     all.extend(discover_codex(&home, cutoff));
     all.extend(discover_agy(&home, cutoff));
     all.extend(discover_claude(&home, cutoff));
-    all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    all.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     all
 }
 
@@ -551,7 +551,7 @@ pub fn merge_with_local_tasks(
         }
         local.push(ext.into_summary());
     }
-    local.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    local.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     local
 }
 
@@ -1808,15 +1808,13 @@ fn extract_agy_uploaded_images(raw: &str) -> Option<Vec<String>> {
         let t = line.trim().trim_start_matches('-').trim();
         if t.starts_with('/') {
             let lower = t.to_ascii_lowercase();
-            if lower.ends_with(".png")
+            let is_img = lower.ends_with(".png")
                 || lower.ends_with(".jpg")
                 || lower.ends_with(".jpeg")
                 || lower.ends_with(".webp")
-                || lower.ends_with(".gif")
-            {
-                if !images.iter().any(|x| x == t) {
-                    images.push(t.to_owned());
-                }
+                || lower.ends_with(".gif");
+            if is_img && !images.iter().any(|x| x == t) {
+                images.push(t.to_owned());
             }
         }
     }
@@ -2123,7 +2121,7 @@ fn collect_codex_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> Prov
 
     let mut rolls = Vec::new();
     collect_recent_jsonl_recursive(&home.join(".codex/sessions"), week_cutoff, &mut rolls);
-    rolls.sort_by(|a, b| b.0.cmp(&a.0));
+    rolls.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut quota = None;
     for (idx, (mtime, path)) in rolls.iter().take(24).enumerate() {
         if last_active_ms.is_none_or(|prev| *mtime > prev) {
@@ -2157,7 +2155,7 @@ fn collect_claude_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> Pro
 
     let mut files = Vec::new();
     collect_recent_jsonl_recursive(&home.join(".claude/projects"), week_cutoff, &mut files);
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     for (mtime, path) in files.into_iter().take(80) {
         let Ok(file) = File::open(&path) else {
@@ -2274,7 +2272,7 @@ fn collect_agy_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> Provid
         }
     }
     let mut transcripts: Vec<(u64, PathBuf)> = by_conv.into_values().collect();
-    transcripts.sort_by(|a, b| b.0.cmp(&a.0));
+    transcripts.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     for (mtime, path) in transcripts.into_iter().take(80) {
         let Ok(file) = File::open(&path) else {

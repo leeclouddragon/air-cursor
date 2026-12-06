@@ -315,7 +315,8 @@ fn agy_models_and_defaults() -> (Vec<ModelOption>, Option<String>, Option<String
     static AGY_CACHE: OnceLock<Vec<ModelOption>> = OnceLock::new();
     let models = AGY_CACHE
         .get_or_init(|| {
-            let (mut order, mut by_base): (Vec<String>, HashMap<String, (String, Vec<String>)>) = (vec![], HashMap::new());
+            type AgyModelGroups = HashMap<String, (String, Vec<String>)>;
+            let (mut order, mut by_base): (Vec<String>, AgyModelGroups) = (vec![], HashMap::new());
             if let Some(out) = binary("agy").and_then(|bin| std::process::Command::new(bin).arg("models").env("PATH", enriched_path()).output().ok()).filter(|o| o.status.success()) {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     let Some((id, label)) = line.split_once('\t').map(|(a, b)| (a.trim(), b)) else { continue };
@@ -419,6 +420,7 @@ impl SessionPool {
         self.create_task_with_config(dir, cli, title, None, None, false, ExecutionMode::Default)
             .await
     }
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_task_with_config(
         &self,
         dir: String,

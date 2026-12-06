@@ -1,5 +1,11 @@
 # AirCursor
 
+[![CI](https://github.com/leeclouddragon/air-cursor/actions/workflows/ci.yml/badge.svg)](https://github.com/leeclouddragon/air-cursor/actions/workflows/ci.yml)
+[![Security](https://github.com/leeclouddragon/air-cursor/actions/workflows/security.yml/badge.svg)](https://github.com/leeclouddragon/air-cursor/actions/workflows/security.yml)
+[![Release](https://img.shields.io/github/v/release/leeclouddragon/air-cursor?display_name=tag)](https://github.com/leeclouddragon/air-cursor/releases)
+[![JS Budget](https://img.shields.io/badge/JS_Budget-%3C_220_KB-2ea44f)](./.github/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 > **专为 MacBook Air 打造的极轻本地多 Agent 控制台（比传统重型桌面端省 90%+ 内存）**
 >
 > *Independent open-source project, not affiliated with Grok Build or Anysphere.*
