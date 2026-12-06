@@ -17,13 +17,34 @@ interface RustCommandSig {
 
 function parseRustCommands(commandsRs: string): Map<string, RustCommandSig> {
   const map = new Map<string, RustCommandSig>();
-  const re =
-    /#\[tauri::command(?:\(([^)]*)\))?\](?:\s*(?:#\[[^\]]*\]|\/\/[^\n]*))*\s*pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)\s*\(([\s\S]*?)\)\s*->/g;
-  for (const m of commandsRs.matchAll(re)) {
-    const attrs = m[1] ?? '';
-    const name = m[2];
-    const rawParams = m[3];
-    const hasSnakeRename = /rename_all\s*=\s*"snake_case"/.test(attrs);
+  const lines = commandsRs.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed.startsWith('#[tauri::command')) continue;
+    const hasSnakeRename = trimmed.includes('rename_all = "snake_case"');
+
+    // Advance linearly past any sibling attributes or doc comments (O(n), zero regex backtracking)
+    let j = i + 1;
+    while (j < lines.length) {
+      const next = lines[j].trim();
+      if (!next || next.startsWith('#[') || next.startsWith('//')) {
+        j++;
+        continue;
+      }
+      break;
+    }
+
+    // Collect full `pub (async )?fn name(...) ->` signature up to `->`
+    let sigBuf = '';
+    while (j < lines.length) {
+      sigBuf += `${lines[j]}\n`;
+      if (lines[j].includes('->')) break;
+      j++;
+    }
+    const fnMatch = sigBuf.match(/pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)\s*\(([\s\S]*?)\)\s*->/);
+    if (!fnMatch) continue;
+    const name = fnMatch[1];
+    const rawParams = fnMatch[2];
 
     // Split top-level comma-separated parameters (respecting nested <>)
     const parts: string[] = [];

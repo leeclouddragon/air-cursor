@@ -253,7 +253,7 @@ pub fn list_workspace_repos() -> Vec<String> {
             break;
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found.into_iter().take(24).map(|(_, p)| p).collect()
 }
 
@@ -477,7 +477,7 @@ pub async fn list_local_skills(project_dir: Option<String>) -> Result<Vec<LocalS
             scan_skills_dir(&home.join(".gemini/config/skills"), "agy", &mut seen, &mut out);
             scan_skills_dir(&home.join(".codex/prompts"), "codex", &mut seen, &mut out);
         }
-        out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        out.sort_by_key(|a| a.name.to_ascii_lowercase());
         out.truncate(80);
         out
     })
@@ -635,7 +635,7 @@ mod tests {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         scan_skills_dir(root, "project", &mut seen, &mut out);
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by_key(|a| a.name.clone());
 
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].name, "deploy-prod");

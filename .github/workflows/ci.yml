@@ -50,7 +50,7 @@ jobs:
   e2e-chromium:
     name: Browser E2E Smoke (Chromium)
     needs: frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -68,16 +68,20 @@ jobs:
           name: frontend-dist-${{ github.sha }}
           path: dist
 
+      - name: Install Playwright
+        run: |
+          npm install --no-save playwright@latest
+          echo "PW_VER=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_ENV"
+
       - name: Cache Playwright Chromium browser
         id: pw-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-1.52.0
+          key: playwright-chromium-ubuntu24-${{ env.PW_VER }}
 
-      - name: Install Playwright & Chromium
+      - name: Install Chromium runtime
         run: |
-          npm install --no-save playwright@1.52.0
           if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
             npx playwright install chromium --with-deps
           else
