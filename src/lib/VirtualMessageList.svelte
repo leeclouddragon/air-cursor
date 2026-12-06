@@ -913,7 +913,7 @@
   }
 
   .turn-time {
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     color: var(--text-faint);
   }
 
@@ -929,9 +929,9 @@
   .user-text {
     white-space: pre-wrap;
     word-break: break-word;
-    font-size: var(--fs-lg);
-    line-height: var(--lh-lg);
-    letter-spacing: var(--ls-lg);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    letter-spacing: var(--ls-body);
   }
 
   .attach-list {
@@ -947,7 +947,7 @@
     background: var(--bg-canvas);
     border: 1px solid var(--border);
     color: var(--text-secondary);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
 
   .sys-row {
@@ -962,7 +962,8 @@
     background: var(--bg-error);
     border: 1px solid var(--red-border);
     color: var(--red);
-    font-size: 12.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -1032,7 +1033,8 @@
     padding: 3px 8px 3px 2px;
     border-radius: var(--radius-sm);
     color: var(--text-muted);
-    font-size: 12.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
   }
 
   .activity-toggle:hover {
@@ -1048,7 +1050,7 @@
   }
 
   .activity-chevron {
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     color: var(--text-faint);
   }
 
@@ -1083,13 +1085,14 @@
     padding: 3px 6px;
     text-align: left;
     color: var(--text-secondary);
-    font-size: 12.5px;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
   }
 
   .rail-open-log {
     padding: 2px 6px;
     border-radius: var(--radius-sm);
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -1106,8 +1109,8 @@
   }
 
   .thinking-rail :global(.md) {
-    font-size: 12.5px;
-    line-height: 1.55;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
     color: var(--text-muted);
     gap: 6px;
   }
@@ -1142,7 +1145,7 @@
 
   .rail-hint {
     color: var(--text-faint);
-    font-size: 11px;
+    font-size: var(--fs-2xs);
     flex-shrink: 0;
   }
 
@@ -1153,8 +1156,8 @@
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--text-secondary);
-    font-size: 11.5px;
-    line-height: 1.5;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
     overflow-x: auto;
     white-space: pre-wrap;
   }
@@ -1164,7 +1167,7 @@
   }
 
   .thinking-hint {
-    font-size: 13px;
+    font-size: var(--fs-sm);
     color: var(--text-muted);
   }
 
@@ -1206,14 +1209,15 @@
   }
 
   .approval-badge {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--amber);
     flex-shrink: 0;
   }
 
   .approval-reason {
-    font-size: 13px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
     color: var(--text-primary);
   }
 
@@ -1224,6 +1228,8 @@
     background: var(--bg-code);
     border: 1px solid var(--border);
     color: var(--text-primary);
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
     overflow-x: auto;
     white-space: pre-wrap;
     word-break: break-all;
@@ -1235,7 +1241,7 @@
   }
 
   .approval-resolved {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
@@ -1263,7 +1269,7 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-primary);
   }
@@ -1279,9 +1285,9 @@
   }
 
   .summary-text {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
     color: var(--text-secondary);
-    line-height: 1.5;
   }
 
   .file-list {
@@ -1306,7 +1312,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-secondary);
     text-align: left;
   }
@@ -1333,7 +1339,7 @@
     display: inline-flex;
     gap: 5px;
     flex-shrink: 0;
-    font-size: 11px;
+    font-size: var(--fs-2xs);
   }
 
   .stat-add {
@@ -1346,7 +1352,7 @@
 
   .diff-status {
     padding: 4px 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--text-muted);
   }
 
@@ -1360,8 +1366,8 @@
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--text-secondary);
-    font-size: 12px;
-    line-height: 1.5;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-xs);
     max-height: 300px;
     overflow: auto;
     white-space: pre;
@@ -1390,7 +1396,7 @@
 
   .btn-sm {
     padding: 3px 9px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     border-radius: var(--radius-sm);
   }
 

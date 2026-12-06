@@ -191,11 +191,11 @@
   .md {
     display: flex;
     flex-direction: column;
-    gap: 11px;
+    gap: 10px;
     color: var(--text-primary);
-    font-size: var(--fs-transcript);
-    line-height: var(--lh-transcript);
-    letter-spacing: var(--ls-transcript);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    letter-spacing: var(--ls-body);
     font-weight: 400;
   }
 
@@ -207,32 +207,32 @@
   .md-h {
     font-weight: 600;
     color: var(--text-primary);
-    letter-spacing: -0.02em;
+    letter-spacing: var(--ls-title);
     margin-top: 8px;
   }
 
   .md-h1 {
-    font-size: 1.32em;
-    line-height: 1.35;
+    font-size: var(--fs-title);
+    line-height: var(--lh-title);
     padding-bottom: 5px;
     border-bottom: 1px solid var(--border);
   }
 
   .md-h2 {
-    font-size: 1.18em;
-    line-height: 1.38;
+    font-size: var(--fs-h2);
+    line-height: var(--lh-h2);
   }
 
   .md-h3 {
-    font-size: 1.06em;
-    line-height: 1.42;
+    font-size: var(--fs-h3);
+    line-height: var(--lh-h3);
   }
 
   .md-h4,
   .md-h5,
   .md-h6 {
-    font-size: 0.98em;
-    line-height: 1.45;
+    font-size: var(--fs-body);
+    line-height: var(--lh-base);
     color: var(--text-secondary);
   }
 
@@ -313,7 +313,7 @@
     border-radius: 5px;
     background: var(--bg-inline-code);
     color: var(--text-primary);
-    font-size: 0.87em;
+    font-size: 0.9em;
   }
 
   /* GFM Table */
@@ -328,8 +328,8 @@
   .md-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-base);
-    line-height: var(--lh-base);
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
   }
 
   .md-table th,
@@ -400,8 +400,8 @@
     overflow-x: auto;
     white-space: pre;
     color: var(--text-primary);
-    font-size: 13px;
-    line-height: 1.58;
+    font-size: var(--fs-code);
+    line-height: var(--lh-code);
   }
 
   /* Syntax highlight colors (Cursor Light & Dark adaptive) */
