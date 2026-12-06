@@ -343,6 +343,10 @@
     return i18n.t.stepsRunning(tools.length, failed);
   }
 
+  function normalizeThinking(raw: string): string {
+    return raw.replace(/\*\*\*\*/g, '**\n\n**');
+  }
+
   function groupStatus(tools: ToolActivityCard[]): 'running' | 'done' | 'failed' {
     if (tools.some((t) => t.status === 'running')) return 'running';
     if (tools.some((t) => t.status === 'failed')) return 'failed';
@@ -466,7 +470,13 @@
                       <span class="activity-chevron">{thinkOpen ? '▾' : '▸'}</span>
                     </button>
                     {#if thinkOpen}
-                      <div class="thinking-rail">{item.thinking}</div>
+                      <div class="thinking-rail">
+                        <LiteMarkdown
+                          text={normalizeThinking(item.thinking)}
+                          onOpenUrl={onOpenPreview}
+                          {onOpenLocalPath}
+                        />
+                      </div>
                     {/if}
                   </div>
                 {/if}
@@ -692,8 +702,15 @@
   </div>
 
   {#if showJumpBottom && items.length > 0}
-    <button class="jump-bottom" onclick={scrollToBottom}>
-      {i18n.t.jumpBottom}
+    <button
+      class="jump-bottom"
+      title={i18n.t.jumpBottom}
+      aria-label={i18n.t.jumpBottom}
+      onclick={scrollToBottom}
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+        <path d="M8 3.2v9.4M4.3 9.2L8 12.8l3.7-3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
     </button>
   {/if}
 </div>
@@ -710,7 +727,7 @@
   .viewport {
     flex: 1;
     overflow-y: auto;
-    padding: 8px 28px 20px;
+    padding: 8px 28px 36px;
     contain: strict;
   }
 
@@ -1086,11 +1103,18 @@
     margin-left: 5px;
     padding: 4px 0 4px 14px;
     border-left: 1px solid var(--rail);
+  }
+
+  .thinking-rail :global(.md) {
     font-size: 12.5px;
     line-height: 1.55;
     color: var(--text-muted);
-    white-space: pre-wrap;
-    word-break: break-word;
+    gap: 6px;
+  }
+
+  .thinking-rail :global(.md strong) {
+    font-weight: 500;
+    color: var(--text-secondary);
   }
 
   .dot-think {
@@ -1395,15 +1419,23 @@
 
   .jump-bottom {
     position: absolute;
-    bottom: 12px;
+    bottom: 10px;
     left: 50%;
     transform: translateX(-50%);
-    padding: 4px 12px;
-    border-radius: 999px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
     background: var(--bg-composer);
     border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: var(--float-shadow);
+  }
+
+  .jump-bottom:hover {
     color: var(--text-primary);
-    font-size: 12px;
-    box-shadow: var(--composer-shadow);
+    border-color: var(--border-focus);
   }
 </style>

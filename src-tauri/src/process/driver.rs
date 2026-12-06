@@ -588,14 +588,12 @@ impl Driver {
             "item/reasoning/summaryTextDelta" => {
                 let p: Rpc = parse(f.params)?;
                 if p.thread_id == self.session && !p.delta.is_empty() {
-                    let count = self
-                        .turn
-                        .as_mut()
-                        .unwrap()
-                        .reasoning_parts
+                    let parts = &mut self.turn.as_mut().unwrap().reasoning_parts;
+                    let had_prior = !parts.is_empty();
+                    let count = parts
                         .entry((p.item_id.into_owned(), p.summary_index))
                         .or_default();
-                    let new_part = *count == 0 && p.summary_index > 0;
+                    let new_part = *count == 0 && had_prior;
                     *count += p.delta.len();
                     if new_part {
                         self.thinking("\n\n");

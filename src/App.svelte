@@ -259,9 +259,17 @@
     if (explicit && (activeModelEfforts.length === 0 || activeModelEfforts.includes(explicit))) {
       return explicit;
     }
+    const cliDef = activeCliInfo?.default_effort;
+    if (
+      cliDef &&
+      currentModelId === activeCliInfo?.default_model &&
+      (activeModelEfforts.length === 0 || activeModelEfforts.includes(cliDef))
+    ) {
+      return cliDef;
+    }
     return (
       currentModelObj?.default_effort ??
-      activeCliInfo?.default_effort ??
+      cliDef ??
       activeModelEfforts[0] ??
       null
     );
@@ -1564,7 +1572,11 @@
                             <span class="row-label">{task.title}</span>
                           {/if}
 
-                          <span class="row-pill mono">{folderName(task.project_dir)}</span>
+                          {#if task.title.trim().toLowerCase() !== folderName(task.project_dir).toLowerCase()}
+                            <span class="row-pill mono">{folderName(task.project_dir)}</span>
+                          {:else}
+                            <span class="row-time">{formatRelTime(task.updated_at)}</span>
+                          {/if}
 
                           <button
                             class="row-close"
@@ -1653,7 +1665,7 @@
                             <CliIcon type={selectedCli} size={13.5} />
                           </span>
                           <span class="row-label">{i18n.t.draftTitle}</span>
-                          <span class="cli-tag mono">{cliShort(selectedCli)}</span>
+                          <span class="row-time">{i18n.t.justNow}</span>
                         </div>
                       {/if}
 
@@ -1696,7 +1708,7 @@
                             <span class="row-label">{task.title}</span>
                           {/if}
 
-                          <span class="cli-tag mono">{cliShort(task.cli_type)}</span>
+                          <span class="row-time">{formatRelTime(task.updated_at)}</span>
 
                           <button
                             class="row-close"
@@ -2784,8 +2796,14 @@
     flex-shrink: 0;
   }
 
+  .row-time {
+    font-size: 11px;
+    color: var(--text-faint);
+    flex-shrink: 0;
+  }
+
   .session-row:hover .row-pill,
-  .session-row:hover .cli-tag {
+  .session-row:hover .row-time {
     display: none;
   }
 
@@ -2796,19 +2814,6 @@
   .row-close:hover {
     background: var(--bg-error);
     color: var(--red);
-  }
-
-  .cli-tag {
-    font-size: 10.5px;
-    padding: 0 5px;
-    border-radius: 4px;
-    background: var(--bg-surface);
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  .session-row.active .cli-tag {
-    background: var(--bg-composer);
   }
 
   .idle-repos {
