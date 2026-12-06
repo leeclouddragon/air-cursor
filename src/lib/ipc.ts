@@ -183,6 +183,27 @@ export const ipc = {
     return '';
   },
 
+  async getDisplayRefreshRate(): Promise<number> {
+    if (isTauriRuntime()) {
+      try {
+        return await tauriInvoke<number>('get_display_refresh_rate');
+      } catch {
+        return 60;
+      }
+    }
+    return 120;
+  },
+
+  async setWindowTheme(theme: 'light' | 'dark'): Promise<void> {
+    if (isTauriRuntime()) {
+      try {
+        await tauriInvoke<void>('set_window_theme', { theme });
+      } catch {
+        // ignore on non-macOS or early boot
+      }
+    }
+  },
+
   async listWorkspaceRepos(): Promise<string[]> {
     if (isTauriRuntime()) return tauriInvoke<string[]>('list_workspace_repos');
     return [

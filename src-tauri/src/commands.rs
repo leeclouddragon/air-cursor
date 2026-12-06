@@ -250,6 +250,16 @@ pub fn get_default_dir() -> String {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub fn get_display_refresh_rate(window: tauri::WebviewWindow) -> u32 {
+    crate::macos_motion::refresh_window_fps(&window)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+    crate::macos_motion::apply_window_theme(&window, &theme)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub fn list_workspace_repos() -> Vec<String> {
     let Some(home) = std::env::var_os("HOME") else {
         return vec![];

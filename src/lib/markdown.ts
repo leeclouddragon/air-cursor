@@ -231,9 +231,108 @@ export function parseInline(raw: string, depth = 0): InlineToken[] {
   return tokens;
 }
 
+const BLOCK_CACHE_LIMIT = 180;
+const blockCache = new Map<string, MdBlock[]>();
+
+const HIGHLIGHT_CACHE_LIMIT = 256;
+const highlightCache = new Map<string, HighlightSpan[][]>();
+
+function lruGet<V>(map: Map<string, V>, key: string): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+function lruSet<V>(map: Map<string, V>, key: string, val: V, limit: number) {
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
+/**
+ * Find the last safe top-level blank-line boundary outside fenced code blocks,
+ * so live 120Hz streaming caches completed prefix blocks and only re-parses the
+ * trailing paragraph/fence.
+ */
+function findStableSplitIndex(normalized: string): number {
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let lastSplit = -1;
+  let lineStart = 0;
+  const len = normalized.length;
+
+  while (lineStart <= len) {
+    let lineEnd = normalized.indexOf('\n', lineStart);
+    if (lineEnd === -1) lineEnd = len;
+    const line = normalized.slice(lineStart, lineEnd);
+
+    if (!inFence) {
+      const m = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (m) {
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+      } else if (line.trim() === '' && lineEnd < len) {
+        // Check we're not right before a table/list continuation that needs lookahead:
+        // blank lines safely separate top-level paragraphs, headings, tables, and closed fences.
+        lastSplit = lineEnd + 1;
+      }
+    } else {
+      const trimmed = line.trim();
+      if (
+        trimmed.length >= fenceLen &&
+        trimmed[0] === fenceChar &&
+        trimmed.split('').every((ch) => ch === fenceChar)
+      ) {
+        inFence = false;
+      }
+    }
+
+    if (lineEnd === len) break;
+    lineStart = lineEnd + 1;
+  }
+
+  return lastSplit;
+}
+
 export function parseMarkdown(text: string): MdBlock[] {
   if (!text) return [];
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const fullCached = lruGet(blockCache, text);
+  if (fullCached) return fullCached;
+
+  const normalized = text.includes('\r') ? text.replace(/\r\n/g, '\n') : text;
+  // Incremental streaming fast-path: reuse cached parsed blocks for the stable prefix
+  if (normalized.length > 240) {
+    const splitAt = findStableSplitIndex(normalized);
+    if (splitAt > 80 && splitAt < normalized.length) {
+      const prefix = normalized.slice(0, splitAt);
+      const tail = normalized.slice(splitAt);
+      let prefixBlocks = lruGet(blockCache, prefix);
+      if (!prefixBlocks) {
+        prefixBlocks = parseMarkdownCore(prefix);
+        lruSet(blockCache, prefix, prefixBlocks, BLOCK_CACHE_LIMIT);
+      }
+      const tailBlocks = parseMarkdownCore(tail);
+      const combined = [...prefixBlocks, ...tailBlocks];
+      lruSet(blockCache, text, combined, BLOCK_CACHE_LIMIT);
+      return combined;
+    }
+  }
+
+  const parsed = parseMarkdownCore(normalized);
+  lruSet(blockCache, text, parsed, BLOCK_CACHE_LIMIT);
+  return parsed;
+}
+
+function parseMarkdownCore(normalized: string): MdBlock[] {
+  if (!normalized) return [];
+  const lines = normalized.split('\n');
   const out: MdBlock[] = [];
   let i = 0;
 
@@ -373,6 +472,15 @@ const KEYWORDS = new Set([
 ]);
 
 export function highlightCodeLines(code: string, lang: string): HighlightSpan[][] {
+  const cacheKey = `${lang}\0${code}`;
+  const cached = lruGet(highlightCache, cacheKey);
+  if (cached) return cached;
+  const result = highlightCodeLinesCore(code, lang);
+  lruSet(highlightCache, cacheKey, result, HIGHLIGHT_CACHE_LIMIT);
+  return result;
+}
+
+function highlightCodeLinesCore(code: string, lang: string): HighlightSpan[][] {
   const lower = lang.toLowerCase();
   const rawLines = code.split('\n');
 

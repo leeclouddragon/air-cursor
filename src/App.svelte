@@ -1,11 +1,34 @@
 <script lang="ts">
-  // 模块定位：AirCursor 主界面——Cursor 3.33 级克制视觉 × 极轻多 CLI（Codex / Claude / Agy）并发调度台。
-  // 核心工作流：选目录与 CLI → 提需求 → 审权限 → 人话验收 & 浏览器预览 → 一键退回；关任务即毁进程。
+  // AirCursor — 90/100 克制优雅 × macOS Tahoe Liquid Glass × 120Hz ProMotion 控制台
+  // Less is more：单一冷静侧栏（Projects / Agents 液态玻璃透镜切换）+ 悬浮液态玻璃顶栏与输入胶囊 + 120Hz 物理弹簧缩放
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import { i18n } from './lib/i18n.svelte';
   import CliIcon from './lib/CliIcon.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
+  import {
+    GlassButton,
+    GlassCard,
+    GlassLayer,
+    GlassLens,
+    GlassSwap,
+    GlassSwitch,
+    setGlassTempo,
+  } from './lib/liquid-glass';
+  import {
+    SPRING,
+    SpringValue,
+    createStreamSmoother,
+    macosBackdrop,
+    macosCanvasReveal,
+    macosPageSlide,
+    macosPop,
+    macosPopover,
+    macosSheet,
+    macosSlide,
+    probeEffectiveFps,
+    withThemeTransition,
+  } from './lib/motion';
   import type {
     ChatItem,
     CliInfo,
@@ -18,12 +41,14 @@
   const CODEX_DESKTOP_BASELINE_MB = 1503;
   const THEME_STORAGE_KEY = 'aircursor-theme-v2';
   const SIDEBAR_STORAGE_KEY = 'aircursor-sidebar-collapsed';
+  const SIDEBAR_MODE_STORAGE_KEY = 'aircursor-sidebar-mode-v1';
   const LAST_TASK_STORAGE_KEY = 'aircursor-last-task';
   const LAST_CLI_STORAGE_KEY = 'aircursor-last-cli';
   const CLI_CONFIGS_STORAGE_KEY = 'aircursor-cli-configs-v1';
   const ZOOM_STORAGE_KEY = 'aircursor-zoom';
 
   type Theme = 'light' | 'dark';
+  type SidebarMode = 'projects' | 'agents';
   type ConfigMenuPage = 'root' | 'model' | 'effort' | 'agent';
 
   interface CliRuntimePrefs {
@@ -42,12 +67,18 @@
 
   let theme = $state<Theme>('light');
   let uiZoom = $state(1);
+  let committedZoom = $state(1);
+  let visualZoom = $state(1);
+  let showZoomHud = $state(false);
+  let displayHz = $state(120);
+
   let sidebarCollapsed = $state(false);
-  let showAgentsSection = $state(true);
-  let showProjectsSection = $state(true);
+  let sidebarMode = $state<SidebarMode>('projects');
+  let sidebarSlideDir = $state<1 | -1>(1);
   let showAllIdleRepos = $state(false);
   let collapsedAgents = $state<Record<string, boolean>>({});
   let collapsedProjects = $state<Record<string, boolean>>({});
+
   let showPalette = $state(false);
   let paletteQuery = $state('');
   let paletteIndex = $state(0);
@@ -55,6 +86,7 @@
   let showMoreMenu = $state(false);
   let showCliMenu = $state(false);
   let configMenuPage = $state<ConfigMenuPage>('root');
+  let configSlideDir = $state<1 | -1>(1);
   let cliPrefs = $state<Record<string, CliRuntimePrefs>>({});
 
   let clis = $state<CliInfo[]>([]);
@@ -92,14 +124,42 @@
   let fileInputEl: HTMLInputElement | undefined = $state();
   let paletteInputEl: HTMLInputElement | undefined = $state();
   let slashIndex = $state(0);
-  let lastTextareaRows = 1;
 
   let unlistenEvents: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
   let metricsTimer: number | null = null;
   let errorTimer: number | null = null;
+  let zoomHudTimer: number | null = null;
   let queuedEvents: TaskEventEnvelope[] = [];
   let rafHandle: number | null = null;
+
+  // 120Hz continuous GPU spring zoom (settles cleanly onto pixel-sharp CSS zoom)
+  const zoomSpring = new SpringValue(1, SPRING.ZOOM, (val, settled) => {
+    visualZoom = val;
+    if (settled) {
+      committedZoom = val;
+      visualZoom = val;
+      document.documentElement.style.zoom = String(val);
+    }
+  });
+
+  const zoomScaleRatio = $derived(
+    committedZoom > 0 ? visualZoom / committedZoom : 1
+  );
+
+  // 120Hz adaptive stream smoother for buttery-smooth token cadence
+  const streamSmoother = createStreamSmoother((entries) => {
+    for (const entry of entries) {
+      if (entry.taskId !== activeTaskId) continue;
+      applySmoothedDelta(
+        entry.messageId,
+        entry.field,
+        entry.delta,
+        entry.seq,
+        entry.timestamp
+      );
+    }
+  });
 
   const activeTask = $derived(
     tasks.find((t) => t.task_id === activeTaskId) ?? null
@@ -227,6 +287,8 @@
     showAllIdleRepos ? idleRepos : idleRepos.slice(0, 5)
   );
 
+  const visibleClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
+
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
 
   const activeCliInfo = $derived(
@@ -256,7 +318,10 @@
 
   const currentEffort = $derived.by(() => {
     const explicit = activeTask?.effort ?? cliPrefs[currentCliType]?.effort;
-    if (explicit && (activeModelEfforts.length === 0 || activeModelEfforts.includes(explicit))) {
+    if (
+      explicit &&
+      (activeModelEfforts.length === 0 || activeModelEfforts.includes(explicit))
+    ) {
       return explicit;
     }
     const cliDef = activeCliInfo?.default_effort;
@@ -367,7 +432,9 @@
         },
       },
     ];
-    return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q));
+    return all.filter(
+      (c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q)
+    );
   });
 
   const paletteItems = $derived.by((): PaletteItem[] => {
@@ -447,6 +514,7 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = theme;
+    void ipc.setWindowTheme(theme);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -455,9 +523,8 @@
   });
 
   $effect(() => {
-    document.documentElement.style.zoom = String(uiZoom);
     try {
-      localStorage.setItem(ZOOM_STORAGE_KEY, String(uiZoom));
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
     } catch {
       // ignore
     }
@@ -465,7 +532,7 @@
 
   $effect(() => {
     try {
-      localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? '1' : '0');
+      localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, sidebarMode);
     } catch {
       // ignore
     }
@@ -559,6 +626,18 @@
     }
   }
 
+  function setSidebarMode(next: SidebarMode) {
+    if (next === sidebarMode) return;
+    sidebarSlideDir = next === 'agents' ? 1 : -1;
+    sidebarMode = next;
+  }
+
+  function setConfigPage(next: ConfigMenuPage) {
+    if (next === configMenuPage) return;
+    configSlideDir = next === 'root' ? -1 : 1;
+    configMenuPage = next;
+  }
+
   function toggleAgentGroup(cliType: CliType) {
     collapsedAgents = {
       ...collapsedAgents,
@@ -574,11 +653,41 @@
   }
 
   function toggleTheme() {
-    theme = theme === 'light' ? 'dark' : 'light';
+    withThemeTransition(() => {
+      theme = theme === 'light' ? 'dark' : 'light';
+    });
+  }
+
+  function setZoomTarget(nextRaw: number, showHud = true) {
+    const clamped = Math.min(1.25, Math.max(0.85, Math.round(nextRaw * 100) / 100));
+    uiZoom = clamped;
+    zoomSpring.setTarget(clamped);
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+    if (showHud) {
+      showZoomHud = true;
+      if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
+      zoomHudTimer = window.setTimeout(() => {
+        showZoomHud = false;
+      }, 950);
+    }
   }
 
   function adjustZoom(delta: number) {
-    uiZoom = Math.min(1.25, Math.max(0.85, Math.round((uiZoom + delta) * 20) / 20));
+    const stepped = Math.round((uiZoom + delta) * 20) / 20;
+    setZoomTarget(stepped, true);
+  }
+
+  function handlePinchWheel(e: WheelEvent) {
+    // macOS trackpad pinch-to-zoom fires ctrlKey wheel events
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const delta = -e.deltaY * 0.004;
+    if (Math.abs(delta) < 0.001) return;
+    setZoomTarget(uiZoom + delta, true);
   }
 
   function openPalette() {
@@ -600,13 +709,18 @@
 
   function autoResizeComposer() {
     if (!textareaEl) return;
-    const val = draftText;
-    const lineBreaks = val.split('\n').length;
-    const approxRows = Math.min(7, Math.max(lineBreaks, Math.ceil(val.length / 46)));
-    if (approxRows === 1 && lastTextareaRows === 1) return;
-    lastTextareaRows = approxRows;
-    const targetPx = Math.min(168, Math.max(24, approxRows * 24));
-    textareaEl.style.height = `${targetPx}px`;
+    if (!draftText) {
+      textareaEl.style.height = '24px';
+      return;
+    }
+    // Measure accurate content height (works seamlessly for CJK, emoji, and wrapped text)
+    const prevTransition = textareaEl.style.transition;
+    textareaEl.style.transition = 'none';
+    textareaEl.style.height = '24px';
+    const measured = Math.min(176, Math.max(24, textareaEl.scrollHeight));
+    textareaEl.style.height = `${measured}px`;
+    void textareaEl.offsetHeight;
+    textareaEl.style.transition = prevTransition;
   }
 
   function focusComposer() {
@@ -614,10 +728,17 @@
   }
 
   onMount(async () => {
+    setGlassTempo('quick');
+    document.documentElement.dataset.glassTempo = 'quick';
+
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
       if (savedTheme === 'light' || savedTheme === 'dark') theme = savedTheme;
       sidebarCollapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+      const savedMode = localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
+      if (savedMode === 'projects' || savedMode === 'agents') {
+        sidebarMode = savedMode;
+      }
       const savedCli = localStorage.getItem(LAST_CLI_STORAGE_KEY) as CliType | null;
       if (savedCli === 'codex' || savedCli === 'claude' || savedCli === 'agy') {
         selectedCli = savedCli;
@@ -625,6 +746,10 @@
       const savedZoom = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
       if (savedZoom >= 0.85 && savedZoom <= 1.25) {
         uiZoom = savedZoom;
+        committedZoom = savedZoom;
+        visualZoom = savedZoom;
+        zoomSpring.jump(savedZoom);
+        document.documentElement.style.zoom = String(savedZoom);
       }
       const savedPrefs = localStorage.getItem(CLI_CONFIGS_STORAGE_KEY);
       if (savedPrefs) {
@@ -634,6 +759,13 @@
     } catch {
       // ignore
     }
+
+    // Detect ProMotion / display refresh rate cleanly (runs once, 0 idle overhead)
+    void Promise.all([ipc.getDisplayRefreshRate(), probeEffectiveFps(20)]).then(
+      ([nativeHz, liveHz]) => {
+        displayHz = Math.max(nativeHz, liveHz);
+      }
+    );
 
     try {
       const [detectedClis, initialTasks, initialMetrics, workspaceRepos] =
@@ -676,6 +808,7 @@
 
     window.addEventListener('keydown', handleGlobalShortcuts);
     window.addEventListener('click', handleWindowClick);
+    window.addEventListener('wheel', handlePinchWheel, { passive: false });
 
     metricsTimer = window.setInterval(async () => {
       try {
@@ -689,11 +822,15 @@
   onDestroy(() => {
     unlistenEvents?.();
     unlistenDrop?.();
+    streamSmoother.destroy();
+    zoomSpring.cancel();
     window.removeEventListener('keydown', handleGlobalShortcuts);
     window.removeEventListener('click', handleWindowClick);
+    window.removeEventListener('wheel', handlePinchWheel);
     if (rafHandle !== null) window.cancelAnimationFrame(rafHandle);
     if (metricsTimer !== null) window.clearInterval(metricsTimer);
     if (errorTimer !== null) window.clearTimeout(errorTimer);
+    if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
   });
 
   function handleWindowClick() {
@@ -714,6 +851,7 @@
   }
 
   function startDraft(dir: string | null, cli?: CliType) {
+    streamSmoother.flush();
     clearError();
     if (cli) selectedCli = cli;
     const targetDir = dir ?? currentDir ?? repos[0] ?? null;
@@ -726,6 +864,7 @@
   }
 
   async function selectTask(taskId: string, pushHistory = true) {
+    streamSmoother.flush();
     clearError();
     activeTaskId = taskId;
     if (unreadTaskIds[taskId]) {
@@ -744,6 +883,7 @@
     }
     try {
       const page = await ipc.getMessages(taskId, null, 80);
+      if (activeTaskId !== taskId) return;
       items = page.items;
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
@@ -782,6 +922,49 @@
     }
   }
 
+  function findMessageIndexTail(messageId: string): number {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].id === messageId) return i;
+    }
+    return -1;
+  }
+
+  function applySmoothedDelta(
+    messageId: string,
+    field: 'text' | 'thinking',
+    delta: string,
+    seq: number,
+    timestamp: number
+  ) {
+    const idx = findMessageIndexTail(messageId);
+    if (idx >= 0) {
+      if (field === 'thinking') {
+        items[idx] = {
+          ...items[idx],
+          thinking: (items[idx].thinking ?? '') + delta,
+        };
+      } else {
+        items[idx] = {
+          ...items[idx],
+          text: items[idx].text + delta,
+        };
+      }
+    } else {
+      totalCount++;
+      items = [
+        ...items,
+        {
+          id: messageId,
+          seq,
+          role: 'assistant',
+          text: field === 'text' ? delta : '',
+          thinking: field === 'thinking' ? delta : undefined,
+          created_at: timestamp,
+        },
+      ];
+    }
+  }
+
   function enqueueStreamBatch(batch: TaskEventEnvelope[]) {
     queuedEvents.push(...batch);
     if (rafHandle === null) {
@@ -809,6 +992,9 @@
     }
 
     if (payload.kind === 'task_status_changed') {
+      if (payload.status !== 'running') {
+        streamSmoother.flush(task_id);
+      }
       tasks = tasks.map((t) =>
         t.task_id === task_id
           ? {
@@ -834,48 +1020,34 @@
     }
 
     if (payload.kind === 'thinking_delta') {
-      const idx = items.findIndex((m) => m.id === payload.message_id);
-      if (idx >= 0) {
-        items[idx] = {
-          ...items[idx],
-          thinking: (items[idx].thinking ?? '') + payload.delta,
-        };
-      } else {
-        totalCount++;
-        items = [
-          ...items,
-          {
-            id: payload.message_id,
-            seq: ev.seq,
-            role: 'assistant',
-            text: '',
-            thinking: payload.delta,
-            created_at: ev.timestamp,
-          },
-        ];
-      }
+      streamSmoother.push(
+        task_id,
+        payload.message_id,
+        'thinking',
+        payload.delta,
+        ev.seq,
+        ev.timestamp
+      );
       return;
     }
 
     if (payload.kind === 'text_delta') {
-      const idx = items.findIndex((m) => m.id === payload.message_id);
-      if (idx >= 0) {
-        items[idx] = { ...items[idx], text: items[idx].text + payload.delta };
-      } else {
-        totalCount++;
-        items = [
-          ...items,
-          {
-            id: payload.message_id,
-            seq: ev.seq,
-            role: 'assistant',
-            text: payload.delta,
-            created_at: ev.timestamp,
-          },
-        ];
-      }
-    } else if (payload.kind === 'tool_activity') {
-      const idx = items.findIndex((m) => m.id === payload.message_id);
+      streamSmoother.push(
+        task_id,
+        payload.message_id,
+        'text',
+        payload.delta,
+        ev.seq,
+        ev.timestamp
+      );
+      return;
+    }
+
+    // Structural events flush any pending text smoothly & immediately so order is exact
+    streamSmoother.flush(task_id);
+
+    if (payload.kind === 'tool_activity') {
+      const idx = findMessageIndexTail(payload.message_id);
       if (idx >= 0) {
         const existing = items[idx].tools ?? [];
         const tIdx = existing.findIndex(
@@ -888,7 +1060,7 @@
         items[idx] = { ...items[idx], tools: nextTools };
       }
     } else if (payload.kind === 'approval_required') {
-      const idx = items.findIndex((m) => m.id === payload.message_id);
+      const idx = findMessageIndexTail(payload.message_id);
       if (idx >= 0) {
         items[idx] = { ...items[idx], approval: payload.approval };
       }
@@ -896,7 +1068,7 @@
         t.task_id === task_id ? { ...t, status: 'waiting_approval' } : t
       );
     } else if (payload.kind === 'turn_completed') {
-      const idx = items.findIndex((m) => m.id === payload.message_id);
+      const idx = findMessageIndexTail(payload.message_id);
       if (idx >= 0) {
         items[idx] = { ...items[idx], turn_summary: payload.summary };
       }
@@ -1011,6 +1183,7 @@
 
   async function handleCloseTask(e: MouseEvent, taskId: string) {
     e.stopPropagation();
+    streamSmoother.clear(taskId);
     clearError();
     try {
       await ipc.closeTask(taskId);
@@ -1051,10 +1224,8 @@
     const attach = [...pendingAttachments];
     draftText = '';
     pendingAttachments = [];
-    lastTextareaRows = 1;
     if (textareaEl) textareaEl.style.height = '24px';
 
-    // Optimistic message on frame 0
     const pendingId = crypto.randomUUID();
     items = [
       ...items,
@@ -1154,6 +1325,7 @@
 
   async function handleStop() {
     if (!activeTask) return;
+    streamSmoother.flush(activeTask.task_id);
     try {
       await ipc.stopTask(activeTask.task_id);
     } catch (err) {
@@ -1283,7 +1455,10 @@
         closePalette();
         return;
       }
-      if (showCliMenu) showCliMenu = false;
+      if (showCliMenu) {
+        showCliMenu = false;
+        configMenuPage = 'root';
+      }
       if (showMoreMenu) showMoreMenu = false;
       if (showMetricsPopover) showMetricsPopover = false;
       return;
@@ -1308,7 +1483,7 @@
     }
     if (key === '0') {
       e.preventDefault();
-      uiZoom = 1;
+      setZoomTarget(1, true);
       return;
     }
     if (key === 'n' && !e.shiftKey) {
@@ -1346,12 +1521,14 @@
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        slashIndex = (slashIndex - 1 + slashCommands.length) % slashCommands.length;
+        slashIndex =
+          (slashIndex - 1 + slashCommands.length) % slashCommands.length;
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        const chosen = slashCommands[Math.min(slashIndex, slashCommands.length - 1)];
+        const chosen =
+          slashCommands[Math.min(slashIndex, slashCommands.length - 1)];
         chosen?.run();
         return;
       }
@@ -1363,71 +1540,76 @@
   }
 </script>
 
-<div class="shell">
-  <!-- Left Sidebar: Agents-First Multi-CLI Console with Cursor 3.33 Aesthetic -->
-  {#if !sidebarCollapsed}
-    <aside class="sidebar">
-      <header class="sidebar-chrome" data-tauri-drag-region>
-        <div class="chrome-left">
-          <button
-            class="chrome-btn"
-            title={i18n.t.collapseSidebar}
-            aria-label={i18n.t.collapseSidebar}
-            onclick={() => (sidebarCollapsed = true)}
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
-              <path d="M5.8 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
-            </svg>
-          </button>
-          <button
-            class="chrome-btn {showPalette ? 'is-on' : ''}"
-            title={i18n.t.searchTooltip}
-            aria-label={i18n.t.searchAria}
-            onclick={openPalette}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <circle cx="7.2" cy="7.2" r="4.3" stroke="currentColor" stroke-width="1.3" />
-              <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-            </svg>
-          </button>
-        </div>
+<div class="stage-root">
+  <div
+    class="shell {showPalette ? 'is-recessed' : ''}"
+    style={Math.abs(zoomScaleRatio - 1) > 0.0005
+      ? `transform: scale(${zoomScaleRatio.toFixed(4)});`
+      : ''}
+  >
+    <!-- Floating macOS Tahoe Rounded Sidebar Island with 120Hz Spring Collapse -->
+    <div class="sidebar-wrap {sidebarCollapsed ? 'is-collapsed' : ''}">
+      <aside class="sidebar" aria-hidden={sidebarCollapsed}>
+        <header class="sidebar-chrome" data-tauri-drag-region>
+          <div class="chrome-left">
+            <button
+              class="chrome-btn"
+              title={i18n.t.collapseSidebar}
+              aria-label={i18n.t.collapseSidebar}
+              onclick={() => (sidebarCollapsed = true)}
+            >
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                <rect x="2" y="2.75" width="12" height="10.5" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+                <path d="M5.8 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
+              </svg>
+            </button>
+            <button
+              class="chrome-btn {showPalette ? 'is-on' : ''}"
+              title={i18n.t.searchTooltip}
+              aria-label={i18n.t.searchAria}
+              onclick={openPalette}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <circle cx="7.2" cy="7.2" r="4.2" stroke="currentColor" stroke-width="1.3" />
+                <path d="M10.4 10.4L13.5 13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
 
-        <div class="chrome-right">
-          <button
-            class="chrome-btn"
-            disabled={!canGoBack}
-            title={i18n.t.prevTask}
-            aria-label={i18n.t.prevTask}
-            onclick={goBack}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <path d="M9.8 4L5.8 8l4 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-          <button
-            class="chrome-btn"
-            disabled={!canGoForward}
-            title={i18n.t.nextTask}
-            aria-label={i18n.t.nextTask}
-            onclick={goForward}
-          >
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <path d="M6.2 4l4 4-4 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </button>
-        </div>
-      </header>
+          <div class="chrome-right">
+            <button
+              class="chrome-btn"
+              disabled={!canGoBack}
+              title={i18n.t.prevTask}
+              aria-label={i18n.t.prevTask}
+              onclick={goBack}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M9.6 4.2L5.8 8l3.8 3.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button
+              class="chrome-btn"
+              disabled={!canGoForward}
+              title={i18n.t.nextTask}
+              aria-label={i18n.t.nextTask}
+              onclick={goForward}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M6.4 4.2L10.2 8l-3.8 3.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+        </header>
 
-      <div class="sidebar-scroll">
-        <!-- Primary Action + Waiting Approval Alert -->
-        <nav class="nav-actions">
+        <!-- Primary Action + Segmented Liquid Glass Lens Switcher (Zero Duplication) -->
+        <div class="sidebar-top-controls">
           <button
             class="nav-row {!activeTask && draftDir ? 'is-active-draft' : ''}"
             onclick={() => startDraft(currentDir)}
           >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <path d="M13.5 2.5L2.5 6.8l4.5 1.8 1.8 4.5 4.7-10.6z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+              <path d="M11.6 2.6l1.8 1.8-7.4 7.4-2.5.7.7-2.5 7.4-7.4z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
             </svg>
             <span>{i18n.t.newTask}</span>
             <span class="nav-kbd mono">⌘N</span>
@@ -1436,997 +1618,1284 @@
           {#if waitingTasks.length > 0}
             <button
               class="waiting-banner"
+              transition:macosPop={{ y: -4, scale: 0.96, duration: 220 }}
               onclick={() => selectTask(waitingTasks[0].task_id)}
             >
               <span class="waiting-left">
                 <span class="dot dot-waiting"></span>
                 <span>{i18n.t.waitingApprovalBanner(waitingTasks.length)}</span>
               </span>
-              <span class="mono">→</span>
+              <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                <path d="M4.5 2.75L7.75 6L4.5 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
             </button>
           {/if}
-        </nav>
 
-        <!-- Section 1: By Coding Agent Group (with official brand icons) -->
-        <section class="side-section">
-          <div class="section-head">
-            <button
-              class="section-toggle"
-              onclick={() => (showAgentsSection = !showAgentsSection)}
+          <!-- Authentic WebGL2 Refracting GlassLens Segmented Control -->
+          <div class="seg-row">
+            <div
+              class="glass-seg"
+              role="radiogroup"
+              aria-label="Sidebar grouping"
+              data-glass-host=""
             >
-              <span>{i18n.t.sectionAgents}</span>
-              <span class="section-chev">{showAgentsSection ? '▾' : '▸'}</span>
-            </button>
-            {#if tasks.length > 0}
-              <span class="section-meta mono">{i18n.t.activeCount(tasks.length)}</span>
-            {/if}
-          </div>
-
-          {#if showAgentsSection}
-            <div class="group-list">
-              {#each agentGroups as group (group.cliType)}
-                {@const hasChildren = group.tasks.length > 0 || group.hasDraft}
-                {@const isExpanded = hasChildren && !collapsedAgents[group.cliType]}
-                <div class="side-group">
-                  <div
-                    class="group-head {group.available ? '' : 'is-disabled'}"
-                    role="button"
-                    tabindex="0"
-                    title={hasChildren
-                      ? i18n.t.agentTaskCount(group.label, group.tasks.length)
-                      : group.available
-                        ? i18n.t.startWithAgent(group.label)
-                        : i18n.t.agentNotInstalled(group.label)}
-                    onclick={() => {
-                      if (hasChildren) {
-                        toggleAgentGroup(group.cliType);
-                      } else if (group.available) {
-                        startDraft(currentDir, group.cliType);
-                      }
-                    }}
-                    onkeydown={(e) => {
-                      if (e.key !== 'Enter') return;
-                      if (hasChildren) toggleAgentGroup(group.cliType);
-                      else if (group.available) startDraft(currentDir, group.cliType);
-                    }}
-                  >
-                    <span class="group-ico">
-                      <CliIcon type={group.cliType} size={15} />
-                    </span>
-                    <span class="group-title">{group.label}</span>
-
-                    <div class="group-right">
-                      {#if group.tasks.length > 0}
-                        <span class="group-count mono">{group.tasks.length}</span>
-                      {:else if !group.available}
-                        <span class="group-muted">{i18n.t.notInstalled}</span>
-                      {:else}
-                        <span class="group-muted mono">~{Math.round(group.baselineMb)}M</span>
-                      {/if}
-
-                      {#if group.available}
-                        <button
-                          class="group-plus"
-                          title={i18n.t.startWithAgent(group.label)}
-                          aria-label={i18n.t.startWithAgent(group.label)}
-                          onclick={(e) => {
-                            e.stopPropagation();
-                            startDraft(currentDir, group.cliType);
-                          }}
-                        >
-                          +
-                        </button>
-                      {/if}
-                    </div>
-                  </div>
-
-                  {#if isExpanded}
-                    <div class="group-children">
-                      {#if group.hasDraft && draftDir}
-                        <div class="session-row active is-draft-row">
-                          <span class="session-dot-slot">
-                            <span class="dot dot-draft"></span>
-                          </span>
-                          <span class="row-label">{i18n.t.draftTitle}</span>
-                          <span class="row-pill mono">{folderName(draftDir)}</span>
-                        </div>
-                      {/if}
-
-                      {#each group.tasks as task (task.task_id)}
-                        <div
-                          class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
-                          role="button"
-                          tabindex="0"
-                          title={`${task.title} · ${group.label} · ${task.project_dir} (${i18n.t.doubleClickRename})`}
-                          onclick={() => selectTask(task.task_id)}
-                          ondblclick={(e) => startRename(e, task)}
-                          onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
-                        >
-                          <span class="session-dot-slot">
-                            {#if task.status === 'running'}
-                              <span class="dot dot-running" title={i18n.t.statusRunning}></span>
-                            {:else if task.status === 'waiting_approval'}
-                              <span class="dot dot-waiting" title={i18n.t.statusWaiting}></span>
-                            {:else if task.status === 'error'}
-                              <span class="dot dot-error" title={i18n.t.statusError}></span>
-                            {:else if unreadTaskIds[task.task_id]}
-                              <span class="dot dot-unread" title={i18n.t.statusUnread}></span>
-                            {:else}
-                              <span class="dot dot-idle" title={i18n.t.statusIdle}></span>
-                            {/if}
-                          </span>
-
-                          {#if renamingTaskId === task.task_id}
-                            <input
-                              class="row-rename"
-                              type="text"
-                              bind:value={renameDraft}
-                              onclick={(e) => e.stopPropagation()}
-                              onblur={() => commitRename(task.task_id)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Enter') commitRename(task.task_id);
-                                if (e.key === 'Escape') renamingTaskId = null;
-                              }}
-                            />
-                          {:else}
-                            <span class="row-label">{task.title}</span>
-                          {/if}
-
-                          {#if task.title.trim().toLowerCase() !== folderName(task.project_dir).toLowerCase()}
-                            <span class="row-pill mono">{folderName(task.project_dir)}</span>
-                          {:else}
-                            <span class="row-time">{formatRelTime(task.updated_at)}</span>
-                          {/if}
-
-                          <button
-                            class="row-close"
-                            title={i18n.t.closeTaskTitle}
-                            aria-label={i18n.t.closeTaskAria}
-                            onclick={(e) => handleCloseTask(e, task.task_id)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              {/each}
+              <GlassLens value={sidebarMode} />
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sidebarMode === 'projects'}
+                class="seg-opt {sidebarMode === 'projects' ? 'is-selected' : ''}"
+                onclick={() => setSidebarMode('projects')}
+              >
+                {#if sidebarMode === 'projects'}
+                  <span aria-hidden="true" data-glass-highlight="" class="seg-highlight"></span>
+                {/if}
+                <span class="seg-label">{i18n.t.sectionProjects}</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sidebarMode === 'agents'}
+                class="seg-opt {sidebarMode === 'agents' ? 'is-selected' : ''}"
+                onclick={() => setSidebarMode('agents')}
+              >
+                {#if sidebarMode === 'agents'}
+                  <span aria-hidden="true" data-glass-highlight="" class="seg-highlight"></span>
+                {/if}
+                <span class="seg-label">{i18n.t.sectionAgents}</span>
+              </button>
             </div>
-          {/if}
-        </section>
 
-        <!-- Section 2: By Project Group (each session displays its Coding Agent icon + badge) -->
-        <section class="side-section">
-          <div class="section-head">
             <button
-              class="section-toggle"
-              onclick={() => (showProjectsSection = !showProjectsSection)}
-            >
-              <span>{i18n.t.sectionProjects}</span>
-              <span class="section-chev">{showProjectsSection ? '▾' : '▸'}</span>
-            </button>
-            <button
-              class="section-add"
+              class="seg-folder-btn"
               title={i18n.t.pickProjectFolder}
               aria-label={i18n.t.pickProjectFolder}
               onclick={handlePickFolder}
             >
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
                 <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                <path d="M8 7v3.4M6.3 8.7h3.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+                <path d="M8 7v3.2M6.4 8.6h3.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
               </svg>
             </button>
           </div>
+        </div>
 
-          {#if showProjectsSection}
-            <div class="group-list">
-              {#each activeProjectGroups as proj (proj.dir)}
-                {@const isExpanded = !collapsedProjects[proj.dir]}
-                <div class="side-group">
-                  <div
-                    class="group-head"
-                    role="button"
-                    tabindex="0"
-                    title={i18n.t.toggleProject(proj.dir)}
-                    onclick={() => toggleProjectGroup(proj.dir)}
-                    onkeydown={(e) => e.key === 'Enter' && toggleProjectGroup(proj.dir)}
-                  >
-                    <span class="group-ico">
-                      <svg class="repo-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
-                        <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                      </svg>
-                    </span>
-                    <span class="group-title">{proj.name}</span>
-
-                    <div class="group-right">
-                      {#if proj.tasks.length > 0}
-                        <span class="group-count mono">{proj.tasks.length}</span>
-                      {/if}
-                      <button
-                        class="group-plus"
-                        title={i18n.t.newTaskInProject(proj.name)}
-                        aria-label={i18n.t.newTaskInProject(proj.name)}
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          startDraft(proj.dir);
-                        }}
+        <div class="sidebar-scroll">
+          {#key sidebarMode}
+            <div class="sidebar-view" in:macosPageSlide={{ direction: sidebarSlideDir, duration: 200 }}>
+              {#if sidebarMode === 'projects'}
+                <!-- Single Calm View: By Project -->
+                <div class="group-list">
+                  {#each activeProjectGroups as proj (proj.dir)}
+                    {@const isExpanded = !collapsedProjects[proj.dir]}
+                    <div class="side-group">
+                      <div
+                        class="group-head"
+                        role="button"
+                        tabindex="0"
+                        title={i18n.t.toggleProject(proj.dir)}
+                        onclick={() => toggleProjectGroup(proj.dir)}
+                        onkeydown={(e) => e.key === 'Enter' && toggleProjectGroup(proj.dir)}
                       >
-                        +
-                      </button>
-                    </div>
-                  </div>
-
-                  {#if isExpanded}
-                    <div class="group-children">
-                      {#if proj.hasDraft}
-                        <div class="session-row active is-draft-row">
-                          <span class="session-agent-ico">
-                            <CliIcon type={selectedCli} size={13.5} />
-                          </span>
-                          <span class="row-label">{i18n.t.draftTitle}</span>
-                          <span class="row-time">{i18n.t.justNow}</span>
-                        </div>
-                      {/if}
-
-                      {#each proj.tasks as task (task.task_id)}
-                        <div
-                          class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
-                          role="button"
-                          tabindex="0"
-                          title={`${task.title} · ${cliGroupName(task.cli_type)} · ${formatRelTime(task.updated_at)} (${i18n.t.doubleClickRename})`}
-                          onclick={() => selectTask(task.task_id)}
-                          ondblclick={(e) => startRename(e, task)}
-                          onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                        <svg
+                          class="group-chev {isExpanded ? 'is-open' : ''}"
+                          viewBox="0 0 12 12"
+                          width="10"
+                          height="10"
+                          fill="none"
                         >
-                          <span class="session-agent-ico" title={cliGroupName(task.cli_type)}>
-                            <CliIcon type={task.cli_type} size={13.5} />
-                            {#if task.status === 'running'}
-                              <span class="ico-pip pip-running"></span>
-                            {:else if task.status === 'waiting_approval'}
-                              <span class="ico-pip pip-waiting"></span>
-                            {:else if task.status === 'error'}
-                              <span class="ico-pip pip-error"></span>
-                            {:else if unreadTaskIds[task.task_id]}
-                              <span class="ico-pip pip-unread"></span>
-                            {/if}
-                          </span>
+                          <path d="M4.3 2.8L7.6 6L4.3 9.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                        <span class="group-title">{proj.name}</span>
 
-                          {#if renamingTaskId === task.task_id}
-                            <input
-                              class="row-rename"
-                              type="text"
-                              bind:value={renameDraft}
-                              onclick={(e) => e.stopPropagation()}
-                              onblur={() => commitRename(task.task_id)}
-                              onkeydown={(e) => {
-                                if (e.key === 'Enter') commitRename(task.task_id);
-                                if (e.key === 'Escape') renamingTaskId = null;
-                              }}
-                            />
-                          {:else}
-                            <span class="row-label">{task.title}</span>
+                        <div class="row-right">
+                          {#if proj.tasks.length > 0}
+                            <span class="row-meta mono">{proj.tasks.length}</span>
                           {/if}
-
-                          <span class="row-time">{formatRelTime(task.updated_at)}</span>
-
                           <button
-                            class="row-close"
-                            title={i18n.t.closeTaskTitle}
-                            aria-label={i18n.t.closeTaskAria}
-                            onclick={(e) => handleCloseTask(e, task.task_id)}
+                            class="row-action"
+                            title={i18n.t.newTaskInProject(proj.name)}
+                            aria-label={i18n.t.newTaskInProject(proj.name)}
+                            onclick={(e) => {
+                              e.stopPropagation();
+                              startDraft(proj.dir);
+                            }}
                           >
-                            ×
+                            <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                              <path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                            </svg>
                           </button>
                         </div>
+                      </div>
+
+                      {#if isExpanded}
+                        <div class="group-children" transition:macosSlide={{ duration: 220 }}>
+                          {#if proj.hasDraft}
+                            <div class="session-row active is-draft-row">
+                              <span class="session-agent-ico">
+                                <CliIcon type={selectedCli} size={13} />
+                              </span>
+                              <span class="row-label">{i18n.t.draftTitle}</span>
+                              <span class="row-time-static">{i18n.t.justNow}</span>
+                            </div>
+                          {/if}
+
+                          {#each proj.tasks as task (task.task_id)}
+                            <div
+                              class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+                              role="button"
+                              tabindex="0"
+                              title={`${task.title} · ${cliGroupName(task.cli_type)} (${i18n.t.doubleClickRename})`}
+                              onclick={() => selectTask(task.task_id)}
+                              ondblclick={(e) => startRename(e, task)}
+                              onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                            >
+                              <span class="session-agent-ico" title={cliGroupName(task.cli_type)}>
+                                <CliIcon type={task.cli_type} size={13} />
+                                {#if task.status === 'running'}
+                                  <span class="ico-pip pip-running"></span>
+                                {:else if task.status === 'waiting_approval'}
+                                  <span class="ico-pip pip-waiting"></span>
+                                {:else if task.status === 'error'}
+                                  <span class="ico-pip pip-error"></span>
+                                {:else if unreadTaskIds[task.task_id]}
+                                  <span class="ico-pip pip-unread"></span>
+                                {/if}
+                              </span>
+
+                              {#if renamingTaskId === task.task_id}
+                                <input
+                                  class="row-rename"
+                                  type="text"
+                                  bind:value={renameDraft}
+                                  onclick={(e) => e.stopPropagation()}
+                                  onblur={() => commitRename(task.task_id)}
+                                  onkeydown={(e) => {
+                                    if (e.key === 'Enter') commitRename(task.task_id);
+                                    if (e.key === 'Escape') renamingTaskId = null;
+                                  }}
+                                />
+                              {:else}
+                                <span class="row-label">{task.title}</span>
+                              {/if}
+
+                              <div class="row-right">
+                                <span class="row-meta">{formatRelTime(task.updated_at)}</span>
+                                <button
+                                  class="row-action row-close"
+                                  title={i18n.t.closeTaskTitle}
+                                  aria-label={i18n.t.closeTaskAria}
+                                  onclick={(e) => handleCloseTask(e, task.task_id)}
+                                >
+                                  <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                                    <path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+
+                  {#if visibleIdleRepos.length > 0}
+                    <div class="idle-repos">
+                      {#each visibleIdleRepos as repo (repo)}
+                        <button
+                          class="repo-row"
+                          title={i18n.t.newTaskInProject(repo)}
+                          onclick={() => startDraft(repo)}
+                        >
+                          <svg class="repo-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                            <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                          </svg>
+                          <span class="row-label">{folderName(repo)}</span>
+                          <svg class="repo-plus" viewBox="0 0 12 12" width="11" height="11" fill="none">
+                            <path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                          </svg>
+                        </button>
                       {/each}
+
+                      {#if idleRepos.length > 5}
+                        <button
+                          class="repo-more"
+                          onclick={() => (showAllIdleRepos = !showAllIdleRepos)}
+                        >
+                          {showAllIdleRepos
+                            ? i18n.t.showLess
+                            : i18n.t.moreFolders(idleRepos.length - 5)}
+                        </button>
+                      {/if}
                     </div>
                   {/if}
                 </div>
-              {/each}
+              {:else}
+                <!-- Single Calm View: By Coding Agent -->
+                <div class="group-list">
+                  {#each agentGroups as group (group.cliType)}
+                    {@const hasChildren = group.tasks.length > 0 || group.hasDraft}
+                    {@const isExpanded = hasChildren && !collapsedAgents[group.cliType]}
+                    <div class="side-group">
+                      <div
+                        class="group-head {group.available ? '' : 'is-disabled'}"
+                        role="button"
+                        tabindex="0"
+                        title={hasChildren
+                          ? i18n.t.agentTaskCount(group.label, group.tasks.length)
+                          : group.available
+                            ? i18n.t.startWithAgent(group.label)
+                            : i18n.t.agentNotInstalled(group.label)}
+                        onclick={() => {
+                          if (hasChildren) toggleAgentGroup(group.cliType);
+                          else if (group.available) startDraft(currentDir, group.cliType);
+                        }}
+                        onkeydown={(e) => {
+                          if (e.key !== 'Enter') return;
+                          if (hasChildren) toggleAgentGroup(group.cliType);
+                          else if (group.available) startDraft(currentDir, group.cliType);
+                        }}
+                      >
+                        <span class="group-ico">
+                          <CliIcon type={group.cliType} size={14} />
+                        </span>
+                        <span class="group-title">{group.label}</span>
 
-              {#if visibleIdleRepos.length > 0}
-                <div class="idle-repos">
-                  {#each visibleIdleRepos as repo (repo)}
-                    <button
-                      class="repo-row"
-                      title={i18n.t.newTaskInProject(repo)}
-                      onclick={() => startDraft(repo)}
-                    >
-                      <span class="group-ico">
-                        <svg class="repo-icon" viewBox="0 0 16 16" width="14" height="14" fill="none">
-                          <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
-                        </svg>
-                      </span>
-                      <span class="row-label">{folderName(repo)}</span>
-                      <span class="repo-plus">+</span>
-                    </button>
+                        <div class="row-right">
+                          {#if group.tasks.length > 0}
+                            <span class="row-meta mono">{group.tasks.length}</span>
+                          {:else if !group.available}
+                            <span class="row-meta">{i18n.t.notInstalled}</span>
+                          {/if}
+                          {#if group.available}
+                            <button
+                              class="row-action"
+                              title={i18n.t.startWithAgent(group.label)}
+                              aria-label={i18n.t.startWithAgent(group.label)}
+                              onclick={(e) => {
+                                e.stopPropagation();
+                                startDraft(currentDir, group.cliType);
+                              }}
+                            >
+                              <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                                <path d="M6 2.5v7M2.5 6h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                              </svg>
+                            </button>
+                          {/if}
+                        </div>
+                      </div>
+
+                      {#if isExpanded}
+                        <div class="group-children" transition:macosSlide={{ duration: 220 }}>
+                          {#if group.hasDraft && draftDir}
+                            <div class="session-row active is-draft-row">
+                              <span class="session-dot-slot">
+                                <span class="dot dot-draft"></span>
+                              </span>
+                              <span class="row-label">{i18n.t.draftTitle}</span>
+                              <span class="row-pill mono">{folderName(draftDir)}</span>
+                            </div>
+                          {/if}
+
+                          {#each group.tasks as task (task.task_id)}
+                            <div
+                              class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
+                              role="button"
+                              tabindex="0"
+                              title={`${task.title} · ${task.project_dir} (${i18n.t.doubleClickRename})`}
+                              onclick={() => selectTask(task.task_id)}
+                              ondblclick={(e) => startRename(e, task)}
+                              onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
+                            >
+                              <span class="session-dot-slot">
+                                {#if task.status === 'running'}
+                                  <span class="dot dot-running" title={i18n.t.statusRunning}></span>
+                                {:else if task.status === 'waiting_approval'}
+                                  <span class="dot dot-waiting" title={i18n.t.statusWaiting}></span>
+                                {:else if task.status === 'error'}
+                                  <span class="dot dot-error" title={i18n.t.statusError}></span>
+                                {:else if unreadTaskIds[task.task_id]}
+                                  <span class="dot dot-unread" title={i18n.t.statusUnread}></span>
+                                {:else}
+                                  <span class="dot dot-idle" title={i18n.t.statusIdle}></span>
+                                {/if}
+                              </span>
+
+                              {#if renamingTaskId === task.task_id}
+                                <input
+                                  class="row-rename"
+                                  type="text"
+                                  bind:value={renameDraft}
+                                  onclick={(e) => e.stopPropagation()}
+                                  onblur={() => commitRename(task.task_id)}
+                                  onkeydown={(e) => {
+                                    if (e.key === 'Enter') commitRename(task.task_id);
+                                    if (e.key === 'Escape') renamingTaskId = null;
+                                  }}
+                                />
+                              {:else}
+                                <span class="row-label">{task.title}</span>
+                              {/if}
+
+                              <div class="row-right">
+                                <span class="row-meta mono">
+                                  {task.title.trim().toLowerCase() !== folderName(task.project_dir).toLowerCase()
+                                    ? folderName(task.project_dir)
+                                    : formatRelTime(task.updated_at)}
+                                </span>
+                                <button
+                                  class="row-action row-close"
+                                  title={i18n.t.closeTaskTitle}
+                                  aria-label={i18n.t.closeTaskAria}
+                                  onclick={(e) => handleCloseTask(e, task.task_id)}
+                                >
+                                  <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                                    <path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                                  </svg>
+                                </button>
+                              </div>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
                   {/each}
-
-                  {#if idleRepos.length > 5}
-                    <button
-                      class="repo-more"
-                      onclick={() => (showAllIdleRepos = !showAllIdleRepos)}
-                    >
-                      {showAllIdleRepos ? i18n.t.showLess : i18n.t.moreFolders(idleRepos.length - 5)}
-                    </button>
-                  {/if}
                 </div>
               {/if}
             </div>
-          {/if}
-        </section>
-      </div>
-
-      <!-- Honest, Ultra-Clean AirCursor Memory Footer -->
-      <footer class="sidebar-footer">
-        {#if showMetricsPopover}
-          <div
-            class="metrics-popover mono"
-            role="dialog"
-            tabindex="-1"
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
-          >
-            <div class="mp-row mp-head">
-              <span>{i18n.t.memPopoverTitle}</span>
-              <span class="mp-green">{metrics.total_mb} MB</span>
-            </div>
-            <div class="mp-row">
-              <span>{i18n.t.memShellCli(metrics.active_clis)}</span>
-              <span>{metrics.app_mb}M + {metrics.cli_mb}M</span>
-            </div>
-            <div class="mp-row">
-              <span>{i18n.t.memVsCodex}</span>
-              <span class="mp-green">{i18n.t.memSavedPct(savedPercent)}</span>
-            </div>
-            <div class="mp-row">
-              <span>{i18n.t.memDomRows}</span>
-              <span>{mountedDomRows} / {totalCount || items.length}</span>
-            </div>
-          </div>
-        {/if}
-
-        <button
-          class="mem-status"
-          title={i18n.t.memStatusTitle}
-          onclick={(e) => {
-            e.stopPropagation();
-            showMetricsPopover = !showMetricsPopover;
-          }}
-        >
-          <span class="dot dot-unread"></span>
-          <span class="mem-num mono">{Math.round(metrics.total_mb)} MB</span>
-          <span class="mem-saved mono">{i18n.t.memSavedShort(savedPercent)}</span>
-        </button>
-
-        <div class="footer-actions">
-          <button
-            class="chrome-btn lang-btn mono"
-            title={i18n.t.langToggleTitle}
-            aria-label={i18n.t.langToggleTitle}
-            onclick={() => i18n.toggle()}
-          >
-            {i18n.t.langBadge}
-          </button>
-
-          <button
-            class="chrome-btn"
-            title={theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}
-            aria-label={i18n.t.toggleThemeAria}
-            onclick={toggleTheme}
-          >
-            {#if theme === 'light'}
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-              </svg>
-            {:else}
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
-                <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-              </svg>
-            {/if}
-          </button>
+          {/key}
         </div>
-      </footer>
-    </aside>
-  {/if}
 
-  <!-- Main Pane: Clean Result-Oriented Console (#F7F7F7) -->
-  <main class="main-pane">
-    <header class="main-chrome {sidebarCollapsed ? 'with-lights' : ''}" data-tauri-drag-region>
-      <div class="main-chrome-left">
-        {#if sidebarCollapsed}
-          <button
-            class="chrome-btn"
-            title={i18n.t.expandSidebar}
-            aria-label={i18n.t.expandSidebar}
-            onclick={() => (sidebarCollapsed = false)}
-          >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
-              <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.25" />
-              <path d="M5.8 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
-            </svg>
-          </button>
-        {/if}
-
-        {#if activeTask || draftDir}
-          <div class="active-tab-pill">
-            <CliIcon type={currentCliType} size={14} />
-            <span class="tab-pill-title">
-              {activeTask ? activeTask.title : folderName(draftDir!)}
-            </span>
-          </div>
-        {/if}
-      </div>
-
-      <!-- Only Real Result-Oriented Controls: Rollback, Preview, Overflow -->
-      <div class="main-chrome-right">
-        {#if activeTask}
-          <button
-            class="top-btn"
-            title={i18n.t.rollbackTooltip}
-            disabled={!activeTask.can_rollback || activeTask.status === 'running'}
-            onclick={handleRollback}
-          >
-            {i18n.t.rollback}
-          </button>
-
-          {#if activeTask.preview_url}
-            <button
-              class="top-btn top-btn-preview"
-              title={i18n.t.openPreviewTooltip}
-              onclick={() =>
-                activeTask?.preview_url &&
-                handleOpenPreview(activeTask.preview_url)}
+        <!-- Whisper-Quiet Minimal Sidebar Footer -->
+        <footer class="sidebar-footer">
+          {#if showMetricsPopover}
+            <div
+              class="metrics-pop-wrap"
+              transition:macosPopover={{ origin: 'bottom left', y: 8, duration: 240 }}
             >
-              {i18n.t.openPreview}
-            </button>
+              <GlassCard
+                class="metrics-popover mono"
+                blur={10}
+                tint={0.82}
+                shadow="float"
+                role="dialog"
+                tabindex={-1}
+                onclick={(e) => e.stopPropagation()}
+                onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
+              >
+                <div class="mp-row mp-head">
+                  <span>{i18n.t.memPopoverTitle}</span>
+                  <span class="mp-green">{metrics.total_mb} MB</span>
+                </div>
+                <div class="mp-row">
+                  <span>{i18n.t.memShellCli(metrics.active_clis)}</span>
+                  <span>{metrics.app_mb}M + {metrics.cli_mb}M</span>
+                </div>
+                <div class="mp-row">
+                  <span>{i18n.t.memVsCodex}</span>
+                  <span class="mp-green">{i18n.t.memSavedPct(savedPercent)}</span>
+                </div>
+                <div class="mp-row">
+                  <span>{i18n.t.memDomRows}</span>
+                  <span>{mountedDomRows} / {totalCount || items.length}</span>
+                </div>
+                <div class="mp-row">
+                  <span>{i18n.t.memDisplayRate}</span>
+                  <span>{displayHz >= 100 ? `${displayHz} Hz ProMotion` : `${displayHz} Hz`}</span>
+                </div>
+              </GlassCard>
+            </div>
           {/if}
-        {/if}
 
-        <div class="more-wrap">
           <button
-            class="chrome-btn {showMoreMenu ? 'is-on' : ''}"
-            title={i18n.t.moreActions}
-            aria-label={i18n.t.moreActions}
+            class="mem-status {showMetricsPopover ? 'is-open' : ''}"
+            title={i18n.t.memStatusTitle}
             onclick={(e) => {
               e.stopPropagation();
-              showMoreMenu = !showMoreMenu;
+              showMetricsPopover = !showMetricsPopover;
             }}
           >
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor">
-              <circle cx="3.5" cy="8" r="1.15" />
-              <circle cx="8" cy="8" r="1.15" />
-              <circle cx="12.5" cy="8" r="1.15" />
-            </svg>
+            <span class="dot dot-unread"></span>
+            <span class="mem-num mono">{Math.round(metrics.total_mb)} MB</span>
           </button>
 
-          {#if showMoreMenu}
-            <div
-              class="more-menu"
-              role="menu"
-              tabindex="-1"
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}
+          <div class="footer-actions">
+            <button
+              class="chrome-btn lang-btn mono"
+              title={i18n.t.langToggleTitle}
+              aria-label={i18n.t.langToggleTitle}
+              onclick={() => i18n.toggle()}
             >
-              <button
-                class="more-item"
-                disabled={!currentDir}
-                onclick={() => {
-                  showMoreMenu = false;
-                  if (currentDir) handleOpenLocalPath(currentDir);
-                }}
+              {i18n.t.langBadge}
+            </button>
+
+            <button
+              class="chrome-btn"
+              title={theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}
+              aria-label={i18n.t.toggleThemeAria}
+              onclick={toggleTheme}
+            >
+              {#if theme === 'light'}
+                <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                  <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                </svg>
+              {:else}
+                <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                  <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
+                  <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+                </svg>
+              {/if}
+            </button>
+          </div>
+        </footer>
+      </aside>
+    </div>
+
+    <!-- Main Workspace: Full-Bleed Scroll Canvas Underneath Floating Liquid Glass Chrome -->
+    <main class="main-pane">
+      <div class="top-fade" aria-hidden="true"></div>
+
+      <header
+        class="main-chrome {sidebarCollapsed ? 'with-lights' : ''}"
+        data-tauri-drag-region
+      >
+        <div class="main-chrome-left">
+          {#if sidebarCollapsed}
+            <div transition:macosPop={{ y: 0, scale: 0.86, duration: 220 }}>
+              <GlassButton
+                material="clear"
+                tint={0.58}
+                blur={3}
+                class="glass-icon-btn"
+                title={i18n.t.expandSidebar}
+                ariaLabel={i18n.t.expandSidebar}
+                onclick={() => (sidebarCollapsed = false)}
               >
-                <span>{i18n.t.openInFinder}</span>
-              </button>
-              <button
-                class="more-item"
-                onclick={() => {
-                  showMoreMenu = false;
-                  openPalette();
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                  <rect x="2" y="2.75" width="12" height="10.5" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+                  <path d="M5.8 2.75v10.5" stroke="currentColor" stroke-width="1.25" />
+                </svg>
+              </GlassButton>
+            </div>
+          {/if}
+
+          {#if activeTask}
+            <div
+              class="active-tab-pill"
+              data-glass-host=""
+              transition:macosPop={{ y: -3, scale: 0.94, duration: 220 }}
+            >
+              <GlassLayer
+                material="clear"
+                tint={0.68}
+                blur={4}
+                swell={false}
+                pull={false}
+                optics={{
+                  borderColor: '#ffffff',
+                  borderAlpha: 0.75,
+                  borderWidth: 0.8,
+                  outlineColor: '#000000',
+                  outlineAlpha: 0.065,
+                  outlineWidth: 0.55,
+                  light: 0.2,
+                  rim: 0.62,
+                  shadow: 0.28,
+                  dark: {
+                    tintColor: '#222226',
+                    tint: 0.72,
+                    borderColor: '#ffffff',
+                    borderAlpha: 0.13,
+                    outlineColor: '#000000',
+                    outlineAlpha: 0.26,
+                  },
                 }}
-              >
-                <span>{i18n.t.commandPalette}</span>
-                <span class="mono more-kbd">⌘K</span>
-              </button>
-              <button
-                class="more-item"
-                onclick={() => {
-                  showMoreMenu = false;
-                  adjustZoom(0.05);
-                }}
-              >
-                <span>{i18n.t.zoomIn}</span>
-                <span class="mono more-kbd">⌘+</span>
-              </button>
-              <button
-                class="more-item"
-                onclick={() => {
-                  showMoreMenu = false;
-                  adjustZoom(-0.05);
-                }}
-              >
-                <span>{i18n.t.zoomOut}</span>
-                <span class="mono more-kbd">⌘-</span>
-              </button>
-              <button
-                class="more-item"
-                onclick={() => {
-                  showMoreMenu = false;
-                  i18n.toggle();
-                }}
-              >
-                <span>{i18n.t.switchLangLabel}</span>
-                <span class="mono more-kbd">{i18n.locale === 'en' ? '中文' : 'EN'}</span>
-              </button>
-              <button
-                class="more-item"
-                onclick={() => {
-                  showMoreMenu = false;
-                  toggleTheme();
-                }}
-              >
-                <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
-              </button>
+              />
+              <CliIcon type={currentCliType} size={13.5} />
+              <span class="tab-pill-title">
+                <GlassSwap text={activeTask.title} />
+              </span>
             </div>
           {/if}
         </div>
-      </div>
-    </header>
 
-    {#if errorNotice}
-      <div class="error-strip" role="alert">
-        <span>{errorNotice}</span>
-        <button class="error-close" onclick={clearError} aria-label={i18n.t.closeError}>×</button>
-      </div>
-    {/if}
+        <div class="main-chrome-right">
+          {#if activeTask}
+            {#if activeTask.can_rollback && activeTask.status !== 'running'}
+              <div transition:macosPop={{ y: -3, scale: 0.92, duration: 200 }}>
+                <GlassButton
+                  material="clear"
+                  tint={0.62}
+                  blur={3}
+                  class="glass-top-pill"
+                  title={i18n.t.rollbackTooltip}
+                  onclick={handleRollback}
+                >
+                  {i18n.t.rollback}
+                </GlassButton>
+              </div>
+            {/if}
 
-    {#if activeTask}
-      <VirtualMessageList
-        {items}
-        hasOlder={nextCursor !== null}
-        taskTitle={activeTask.title}
-        projectDir={activeTask.project_dir}
-        createdAt={activeTask.updated_at}
-        isRunning={sending || activeTask.status === 'running'}
-        canRollback={activeTask.can_rollback}
-        onLoadOlder={loadOlderMessages}
-        onApprove={handleApproval}
-        onOpenPreview={handleOpenPreview}
-        onOpenLocalPath={handleOpenLocalPath}
-        onLoadFileDiff={handleLoadFileDiff}
-        onRollback={handleRollback}
-        onQuickPrompt={handleQuickPrompt}
-        onMountedCountChange={(n) => (mountedDomRows = n)}
-      />
-    {:else}
-      <!-- First-Class Multi-CLI Draft Stage -->
-      <div class="draft-stage">
-        <div class="draft-inner">
-          <div class="draft-dir-row">
-            <button class="draft-dir-pill mono" onclick={handlePickFolder}>
-              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
-                <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+            {#if activeTask.preview_url}
+              <div transition:macosPop={{ y: -3, scale: 0.92, duration: 200 }}>
+                <GlassButton
+                  material="clear"
+                  tint={0.56}
+                  blur={3}
+                  class="glass-top-pill glass-top-preview"
+                  title={i18n.t.openPreviewTooltip}
+                  onclick={() =>
+                    activeTask?.preview_url &&
+                    handleOpenPreview(activeTask.preview_url)}
+                >
+                  <span>{i18n.t.openPreview.replace(/\s*↗$/, '')}</span>
+                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                    <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </GlassButton>
+              </div>
+            {/if}
+          {/if}
+
+          <div class="more-wrap">
+            <GlassButton
+              material="clear"
+              tint={0.58}
+              blur={3}
+              class="glass-icon-btn {showMoreMenu ? 'is-on' : ''}"
+              title={i18n.t.moreActions}
+              ariaLabel={i18n.t.moreActions}
+              onclick={(e) => {
+                e.stopPropagation();
+                showMoreMenu = !showMoreMenu;
+              }}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+                <circle cx="3.8" cy="8" r="1.1" />
+                <circle cx="8" cy="8" r="1.1" />
+                <circle cx="12.2" cy="8" r="1.1" />
               </svg>
-              <span>{draftDir ? folderName(draftDir) : i18n.t.selectFolder}</span>
-              <span class="chev">⌄</span>
-            </button>
-          </div>
+            </GlassButton>
 
-          <h1 class="draft-title">{i18n.t.draftHeadline}</h1>
-
-          <!-- Multi-CLI Engine Picker: First-Class AirCursor Control -->
-          <div class="cli-pills" role="radiogroup" aria-label={i18n.t.selectCliAria}>
-            {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
-              <button
-                class="cli-pill {selectedCli === c.cli_type ? 'selected' : ''}"
-                disabled={!c.available}
-                onclick={() => (selectedCli = c.cli_type)}
+            {#if showMoreMenu}
+              <div
+                class="more-menu-wrap"
+                transition:macosPopover={{ origin: 'top right', y: -6, duration: 230 }}
               >
-                <CliIcon type={c.cli_type} size={15} />
-                <span class="cli-pill-name">{c.label}</span>
-                <span class="cli-pill-mb mono">
-                  {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
-                </span>
-              </button>
-            {/each}
-          </div>
-
-          <div class="draft-prompts">
-            {#each i18n.t.draftChips as chip}
-              <button
-                class="draft-chip"
-                onclick={() => handleQuickPrompt(chip.prompt)}
-              >
-                {chip.label}
-              </button>
-            {/each}
+                <GlassCard
+                  class="more-menu"
+                  blur={10}
+                  tint={0.82}
+                  shadow="float"
+                  role="menu"
+                  tabindex={-1}
+                  onclick={(e) => e.stopPropagation()}
+                  onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}
+                >
+                  <button
+                    class="more-item"
+                    disabled={!currentDir}
+                    onclick={() => {
+                      showMoreMenu = false;
+                      if (currentDir) handleOpenLocalPath(currentDir);
+                    }}
+                  >
+                    <span>{i18n.t.openInFinder}</span>
+                  </button>
+                  <button
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      openPalette();
+                    }}
+                  >
+                    <span>{i18n.t.commandPalette}</span>
+                    <span class="mono more-kbd">⌘K</span>
+                  </button>
+                  <div class="menu-sep"></div>
+                  <button
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      adjustZoom(0.05);
+                    }}
+                  >
+                    <span>{i18n.t.zoomIn}</span>
+                    <span class="mono more-kbd">⌘+</span>
+                  </button>
+                  <button
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      adjustZoom(-0.05);
+                    }}
+                  >
+                    <span>{i18n.t.zoomOut}</span>
+                    <span class="mono more-kbd">⌘-</span>
+                  </button>
+                  <div class="menu-sep"></div>
+                  <button
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      i18n.toggle();
+                    }}
+                  >
+                    <span>{i18n.t.switchLangLabel}</span>
+                    <span class="mono more-kbd">{i18n.locale === 'en' ? '中文' : 'EN'}</span>
+                  </button>
+                  <button
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      toggleTheme();
+                    }}
+                  >
+                    <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
+                  </button>
+                </GlassCard>
+              </div>
+            {/if}
           </div>
         </div>
-      </div>
-    {/if}
+      </header>
 
-    <!-- Cursor 3.33 Pure-White 2-Row Composer Card -->
-    <footer class="composer-dock">
-      <div class="composer-col">
-        {#if slashCommands.length > 0}
-          <div class="slash-menu" role="menu">
-            {#each slashCommands as item, idx}
-              <button
-                class="slash-item {idx === Math.min(slashIndex, slashCommands.length - 1) ? 'active' : ''}"
-                onclick={() => item.run()}
-              >
-                <span class="slash-cmd mono">{item.cmd}</span>
-                <span class="slash-desc">{item.desc}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
+      {#if errorNotice}
+        <div
+          class="error-strip"
+          role="alert"
+          transition:macosPop={{ y: -6, scale: 0.96, duration: 220 }}
+        >
+          <span>{errorNotice}</span>
+          <button class="error-close" onclick={clearError} aria-label={i18n.t.closeError}>
+            <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+              <path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      {/if}
 
-        {#if pendingAttachments.length > 0}
-          <div class="attach-strip">
-            {#each pendingAttachments as att, idx}
-              <span class="att-pill mono" title={att}>
-                <span>{folderName(att)}</span>
-                <button
-                  class="att-remove"
-                  aria-label={i18n.t.removeAria}
-                  onclick={() =>
-                    (pendingAttachments = pendingAttachments.filter(
-                      (_, i) => i !== idx
-                    ))}
-                >
-                  ×
-                </button>
-              </span>
-            {/each}
-          </div>
-        {/if}
-
-        <div class="pill-box">
-          <input
-            type="file"
-            multiple
-            hidden
-            bind:this={fileInputEl}
-            onchange={handleFilePick}
-          />
-
-          <textarea
-            bind:this={textareaEl}
-            rows="1"
-            bind:value={draftText}
-            oninput={autoResizeComposer}
-            onpaste={handlePaste}
-            onkeydown={handleKeydown}
-            placeholder={currentDir
-              ? i18n.t.composerPlaceholderReady
-              : i18n.t.composerPlaceholderNoDir}
-          ></textarea>
-
-          <div class="pill-toolbar">
-            <div class="pill-left">
-              <button
-                class="pill-plus"
-                title={i18n.t.attachTitle}
-                aria-label={i18n.t.attachAria}
-                onclick={() => fileInputEl?.click()}
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+      <!-- Content Stage: Active Conversation or Zen Minimalist Draft Stage -->
+      <div class="canvas-body">
+        {#if activeTask}
+          {#key activeTask.task_id}
+            <div class="canvas-layer" in:macosCanvasReveal={{ duration: 210 }}>
+              <VirtualMessageList
+                {items}
+                taskId={activeTask.task_id}
+                hasOlder={nextCursor !== null}
+                taskTitle={activeTask.title}
+                projectDir={activeTask.project_dir}
+                createdAt={activeTask.updated_at}
+                isRunning={sending || activeTask.status === 'running'}
+                canRollback={activeTask.can_rollback}
+                onLoadOlder={loadOlderMessages}
+                onApprove={handleApproval}
+                onOpenPreview={handleOpenPreview}
+                onOpenLocalPath={handleOpenLocalPath}
+                onLoadFileDiff={handleLoadFileDiff}
+                onRollback={handleRollback}
+                onQuickPrompt={handleQuickPrompt}
+                onMountedCountChange={(n) => (mountedDomRows = n)}
+              />
+            </div>
+          {/key}
+        {:else}
+          <div class="draft-stage" in:macosCanvasReveal={{ duration: 230 }}>
+            <div class="draft-inner">
+              <button class="draft-dir-link mono" onclick={handlePickFolder}>
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
+                </svg>
+                <span>
+                  {draftDir
+                    ? draftDir.replace(/^\/Users\/[^/]+/, '~')
+                    : i18n.t.selectFolder}
+                </span>
+                <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                  <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </button>
 
-              <button
-                class="dir-chip mono"
-                title={activeTask ? i18n.t.openDirInFinder : i18n.t.switchProjectFolder}
-                onclick={() =>
-                  activeTask
-                    ? handleOpenLocalPath(activeTask.project_dir)
-                    : handlePickFolder()}
-              >
-                {currentDir ? folderName(currentDir) : i18n.t.chooseDir}
-                {#if !activeTask}<span class="chev">⌄</span>{/if}
-              </button>
-            </div>
+              <h1 class="draft-title">{i18n.t.draftHeadline}</h1>
 
-            <div class="pill-right">
-              <div class="cli-select-wrap">
-                <button
-                  class="cli-select-btn {showCliMenu ? 'is-open' : ''}"
-                  title={activeTask
-                    ? i18n.t.switchEngineNewTask
-                    : i18n.t.switchEngineDraft}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    if (showCliMenu) {
-                      showCliMenu = false;
-                      configMenuPage = 'root';
-                    } else {
-                      configMenuPage = 'root';
-                      showCliMenu = true;
-                    }
-                  }}
+              <!-- Showstopper: Draggable WebGL2 Liquid Glass Refracting Engine Lens -->
+              {#if visibleClis.length > 0}
+                <div
+                  class="engine-seg"
+                  role="radiogroup"
+                  aria-label={i18n.t.selectCliAria}
+                  data-glass-host=""
                 >
-                  <CliIcon type={currentCliType} size={14} />
-                  <span class="cli-btn-model">{currentModelLabel}</span>
-                  {#if currentEffort}
-                    <span class="cli-btn-effort">{formatEffort(currentEffort)}</span>
-                  {/if}
-                  {#if currentFastMode}
-                    <svg class="cli-btn-fast" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-label={i18n.t.popFast}>
-                      <path d="M6.8 1L2.2 6.8h3.2L4.9 11l4.9-6H6.5L6.8 1z" />
+                  <GlassLens value={selectedCli} />
+                  {#each visibleClis as c (c.cli_type)}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={selectedCli === c.cli_type}
+                      disabled={!c.available}
+                      class="engine-opt {selectedCli === c.cli_type ? 'is-selected' : ''}"
+                      onclick={() => (selectedCli = c.cli_type)}
+                    >
+                      {#if selectedCli === c.cli_type}
+                        <span aria-hidden="true" data-glass-highlight="" class="engine-highlight"></span>
+                      {/if}
+                      <span class="engine-content">
+                        <CliIcon type={c.cli_type} size={14} />
+                        <span>{cliGroupName(c.cli_type)}</span>
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+
+              <div class="draft-prompts">
+                {#each i18n.t.draftChips as chip}
+                  <button
+                    class="draft-chip"
+                    onclick={() => handleQuickPrompt(chip.prompt)}
+                  >
+                    <span>{chip.label.replace(/\s*↗$/, '')}</span>
+                    <svg class="chip-arrow" viewBox="0 0 12 12" width="10.5" height="10.5" fill="none">
+                      <path d="M3.2 8.8L8.8 3.2M4.3 3.2h4.5v4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
-                  {/if}
-                  <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-                    <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                  </button>
+                {/each}
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="bottom-fade" aria-hidden="true"></div>
+
+      <!-- Floating Liquid Glass Composer Capsule (Refracts scrolled messages beneath) -->
+      <footer class="composer-dock">
+        <div class="composer-col">
+          {#if slashCommands.length > 0}
+            <div
+              class="slash-wrap"
+              transition:macosPopover={{ origin: 'bottom left', y: 6, duration: 220 }}
+            >
+              <GlassCard class="slash-menu" blur={10} tint={0.82} shadow="float" role="menu">
+                {#each slashCommands as item, idx}
+                  <button
+                    class="slash-item {idx === Math.min(slashIndex, slashCommands.length - 1) ? 'active' : ''}"
+                    onclick={() => item.run()}
+                  >
+                    <span class="slash-cmd mono">{item.cmd}</span>
+                    <span class="slash-desc">{item.desc}</span>
+                  </button>
+                {/each}
+              </GlassCard>
+            </div>
+          {/if}
+
+          {#if pendingAttachments.length > 0}
+            <div
+              class="attach-strip"
+              transition:macosPop={{ y: 4, scale: 0.95, duration: 200 }}
+            >
+              {#each pendingAttachments as att, idx}
+                <span class="att-pill mono" title={att}>
+                  <span>{folderName(att)}</span>
+                  <button
+                    class="att-remove"
+                    aria-label={i18n.t.removeAria}
+                    onclick={() =>
+                      (pendingAttachments = pendingAttachments.filter(
+                        (_, i) => i !== idx
+                      ))}
+                  >
+                    <svg viewBox="0 0 12 12" width="9.5" height="9.5" fill="none">
+                      <path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+
+          <GlassCard class="pill-box" blur={8} tint={0.8} shadow="card">
+            <input
+              type="file"
+              multiple
+              hidden
+              bind:this={fileInputEl}
+              onchange={handleFilePick}
+            />
+
+            <textarea
+              bind:this={textareaEl}
+              class="composer-input"
+              rows="1"
+              bind:value={draftText}
+              oninput={autoResizeComposer}
+              onpaste={handlePaste}
+              onkeydown={handleKeydown}
+              placeholder={currentDir
+                ? i18n.t.composerPlaceholderReady
+                : i18n.t.composerPlaceholderNoDir}
+            ></textarea>
+
+            <div class="pill-toolbar">
+              <div class="pill-left">
+                <button
+                  class="pill-plus"
+                  title={i18n.t.attachTitle}
+                  aria-label={i18n.t.attachAria}
+                  onclick={() => fileInputEl?.click()}
+                >
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
+                    <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                   </svg>
                 </button>
 
-                {#if showCliMenu}
-                  <div
-                    class="cfg-popover"
-                    role="menu"
-                    tabindex="-1"
-                    onclick={(e) => e.stopPropagation()}
-                    onkeydown={(e) => {
-                      if (e.key === 'Escape') {
+                <button
+                  class="dir-chip mono"
+                  title={activeTask ? i18n.t.openDirInFinder : i18n.t.switchProjectFolder}
+                  onclick={() =>
+                    activeTask
+                      ? handleOpenLocalPath(activeTask.project_dir)
+                      : handlePickFolder()}
+                >
+                  <span>{currentDir ? folderName(currentDir) : i18n.t.chooseDir}</span>
+                  {#if !activeTask}
+                    <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                      <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  {/if}
+                </button>
+              </div>
+
+              <div class="pill-right">
+                <div class="cli-select-wrap">
+                  <button
+                    class="cli-select-btn {showCliMenu ? 'is-open' : ''}"
+                    title={activeTask
+                      ? i18n.t.switchEngineNewTask
+                      : i18n.t.switchEngineDraft}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      if (showCliMenu) {
                         showCliMenu = false;
                         configMenuPage = 'root';
+                      } else {
+                        configMenuPage = 'root';
+                        showCliMenu = true;
                       }
                     }}
                   >
-                    {#if configMenuPage === 'root'}
-                      {#if activeCliInfo?.supports_fast}
-                        <button
-                          class="cfg-row"
-                          role="switch"
-                          aria-checked={currentFastMode}
-                          onclick={() => applyModelConfig({ fast_mode: !currentFastMode })}
-                        >
-                          <span class="cfg-label">{i18n.t.popFast}</span>
-                          <span class="toggle-track {currentFastMode ? 'is-on' : ''}">
-                            <span class="toggle-knob"></span>
-                          </span>
-                        </button>
-                      {/if}
-
-                      {#if activeModelEfforts.length > 0}
-                        <button
-                          class="cfg-row"
-                          onclick={() => (configMenuPage = 'effort')}
-                        >
-                          <span class="cfg-label">{i18n.t.popEffort}</span>
-                          <span class="cfg-val">
-                            <span>{formatEffort(currentEffort)}</span>
-                            <span class="cfg-chev">›</span>
-                          </span>
-                        </button>
-                      {/if}
-
-                      {#if activeCliModels.length > 0}
-                        <button
-                          class="cfg-row"
-                          onclick={() => (configMenuPage = 'model')}
-                        >
-                          <span class="cfg-label">{i18n.t.popModel}</span>
-                          <span class="cfg-val">
-                            <span class="cfg-val-text">{currentModelLabel}</span>
-                            <span class="cfg-chev">›</span>
-                          </span>
-                        </button>
-                      {/if}
-
-                      <div class="cfg-divider"></div>
-
-                      <button
-                        class="cfg-row"
-                        onclick={() => (configMenuPage = 'agent')}
-                      >
-                        <span class="cfg-label">{i18n.t.popAgent}</span>
-                        <span class="cfg-val">
-                          <CliIcon type={currentCliType} size={13} />
-                          <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
-                          <span class="cfg-chev">›</span>
-                        </span>
-                      </button>
-                    {:else if configMenuPage === 'model'}
-                      <button
-                        class="cfg-back"
-                        onclick={() => (configMenuPage = 'root')}
-                      >
-                        <span class="cfg-chev-back">‹</span>
-                        <span>{i18n.t.popModel}</span>
-                      </button>
-                      <div class="cfg-sublist">
-                        {#each activeCliModels as m (m.id)}
-                          <button
-                            class="cfg-opt {currentModelId === m.id ? 'selected' : ''}"
-                            onclick={() => {
-                              applyModelConfig({ model: m.id });
-                              configMenuPage = 'root';
-                            }}
-                          >
-                            <span class="cfg-opt-label">{m.label}</span>
-                            {#if currentModelId === m.id}
-                              <span class="cfg-check">✓</span>
-                            {/if}
-                          </button>
-                        {/each}
-                      </div>
-                    {:else if configMenuPage === 'effort'}
-                      <button
-                        class="cfg-back"
-                        onclick={() => (configMenuPage = 'root')}
-                      >
-                        <span class="cfg-chev-back">‹</span>
-                        <span>{i18n.t.popEffort}</span>
-                      </button>
-                      <div class="cfg-sublist">
-                        {#each activeModelEfforts as eff (eff)}
-                          <button
-                            class="cfg-opt {currentEffort === eff ? 'selected' : ''}"
-                            onclick={() => {
-                              applyModelConfig({ effort: eff });
-                              configMenuPage = 'root';
-                            }}
-                          >
-                            <span class="cfg-opt-label">{formatEffort(eff)}</span>
-                            {#if currentEffort === eff}
-                              <span class="cfg-check">✓</span>
-                            {/if}
-                          </button>
-                        {/each}
-                      </div>
-                    {:else if configMenuPage === 'agent'}
-                      <button
-                        class="cfg-back"
-                        onclick={() => (configMenuPage = 'root')}
-                      >
-                        <span class="cfg-chev-back">‹</span>
-                        <span>{i18n.t.popAgent}</span>
-                      </button>
-                      <div class="cfg-sublist">
-                        {#each clis.filter((c) => c.cli_type !== 'grok_build') as c (c.cli_type)}
-                          <button
-                            class="cfg-opt {currentCliType === c.cli_type ? 'selected' : ''}"
-                            disabled={!c.available}
-                            onclick={() => handleSelectCli(c.cli_type)}
-                          >
-                            <span class="cli-menu-left">
-                              <CliIcon type={c.cli_type} size={14} />
-                              <span>{c.label}</span>
-                            </span>
-                            <span class="cfg-agent-right">
-                              <span class="mono cli-mb">
-                                {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
-                              </span>
-                              {#if currentCliType === c.cli_type}
-                                <span class="cfg-check">✓</span>
-                              {/if}
-                            </span>
-                          </button>
-                        {/each}
-                      </div>
+                    <CliIcon type={currentCliType} size={13.5} />
+                    <span class="cli-btn-model">
+                      <GlassSwap text={currentModelLabel} />
+                    </span>
+                    {#if currentEffort}
+                      <span class="cli-btn-effort">
+                        <GlassSwap text={formatEffort(currentEffort)} />
+                      </span>
                     {/if}
-                  </div>
+                    {#if currentFastMode}
+                      <svg class="cli-btn-fast" viewBox="0 0 12 12" width="11" height="11" fill="currentColor" aria-label={i18n.t.popFast}>
+                        <path d="M6.8 1L2.2 6.8h3.2L4.9 11l4.9-6H6.5L6.8 1z" />
+                      </svg>
+                    {/if}
+                    <svg
+                      class="cli-chev {showCliMenu ? 'is-open' : ''}"
+                      viewBox="0 0 12 12"
+                      width="10"
+                      height="10"
+                      fill="none"
+                    >
+                      <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+
+                  {#if showCliMenu}
+                    <div
+                      class="cfg-popover-wrap"
+                      transition:macosPopover={{ origin: 'bottom right', y: 8, duration: 240 }}
+                    >
+                      <GlassCard
+                        class="cfg-popover"
+                        blur={12}
+                        tint={0.82}
+                        shadow="float"
+                        role="menu"
+                        tabindex={-1}
+                        onclick={(e) => e.stopPropagation()}
+                        onkeydown={(e) => {
+                          if (e.key === 'Escape') {
+                            showCliMenu = false;
+                            configMenuPage = 'root';
+                          }
+                        }}
+                      >
+                        {#key configMenuPage}
+                          <div
+                            class="cfg-page"
+                            in:macosPageSlide={{ direction: configSlideDir, duration: 200 }}
+                          >
+                            {#if configMenuPage === 'root'}
+                              {#if activeCliInfo?.supports_fast}
+                                <div
+                                  class="cfg-row cfg-row-switch"
+                                  role="button"
+                                  tabindex="0"
+                                  onclick={() => applyModelConfig({ fast_mode: !currentFastMode })}
+                                  onkeydown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      applyModelConfig({ fast_mode: !currentFastMode });
+                                    }
+                                  }}
+                                >
+                                  <span class="cfg-label">{i18n.t.popFast}</span>
+                                  <GlassSwitch
+                                    checked={currentFastMode}
+                                    size="sm"
+                                    color={theme === 'dark' ? '#3b9eff' : '#171719'}
+                                    ariaLabel={i18n.t.popFast}
+                                    onChange={(next) => applyModelConfig({ fast_mode: next })}
+                                  />
+                                </div>
+                              {/if}
+
+                              {#if activeModelEfforts.length > 0}
+                                <button
+                                  class="cfg-row"
+                                  onclick={() => setConfigPage('effort')}
+                                >
+                                  <span class="cfg-label">{i18n.t.popEffort}</span>
+                                  <span class="cfg-val">
+                                    <span>{formatEffort(currentEffort)}</span>
+                                    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-chev-ico">
+                                      <path d="M4.5 2.75L7.75 6L4.5 9.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                                    </svg>
+                                  </span>
+                                </button>
+                              {/if}
+
+                              {#if activeCliModels.length > 0}
+                                <button
+                                  class="cfg-row"
+                                  onclick={() => setConfigPage('model')}
+                                >
+                                  <span class="cfg-label">{i18n.t.popModel}</span>
+                                  <span class="cfg-val">
+                                    <span class="cfg-val-text">{currentModelLabel}</span>
+                                    <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-chev-ico">
+                                      <path d="M4.5 2.75L7.75 6L4.5 9.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                                    </svg>
+                                  </span>
+                                </button>
+                              {/if}
+
+                              <div class="cfg-divider"></div>
+
+                              <button
+                                class="cfg-row"
+                                onclick={() => setConfigPage('agent')}
+                              >
+                                <span class="cfg-label">{i18n.t.popAgent}</span>
+                                <span class="cfg-val">
+                                  <CliIcon type={currentCliType} size={13} />
+                                  <span>{activeCliInfo ? activeCliInfo.label : cliLabel(currentCliType)}</span>
+                                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-chev-ico">
+                                    <path d="M4.5 2.75L7.75 6L4.5 9.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                                  </svg>
+                                </span>
+                              </button>
+                            {:else if configMenuPage === 'model'}
+                              <button
+                                class="cfg-back"
+                                onclick={() => setConfigPage('root')}
+                              >
+                                <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                                  <path d="M7.5 2.75L4.25 6L7.5 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                                <span>{i18n.t.popModel}</span>
+                              </button>
+                              <div class="cfg-sublist">
+                                {#each activeCliModels as m (m.id)}
+                                  <button
+                                    class="cfg-opt {currentModelId === m.id ? 'selected' : ''}"
+                                    onclick={() => {
+                                      applyModelConfig({ model: m.id });
+                                      setConfigPage('root');
+                                    }}
+                                  >
+                                    <span class="cfg-opt-label">{m.label}</span>
+                                    {#if currentModelId === m.id}
+                                      <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-check">
+                                        <path d="M2.5 6.3l2.3 2.3 4.7-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                      </svg>
+                                    {/if}
+                                  </button>
+                                {/each}
+                              </div>
+                            {:else if configMenuPage === 'effort'}
+                              <button
+                                class="cfg-back"
+                                onclick={() => setConfigPage('root')}
+                              >
+                                <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                                  <path d="M7.5 2.75L4.25 6L7.5 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                                <span>{i18n.t.popEffort}</span>
+                              </button>
+                              <div class="cfg-sublist">
+                                {#each activeModelEfforts as eff (eff)}
+                                  <button
+                                    class="cfg-opt {currentEffort === eff ? 'selected' : ''}"
+                                    onclick={() => {
+                                      applyModelConfig({ effort: eff });
+                                      setConfigPage('root');
+                                    }}
+                                  >
+                                    <span class="cfg-opt-label">{formatEffort(eff)}</span>
+                                    {#if currentEffort === eff}
+                                      <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-check">
+                                        <path d="M2.5 6.3l2.3 2.3 4.7-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                      </svg>
+                                    {/if}
+                                  </button>
+                                {/each}
+                              </div>
+                            {:else if configMenuPage === 'agent'}
+                              <button
+                                class="cfg-back"
+                                onclick={() => setConfigPage('root')}
+                              >
+                                <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
+                                  <path d="M7.5 2.75L4.25 6L7.5 9.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                                <span>{i18n.t.popAgent}</span>
+                              </button>
+                              <div class="cfg-sublist">
+                                {#each visibleClis as c (c.cli_type)}
+                                  <button
+                                    class="cfg-opt {currentCliType === c.cli_type ? 'selected' : ''}"
+                                    disabled={!c.available}
+                                    onclick={() => handleSelectCli(c.cli_type)}
+                                  >
+                                    <span class="cli-menu-left">
+                                      <CliIcon type={c.cli_type} size={13.5} />
+                                      <span>{c.label}</span>
+                                    </span>
+                                    <span class="cfg-agent-right">
+                                      {#if !c.available}
+                                        <span class="cli-mb">{i18n.t.notInstalled}</span>
+                                      {/if}
+                                      {#if currentCliType === c.cli_type}
+                                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" class="cfg-check">
+                                          <path d="M2.5 6.3l2.3 2.3 4.7-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                        </svg>
+                                      {/if}
+                                    </span>
+                                  </button>
+                                {/each}
+                              </div>
+                            {/if}
+                          </div>
+                        {/key}
+                      </GlassCard>
+                    </div>
+                  {/if}
+                </div>
+
+                {#if activeTask?.status === 'running'}
+                  <GlassButton
+                    material="tinted"
+                    class="pill-send pill-stop"
+                    title={i18n.t.stopTitle}
+                    ariaLabel={i18n.t.stopTitle}
+                    onclick={handleStop}
+                  >
+                    <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
+                      <rect x="2.5" y="2.5" width="9" height="9" rx="1.8" />
+                    </svg>
+                  </GlassButton>
+                {:else}
+                  <GlassButton
+                    material="tinted"
+                    class="pill-send"
+                    title={sending ? i18n.t.sendStarting : i18n.t.sendTitle}
+                    ariaLabel={i18n.t.sendTitle}
+                    disabled={sending || !draftText.trim()}
+                    onclick={handleSend}
+                  >
+                    <svg viewBox="0 0 14 14" width="13" height="13" fill="none">
+                      <path d="M7 11.2V2.8M3.4 6.2L7 2.6l3.6 3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </GlassButton>
                 {/if}
               </div>
-
-              {#if activeTask?.status === 'running'}
-                <button
-                  class="pill-send pill-stop"
-                  title={i18n.t.stopTitle}
-                  aria-label={i18n.t.stopTitle}
-                  onclick={handleStop}
-                >
-                  <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
-                    <rect x="2.5" y="2.5" width="9" height="9" rx="1.6" />
-                  </svg>
-                </button>
-              {:else}
-                <button
-                  class="pill-send"
-                  title={sending ? i18n.t.sendStarting : i18n.t.sendTitle}
-                  aria-label={i18n.t.sendTitle}
-                  disabled={sending || !draftText.trim()}
-                  onclick={handleSend}
-                >
-                  <svg viewBox="0 0 14 14" width="13" height="13" fill="none">
-                    <path d="M7 11.2V2.8M3.4 6.2L7 2.6l3.6 3.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                </button>
-              {/if}
             </div>
-          </div>
+          </GlassCard>
         </div>
-      </div>
-    </footer>
-  </main>
+      </footer>
+    </main>
+  </div>
 
+  <!-- Native macOS Clear Liquid Glass Zoom HUD -->
+  {#if showZoomHud}
+    <div class="zoom-hud-wrap" transition:macosPop={{ y: 8, scale: 0.88, duration: 220 }}>
+      <GlassCard class="zoom-hud mono" blur={8} tint={0.68} shadow="float">
+        {Math.round(uiZoom * 100)}%
+      </GlassCard>
+    </div>
+  {/if}
+
+  <!-- Cmd+K Liquid Glass Spotlight Command Palette -->
   {#if showPalette}
     <div
       class="palette-backdrop"
       role="presentation"
+      transition:macosBackdrop={{ duration: 200 }}
       onclick={closePalette}
     >
       <div
-        class="palette-box"
-        role="dialog"
-        aria-label={i18n.t.paletteAria}
-        tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => {
-          if (e.key === 'Escape') closePalette();
-          if (e.key === 'ArrowDown' && paletteItems.length > 0) {
-            e.preventDefault();
-            paletteIndex = (paletteIndex + 1) % paletteItems.length;
-          }
-          if (e.key === 'ArrowUp' && paletteItems.length > 0) {
-            e.preventDefault();
-            paletteIndex = (paletteIndex - 1 + paletteItems.length) % paletteItems.length;
-          }
-          if (e.key === 'Enter' && paletteItems.length > 0) {
-            e.preventDefault();
-            runPaletteItem(paletteItems[Math.min(paletteIndex, paletteItems.length - 1)]);
-          }
-        }}
+        class="palette-sheet"
+        transition:macosSheet={{ y: -12, scale: 0.94, duration: 260 }}
       >
-        <input
-          bind:this={paletteInputEl}
-          class="palette-input"
-          type="text"
-          bind:value={paletteQuery}
-          oninput={() => (paletteIndex = 0)}
-          placeholder={i18n.t.palettePlaceholder}
-        />
-        <div class="palette-list">
-          {#if paletteItems.length === 0}
-            <div class="palette-empty">{i18n.t.paletteEmpty}</div>
-          {:else}
-            {#each paletteItems as item, idx (item.id)}
-              <button
-                class="palette-item {idx === Math.min(paletteIndex, paletteItems.length - 1) ? 'active' : ''}"
-                onclick={() => runPaletteItem(item)}
-              >
-                <span class="palette-tag">{item.group}</span>
-                <span class="palette-label">{item.label}</span>
-                {#if item.meta}
-                  <span class="palette-meta mono">{item.meta}</span>
-                {/if}
-              </button>
-            {/each}
-          {/if}
-        </div>
+        <GlassCard
+          class="palette-box"
+          blur={14}
+          tint={0.82}
+          shadow="float"
+          role="dialog"
+          ariaLabel={i18n.t.paletteAria}
+          tabindex={-1}
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={(e) => {
+            if (e.key === 'Escape') closePalette();
+            if (e.key === 'ArrowDown' && paletteItems.length > 0) {
+              e.preventDefault();
+              paletteIndex = (paletteIndex + 1) % paletteItems.length;
+            }
+            if (e.key === 'ArrowUp' && paletteItems.length > 0) {
+              e.preventDefault();
+              paletteIndex =
+                (paletteIndex - 1 + paletteItems.length) % paletteItems.length;
+            }
+            if (e.key === 'Enter' && paletteItems.length > 0) {
+              e.preventDefault();
+              runPaletteItem(
+                paletteItems[Math.min(paletteIndex, paletteItems.length - 1)]
+              );
+            }
+          }}
+        >
+          <div class="palette-input-row">
+            <svg class="palette-search-ico" viewBox="0 0 16 16" width="15" height="15" fill="none">
+              <circle cx="7.2" cy="7.2" r="4.3" stroke="currentColor" stroke-width="1.35" />
+              <path d="M10.5 10.5L13.6 13.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+            <input
+              bind:this={paletteInputEl}
+              class="palette-input"
+              type="text"
+              bind:value={paletteQuery}
+              oninput={() => (paletteIndex = 0)}
+              placeholder={i18n.t.palettePlaceholder}
+            />
+          </div>
+          <div class="palette-list">
+            {#if paletteItems.length === 0}
+              <div class="palette-empty">{i18n.t.paletteEmpty}</div>
+            {:else}
+              {#each paletteItems as item, idx (item.id)}
+                <button
+                  class="palette-item {idx === Math.min(paletteIndex, paletteItems.length - 1) ? 'active' : ''}"
+                  onclick={() => runPaletteItem(item)}
+                >
+                  <span class="palette-tag">{item.group}</span>
+                  <span class="palette-label">{item.label}</span>
+                  {#if item.meta}
+                    <span class="palette-meta mono">{item.meta}</span>
+                  {/if}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        </GlassCard>
       </div>
     </div>
   {/if}
 </div>
 
 <style>
+  .stage-root {
+    position: relative;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background: var(--bg-canvas);
+  }
+
   .shell {
     display: flex;
     height: 100%;
     width: 100%;
     background: var(--bg-canvas);
+    transform-origin: center center;
+    transition:
+      transform 320ms var(--ease-spring-smooth),
+      border-radius 320ms var(--ease-spring-smooth);
   }
 
-  /* Sidebar: Cursor 3.33 #EFEFEF / #141414 */
-  .sidebar {
-    width: 268px;
+  /* Subtle native macOS Sheet depth recess when Cmd+K Spotlight opens */
+  .shell.is-recessed {
+    transform: scale(0.991);
+    border-radius: 10px;
+  }
+
+  /* Fluid Spring Sidebar Wrapper */
+  .sidebar-wrap {
+    width: 266px;
     flex-shrink: 0;
+    height: 100%;
+    padding: 7px 0 7px 7px;
+    overflow: hidden;
+    transition:
+      width 360ms var(--ease-spring-smooth),
+      padding 360ms var(--ease-spring-smooth);
+  }
+
+  .sidebar-wrap.is-collapsed {
+    width: 0;
+    padding-left: 0;
+  }
+
+  /* macOS Tahoe Floating Rounded Sidebar Island */
+  .sidebar {
+    width: 259px;
+    height: 100%;
     background: var(--bg-sidebar);
-    border-right: 1px solid var(--border);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--sidebar-shadow);
     display: flex;
     flex-direction: column;
     position: relative;
     user-select: none;
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+    transition:
+      transform 360ms var(--ease-spring-smooth),
+      opacity 220ms ease;
+  }
+
+  .sidebar-wrap.is-collapsed .sidebar {
+    transform: translate3d(-16px, 0, 0) scale(0.985);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .sidebar-chrome {
-    height: var(--chrome-height);
-    padding: 0 10px 0 78px;
+    height: 38px;
+    padding: 0 9px 0 72px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2443,8 +2912,8 @@
   .chrome-btn {
     width: 26px;
     height: 26px;
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
+    border-radius: 7px;
+    color: var(--text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2456,32 +2925,24 @@
     color: var(--text-primary);
   }
 
-  .sidebar-scroll {
-    flex: 1;
-    overflow-y: auto;
-    padding: 4px 10px 14px;
+  .sidebar-top-controls {
+    padding: 2px 9px 8px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-  }
-
-  .nav-actions {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    gap: 7px;
+    flex-shrink: 0;
   }
 
   .nav-row {
     width: 100%;
-    height: 32px;
+    height: 31px;
     padding: 0 9px;
-    border-radius: var(--radius-md);
+    border-radius: 9px;
     display: flex;
     align-items: center;
     gap: 8px;
     color: var(--text-primary);
     font-size: var(--fs-sm);
-    line-height: var(--lh-sm);
     font-weight: 500;
   }
 
@@ -2491,7 +2952,7 @@
   }
 
   .nav-row svg {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     flex-shrink: 0;
   }
 
@@ -2503,16 +2964,20 @@
 
   .waiting-banner {
     width: 100%;
-    padding: 7px 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--amber-border);
-    background: var(--bg-approval);
-    color: var(--amber);
+    padding: 6.5px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-sidebar-elevated);
+    color: var(--text-primary);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-xs);
     font-weight: 500;
+  }
+
+  .waiting-banner:hover {
+    background: var(--bg-active);
   }
 
   .waiting-left {
@@ -2521,68 +2986,93 @@
     gap: 7px;
   }
 
-  .side-section {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .section-head {
-    height: 22px;
-    padding: 0 9px;
+  /* Segmented Liquid Glass Lens Switcher Row */
+  .seg-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    font-size: var(--fs-xs);
-    line-height: var(--lh-xs);
-    letter-spacing: var(--ls-xs);
-    font-weight: 500;
-    color: var(--text-muted);
+    gap: 6px;
   }
 
-  .section-toggle {
+  .glass-seg {
+    position: relative;
+    isolation: isolate;
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 2.5px;
+    border-radius: 999px;
+    background: var(--glass-track-bg);
+  }
+
+  .seg-opt {
+    position: relative;
+    height: 25px;
+    border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    color: var(--text-muted);
+    justify-content: center;
     font-size: var(--fs-xs);
     font-weight: 500;
-    padding: 0;
+    color: var(--text-muted);
+    transition: color 180ms ease;
   }
 
-  .section-toggle:hover {
+  .seg-opt:hover {
     color: var(--text-primary);
   }
 
-  .section-chev {
-    font-size: var(--fs-2xs);
+  .seg-opt.is-selected {
+    color: var(--text-primary);
   }
 
-  .section-add {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-sm);
+  :global([data-glass-traveling]) .seg-opt.is-selected {
+    color: var(--text-muted);
+  }
+
+  .seg-highlight {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--glass-highlight-bg);
+    box-shadow: var(--active-row-shadow);
+  }
+
+  .seg-label {
+    position: relative;
+    z-index: 20;
+  }
+
+  .seg-folder-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
     color: var(--text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
 
-  .section-add:hover {
+  .seg-folder-btn:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
-  .section-meta {
-    font-size: var(--fs-2xs);
-    color: var(--text-faint);
+  .sidebar-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 2px 9px 10px;
   }
 
-  /* Dual Sidebar Groups: By Coding Agent & By Project */
+  .sidebar-view {
+    display: flex;
+    flex-direction: column;
+  }
+
   .group-list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
   }
 
   .side-group {
@@ -2592,23 +3082,36 @@
   }
 
   .group-head {
-    height: 30px;
-    padding: 0 7px 0 9px;
-    border-radius: var(--radius-md);
+    height: 29px;
+    padding: 0 6px 0 8px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     cursor: pointer;
-    color: var(--text-primary);
+    color: var(--text-secondary);
+    transition: background-color 140ms ease, color 140ms ease;
   }
 
   .group-head:hover {
     background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .group-head.is-disabled {
-    opacity: 0.48;
+    opacity: 0.45;
     cursor: default;
+  }
+
+  .group-chev {
+    color: var(--text-faint);
+    flex-shrink: 0;
+    transform: rotate(0deg);
+    transition: transform 240ms var(--ease-spring-crisp), color 140ms ease;
+  }
+
+  .group-chev.is-open {
+    transform: rotate(90deg);
   }
 
   .group-ico,
@@ -2627,8 +3130,8 @@
     position: absolute;
     right: -2px;
     bottom: -2px;
-    width: 6px;
-    height: 6px;
+    width: 5.5px;
+    height: 5.5px;
     border-radius: 50%;
     border: 1.5px solid var(--bg-sidebar);
   }
@@ -2656,88 +3159,47 @@
   .group-title {
     flex: 1;
     min-width: 0;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-xs);
     font-weight: 500;
-    color: var(--text-primary);
+    color: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .group-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .group-count {
-    min-width: 18px;
-    height: 17px;
-    padding: 0 5px;
-    border-radius: 999px;
-    background: var(--bg-surface);
-    color: var(--text-muted);
-    font-size: var(--fs-2xs);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .group-muted {
-    font-size: var(--fs-2xs);
-    color: var(--text-faint);
-  }
-
-  .group-plus {
-    display: none;
-    width: 20px;
-    height: 20px;
-    border-radius: 5px;
-    color: var(--text-secondary);
-    font-size: 15px;
-    line-height: 1;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .group-head:hover .group-plus {
-    display: inline-flex;
-  }
-
-  .group-head:hover .group-count,
-  .group-head:hover .group-muted {
-    display: none;
-  }
-
-  .group-plus:hover {
-    background: var(--bg-active);
-    color: var(--text-primary);
-  }
-
   .group-children {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 1.5px;
+    padding-left: 4px;
   }
 
   .session-row {
     height: 30px;
-    padding: 0 7px 0 9px;
-    border-radius: var(--radius-md);
+    padding: 0 6px 0 8px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 8px;
     cursor: pointer;
     min-width: 0;
+    transition:
+      background-color 140ms ease,
+      box-shadow 180ms ease,
+      transform 220ms var(--ease-spring-crisp);
   }
 
   .session-row:hover {
     background: var(--bg-surface-hover);
   }
 
+  .session-row:active {
+    transform: scale(0.985);
+  }
+
   .session-row.active {
     background: var(--bg-active);
+    box-shadow: var(--active-row-shadow);
   }
 
   .is-draft-row .row-label {
@@ -2765,50 +3227,84 @@
     flex: 1;
     min-width: 0;
     padding: 1px 5px;
-    border-radius: 4px;
+    border-radius: 5px;
     border: 1px solid var(--border-focus);
-    background: var(--bg-composer);
+    background: var(--bg-code);
     color: var(--text-primary);
     font-size: var(--fs-sm);
     outline: none;
   }
 
-  .row-pill {
+  .row-pill,
+  .row-time-static {
     font-size: var(--fs-2xs);
-    color: var(--text-muted);
-    max-width: 72px;
+    color: var(--text-faint);
+    max-width: 68px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     flex-shrink: 0;
   }
 
-  .row-close {
-    display: none;
-    width: 19px;
-    height: 19px;
-    border-radius: 5px;
-    color: var(--text-muted);
-    font-size: var(--fs-body);
-    line-height: 1;
+  /* Zero-jitter overlapping right action slot */
+  .row-right {
+    position: relative;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-end;
+    min-width: 22px;
+    height: 20px;
     flex-shrink: 0;
   }
 
-  .row-time {
+  .row-meta {
     font-size: var(--fs-2xs);
     color: var(--text-faint);
-    flex-shrink: 0;
+    max-width: 64px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition:
+      opacity 130ms ease,
+      transform 200ms var(--ease-spring-crisp);
   }
 
-  .session-row:hover .row-pill,
-  .session-row:hover .row-time {
-    display: none;
-  }
-
-  .session-row:hover .row-close {
+  .row-action {
+    position: absolute;
+    right: 0;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    color: var(--text-muted);
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: scale(0.82);
+    pointer-events: none;
+    transition:
+      opacity 130ms ease,
+      transform 200ms var(--ease-spring-crisp),
+      background-color 130ms ease,
+      color 130ms ease;
+  }
+
+  .group-head:hover .row-meta,
+  .session-row:hover .row-meta {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+
+  .group-head:hover .row-action,
+  .session-row:hover .row-action {
+    opacity: 1;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+
+  .row-action:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .row-close:hover {
@@ -2817,7 +3313,9 @@
   }
 
   .idle-repos {
-    margin-top: 2px;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -2826,13 +3324,13 @@
   .repo-row {
     width: 100%;
     height: 28px;
-    padding: 0 8px 0 9px;
-    border-radius: var(--radius-md);
+    padding: 0 7px 0 8px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 8px;
     font-size: var(--fs-sm);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: left;
   }
 
@@ -2843,34 +3341,37 @@
 
   .repo-row .row-label {
     font-size: var(--fs-sm);
-    font-weight: 400;
     color: inherit;
   }
 
   .repo-icon {
-    color: var(--text-muted);
+    color: var(--text-faint);
     flex-shrink: 0;
   }
 
   .repo-plus {
     opacity: 0;
-    font-size: 14px;
     color: var(--text-muted);
+    transform: scale(0.85);
+    transition:
+      opacity 130ms ease,
+      transform 200ms var(--ease-spring-crisp);
   }
 
   .repo-row:hover .repo-plus {
     opacity: 1;
+    transform: scale(1);
   }
 
   .repo-more {
-    padding: 4px 9px;
+    padding: 5px 8px;
     text-align: left;
     font-size: var(--fs-xs);
-    color: var(--text-muted);
+    color: var(--text-faint);
   }
 
   .repo-more:hover {
-    color: var(--text-primary);
+    color: var(--text-secondary);
   }
 
   .dot {
@@ -2905,10 +3406,11 @@
     background: var(--dot-error);
   }
 
-  /* Honest AirCursor Memory Footer */
+  /* Quiet Minimal Sidebar Footer */
   .sidebar-footer {
-    height: 44px;
-    padding: 0 10px 6px 10px;
+    height: 42px;
+    padding: 0 9px;
+    border-top: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2921,23 +3423,19 @@
     align-items: center;
     gap: 6px;
     padding: 4px 8px;
-    border-radius: var(--radius-md);
-    color: var(--text-primary);
+    border-radius: 8px;
+    color: var(--text-muted);
   }
 
-  .mem-status:hover {
+  .mem-status:hover,
+  .mem-status.is-open {
     background: var(--bg-surface-hover);
+    color: var(--text-primary);
   }
 
   .mem-num {
     font-size: var(--fs-xs);
     font-weight: 500;
-    color: var(--text-primary);
-  }
-
-  .mem-saved {
-    font-size: var(--fs-xs);
-    color: var(--green);
   }
 
   .footer-actions {
@@ -2949,25 +3447,24 @@
   .lang-btn {
     font-size: var(--fs-2xs);
     font-weight: 500;
-    letter-spacing: 0.01em;
   }
 
-  .metrics-popover {
+  .metrics-pop-wrap {
     position: absolute;
-    left: 10px;
-    right: 10px;
+    left: 8px;
+    right: 8px;
     bottom: 48px;
-    padding: 10px 12px;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    box-shadow: var(--float-shadow);
+    z-index: 40;
+  }
+
+  .metrics-pop-wrap :global(.metrics-popover) {
+    border-radius: 14px;
+    padding: 11px 13px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     font-size: var(--fs-xs);
     color: var(--text-secondary);
-    z-index: 30;
   }
 
   .mp-row {
@@ -2979,7 +3476,7 @@
   .mp-head {
     color: var(--text-primary);
     font-weight: 600;
-    padding-bottom: 5px;
+    padding-bottom: 6px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -2987,28 +3484,59 @@
     color: var(--green);
   }
 
-  /* Main Pane */
+  /* Main Workspace */
   .main-pane {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
     background: var(--bg-canvas);
+    background-image: var(--canvas-ambient);
   }
 
+  /* Whisper-soft scroll feather masks under floating Liquid Glass bars */
+  .top-fade {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 62px;
+    background: var(--canvas-fade-top);
+    pointer-events: none;
+    z-index: 15;
+  }
+
+  .bottom-fade {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 118px;
+    background: var(--canvas-fade-bottom);
+    pointer-events: none;
+    z-index: 15;
+  }
+
+  /* Floating Transparent Liquid Glass Topbar */
   .main-chrome {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
     height: var(--chrome-height);
-    padding: 0 14px 0 12px;
+    padding: 0 16px 0 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    flex-shrink: 0;
+    z-index: 25;
     user-select: none;
+    transition: padding-left 360ms var(--ease-spring-smooth);
   }
 
   .main-chrome.with-lights {
-    padding-left: 78px;
+    padding-left: 80px;
   }
 
   .main-chrome-left {
@@ -3020,10 +3548,14 @@
   }
 
   .active-tab-pill {
+    position: relative;
+    isolation: isolate;
     height: 30px;
-    padding: 0 11px;
-    border-radius: 9px;
-    background: var(--bg-pill-tab);
+    padding: 0 12px;
+    border-radius: 999px;
+    background: var(--glass-btn-bg);
+    border: 1px solid var(--glass-fallback-border);
+    box-shadow: var(--glass-shadow-subtle);
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
@@ -3043,60 +3575,70 @@
   .main-chrome-right {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     flex-shrink: 0;
   }
 
-  .top-btn {
-    height: 28px;
-    padding: 0 10px;
-    border-radius: var(--radius-md);
-    font-size: var(--fs-sm);
+  .main-chrome :global(.glass-icon-btn) {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
     color: var(--text-secondary);
-    white-space: nowrap;
-    flex-shrink: 0;
   }
 
-  .top-btn:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
+  .main-chrome :global(.glass-icon-btn:hover),
+  .main-chrome :global(.glass-icon-btn.is-on) {
     color: var(--text-primary);
   }
 
-  .top-btn-preview {
-    background: var(--bg-summary);
-    color: var(--green);
+  .main-chrome :global(.glass-top-pill) {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: var(--fs-xs);
     font-weight: 500;
+    color: var(--text-secondary);
+    gap: 4px;
   }
 
-  .top-btn-preview:hover {
-    background: var(--green-solid);
-    color: #ffffff;
+  .main-chrome :global(.glass-top-pill:hover) {
+    color: var(--text-primary);
+  }
+
+  .main-chrome :global(.glass-top-preview) {
+    color: var(--green);
   }
 
   .more-wrap {
     position: relative;
   }
 
-  .more-menu {
+  .more-menu-wrap {
     position: absolute;
     right: 0;
-    top: 32px;
-    min-width: 196px;
-    padding: 4px;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    box-shadow: var(--float-shadow);
+    top: 38px;
+    z-index: 45;
+  }
+
+  .more-menu-wrap :global(.more-menu) {
+    min-width: 204px;
+    padding: 5px;
+    border-radius: 14px;
     display: flex;
     flex-direction: column;
     gap: 1px;
-    z-index: 40;
+  }
+
+  .menu-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 4px 7px;
   }
 
   .more-item {
     width: 100%;
-    padding: 6px 10px;
-    border-radius: var(--radius-sm);
+    padding: 6.5px 10px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3116,9 +3658,13 @@
   }
 
   .error-strip {
-    margin: 0 28px 8px;
-    padding: 7px 12px;
-    border-radius: var(--radius-md);
+    position: absolute;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(680px, calc(100% - 48px));
+    padding: 8px 14px;
+    border-radius: 12px;
     background: var(--bg-error);
     border: 1px solid var(--red-border);
     color: var(--red);
@@ -3127,48 +3673,72 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    z-index: 30;
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
   }
 
   .error-close {
     color: var(--red);
-    padding: 0 5px;
-    font-size: 15px;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
-  /* First-Class Multi-CLI Draft Stage */
+  .error-close:hover {
+    background: var(--bg-error);
+  }
+
+  .canvas-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .canvas-layer {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Zen Minimalist Draft Stage */
   .draft-stage {
     flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px 28px;
+    padding: 48px 28px 144px;
   }
 
   .draft-inner {
     width: 100%;
-    max-width: 580px;
+    max-width: 560px;
     display: flex;
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 16px;
+    gap: 18px;
   }
 
-  .draft-dir-pill {
+  .draft-dir-link {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 12px;
+    padding: 4px 10px;
     border-radius: 999px;
-    background: var(--bg-composer);
-    border: 1px solid var(--border-strong);
-    color: var(--text-secondary);
-    font-size: var(--fs-sm);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
   }
 
-  .draft-dir-pill:hover {
+  .draft-dir-link:hover {
+    background: var(--bg-surface-hover);
     color: var(--text-primary);
-    border-color: var(--border-focus);
   }
 
   .draft-title {
@@ -3179,44 +3749,63 @@
     color: var(--text-primary);
   }
 
-  .cli-pills {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-  }
-
-  .cli-pill {
-    padding: 7px 13px;
-    border-radius: 10px;
-    background: var(--bg-composer);
-    border: 1px solid var(--border-strong);
+  /* Showstopper: WebGL2 Refracting GlassLens Engine Picker */
+  .engine-seg {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--glass-track-bg);
+    border: 1px solid var(--border);
+  }
+
+  .engine-opt {
+    position: relative;
+    height: 34px;
+    padding: 0 15px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     font-size: var(--fs-sm);
-    color: var(--text-secondary);
-  }
-
-  .cli-pill:hover:not(:disabled) {
-    border-color: var(--border-focus);
-    color: var(--text-primary);
-  }
-
-  .cli-pill.selected {
-    border-color: var(--text-primary);
-    color: var(--text-primary);
     font-weight: 500;
-    box-shadow: var(--composer-shadow);
+    color: var(--text-muted);
+    transition: color 180ms ease;
   }
 
-  .cli-pill-mb {
-    font-size: var(--fs-2xs);
+  .engine-opt:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+
+  .engine-opt.is-selected {
+    color: var(--text-primary);
+  }
+
+  :global([data-glass-traveling]) .engine-opt.is-selected {
     color: var(--text-muted);
   }
 
+  .engine-highlight {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--glass-highlight-bg);
+    box-shadow: var(--active-row-shadow);
+  }
+
+  .engine-content {
+    position: relative;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
   .draft-prompts {
-    margin-top: 4px;
+    margin-top: 2px;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -3226,88 +3815,109 @@
   .draft-chip {
     padding: 6px 12px;
     border-radius: 999px;
-    background: var(--bg-composer);
-    border: 1px solid var(--border);
+    background: var(--bg-surface);
     color: var(--text-secondary);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-xs);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
   .draft-chip:hover {
-    border-color: var(--border-strong);
+    background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
-  /* Pure-White 2-Row Composer Card */
+  .chip-arrow {
+    color: var(--text-faint);
+    transition: transform 220ms var(--ease-spring-crisp), color 140ms ease;
+  }
+
+  .draft-chip:hover .chip-arrow {
+    color: var(--text-secondary);
+    transform: translate(1.5px, -1.5px);
+  }
+
+  /* Floating Liquid Glass Composer Dock */
   .composer-dock {
-    padding: 6px 28px 18px;
-    flex-shrink: 0;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 0 28px 18px;
+    pointer-events: none;
+    z-index: 22;
   }
 
   .composer-col {
-    max-width: 720px;
+    max-width: var(--stream-max-width);
     margin: 0 auto;
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
+    pointer-events: auto;
   }
 
   .attach-strip {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 0 4px;
+    padding: 0 6px;
   }
 
   .att-pill {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 3px 9px;
     border-radius: 999px;
-    background: var(--bg-composer);
-    border: 1px solid var(--border);
+    background: var(--glass-fallback-bg);
+    border: 1px solid var(--border-strong);
     color: var(--text-secondary);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-2xs);
   }
 
   .att-remove {
-    padding: 0 2px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
     color: var(--text-muted);
-    font-size: 13px;
   }
 
-  .pill-box {
-    background: var(--bg-composer);
-    border: 1px solid var(--border-strong);
-    border-radius: 16px;
-    box-shadow: var(--composer-shadow);
-    padding: 12px 10px 9px 12px;
+  .att-remove:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .composer-col :global(.pill-box) {
+    border-radius: 22px;
+    padding: 13px 12px 10px 15px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
   }
 
-  .pill-box:focus-within {
-    border-color: var(--border-focus);
-  }
-
-  .pill-box textarea {
+  .composer-input {
     width: 100%;
     height: 24px;
-    max-height: 168px;
+    max-height: 176px;
     resize: none;
     border: none;
     outline: none;
     background: transparent;
     color: var(--text-primary);
-    font-size: var(--fs-lg);
+    font-size: var(--fs-body);
     line-height: 24px;
-    letter-spacing: var(--ls-lg);
+    letter-spacing: var(--ls-body);
     padding: 0 2px;
+    transition: height 180ms var(--ease-spring-crisp);
   }
 
-  .pill-box textarea::placeholder {
+  .composer-input::placeholder {
     color: var(--text-faint);
   }
 
@@ -3338,17 +3948,17 @@
   }
 
   .pill-plus:hover {
-    background: var(--bg-active);
+    background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
   .dir-chip {
-    height: 26px;
-    padding: 0 8px;
+    height: 27px;
+    padding: 0 9px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     font-size: var(--fs-xs);
     color: var(--text-muted);
     white-space: nowrap;
@@ -3359,22 +3969,18 @@
     color: var(--text-primary);
   }
 
-  .chev {
-    font-size: 11px;
-  }
-
   .cli-select-wrap {
     position: relative;
   }
 
   .cli-select-btn {
     height: 28px;
-    padding: 0 9px;
+    padding: 0 10px;
     border-radius: 999px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: var(--fs-sm);
+    font-size: var(--fs-xs);
     color: var(--text-primary);
     white-space: nowrap;
   }
@@ -3399,28 +4005,41 @@
     flex-shrink: 0;
   }
 
-  /* Cursor-style Unified Model / Effort / Fast / Agent Popover */
-  .cfg-popover {
+  .cli-chev {
+    color: var(--text-faint);
+    transition: transform 240ms var(--ease-spring-crisp);
+  }
+
+  .cli-chev.is-open {
+    transform: rotate(180deg);
+  }
+
+  /* Floating Liquid Glass Config Popover — hovers cleanly above composer rim */
+  .cfg-popover-wrap {
     position: absolute;
     right: 0;
-    bottom: 36px;
-    width: 248px;
+    bottom: 68px;
+    z-index: 45;
+  }
+
+  .cfg-popover-wrap :global(.cfg-popover) {
+    width: 256px;
     padding: 6px;
-    border-radius: 14px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
-    box-shadow: var(--float-shadow);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+
+  .cfg-page {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    z-index: 40;
   }
 
   .cfg-row {
     width: 100%;
-    height: 33px;
-    padding: 0 9px;
-    border-radius: 8px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3428,6 +4047,8 @@
     font-size: var(--fs-sm);
     color: var(--text-primary);
     text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
   }
 
   .cfg-row:hover {
@@ -3455,55 +4076,23 @@
     white-space: nowrap;
   }
 
-  .cfg-chev {
-    font-size: 14px;
-    line-height: 1;
+  .cfg-chev-ico {
     color: var(--text-faint);
+    flex-shrink: 0;
   }
 
   .cfg-divider {
     height: 1px;
     background: var(--border);
-    margin: 4px 6px;
-  }
-
-  .toggle-track {
-    width: 30px;
-    height: 17px;
-    border-radius: 999px;
-    background: var(--bg-active);
-    border: 1px solid var(--border-strong);
-    padding: 1px;
-    display: inline-flex;
-    align-items: center;
-    transition: background 120ms ease;
-    flex-shrink: 0;
-  }
-
-  .toggle-track.is-on {
-    background: var(--text-primary);
-    border-color: var(--text-primary);
-  }
-
-  .toggle-knob {
-    width: 13px;
-    height: 13px;
-    border-radius: 50%;
-    background: var(--bg-composer);
-    transform: translateX(0);
-    transition: transform 120ms ease;
-  }
-
-  .toggle-track.is-on .toggle-knob {
-    transform: translateX(13px);
+    margin: 4px 8px;
   }
 
   .cfg-back {
     width: 100%;
-    height: 30px;
+    height: 31px;
     padding: 0 8px;
-    margin-bottom: 2px;
-    border-radius: 7px;
+    margin-bottom: 3px;
+    border-radius: 8px;
     border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
@@ -3519,24 +4108,19 @@
     background: var(--bg-surface-hover);
   }
 
-  .cfg-chev-back {
-    font-size: 15px;
-    line-height: 1;
-  }
-
   .cfg-sublist {
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    max-height: 230px;
+    gap: 1.5px;
+    max-height: 236px;
     overflow-y: auto;
   }
 
   .cfg-opt {
     width: 100%;
-    height: 31px;
-    padding: 0 9px;
-    border-radius: 7px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3551,7 +4135,7 @@
   }
 
   .cfg-opt.selected {
-    background: var(--bg-active);
+    background: var(--bg-surface-hover);
     font-weight: 500;
   }
 
@@ -3569,7 +4153,6 @@
   }
 
   .cfg-check {
-    font-size: var(--fs-xs);
     color: var(--text-primary);
     flex-shrink: 0;
   }
@@ -3585,44 +4168,43 @@
     color: var(--text-muted);
   }
 
-  .pill-send {
-    width: 30px;
-    height: 30px;
+  /* Tinted Liquid Glass Send / Stop Action Orb */
+  .pill-right :global(.pill-send) {
+    width: 31px;
+    height: 31px;
     border-radius: 50%;
     background: var(--send-bg);
     color: var(--send-fg);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     flex-shrink: 0;
   }
 
-  .pill-send:disabled {
+  .pill-right :global(.pill-send:disabled) {
     opacity: 1;
     background: var(--send-disabled-bg);
     color: var(--send-disabled-fg);
   }
 
-  .pill-send:hover:not(:disabled) {
+  .pill-right :global(.pill-send:hover:not(:disabled)) {
     background: var(--send-hover);
   }
 
-  .pill-stop {
+  .pill-right :global(.pill-stop) {
     background: var(--red-solid);
     color: #ffffff;
   }
 
-  .pill-stop:hover {
+  .pill-right :global(.pill-stop:hover) {
     background: var(--red-solid-hover);
   }
 
-  /* Slash Command Menu */
-  .slash-menu {
-    background: var(--bg-composer);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--float-shadow);
-    padding: 4px;
+  /* Liquid Glass Slash Command Menu */
+  .slash-wrap {
+    width: 100%;
+  }
+
+  .slash-wrap :global(.slash-menu) {
+    border-radius: 14px;
+    padding: 5px;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -3631,7 +4213,7 @@
   .slash-item {
     width: 100%;
     padding: 7px 10px;
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -3646,8 +4228,8 @@
 
   .slash-cmd {
     font-weight: 600;
-    color: var(--accent);
-    min-width: 82px;
+    color: var(--text-primary);
+    min-width: 84px;
   }
 
   .slash-desc {
@@ -3655,11 +4237,29 @@
     color: var(--text-secondary);
   }
 
-  /* Cmd+K Palette */
+  /* Floating Native macOS Zoom HUD */
+  .zoom-hud-wrap {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 120;
+    pointer-events: none;
+  }
+
+  .zoom-hud-wrap :global(.zoom-hud) {
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  /* Cmd+K Liquid Glass Spotlight Palette */
   .palette-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.24);
+    background: rgba(0, 0, 0, 0.22);
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -3667,25 +4267,37 @@
     z-index: 100;
   }
 
-  .palette-box {
+  .palette-sheet {
     width: min(540px, calc(100% - 32px));
-    background: var(--bg-composer);
-    border: 1px solid var(--border-strong);
-    border-radius: 14px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  }
+
+  .palette-sheet :global(.palette-box) {
+    border-radius: 18px;
     overflow: hidden;
     display: flex;
     flex-direction: column;
   }
 
+  .palette-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .palette-search-ico {
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
   .palette-input {
     width: 100%;
-    padding: 13px 16px;
+    padding: 14px 0;
     border: none;
-    border-bottom: 1px solid var(--border);
     background: transparent;
     color: var(--text-primary);
-    font-size: var(--fs-lg);
+    font-size: var(--fs-body);
     outline: none;
   }
 
@@ -3699,11 +4311,11 @@
     padding: 6px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1.5px;
   }
 
   .palette-empty {
-    padding: 18px;
+    padding: 20px;
     text-align: center;
     color: var(--text-muted);
     font-size: var(--fs-sm);
@@ -3712,24 +4324,24 @@
   .palette-item {
     width: 100%;
     padding: 8px 10px;
-    border-radius: var(--radius-md);
+    border-radius: 9px;
     display: flex;
     align-items: center;
     gap: 10px;
     text-align: left;
     color: var(--text-primary);
-    font-size: var(--fs-base);
+    font-size: var(--fs-sm);
   }
 
   .palette-item:hover,
   .palette-item.active {
-    background: var(--bg-active);
+    background: var(--bg-surface-hover);
   }
 
   .palette-tag {
     font-size: var(--fs-2xs);
-    padding: 1px 6px;
-    border-radius: 4px;
+    padding: 1.5px 6.5px;
+    border-radius: 5px;
     background: var(--bg-surface);
     color: var(--text-muted);
     flex-shrink: 0;
@@ -3747,5 +4359,18 @@
     font-size: var(--fs-xs);
     color: var(--text-muted);
     flex-shrink: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shell,
+    .sidebar-wrap,
+    .sidebar,
+    .main-chrome,
+    .group-chev,
+    .row-meta,
+    .row-action,
+    .cli-chev {
+      transition: none;
+    }
   }
 </style>

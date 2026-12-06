@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 模块定位：完整 GFM Markdown 渲染器（表格、嵌套列表、任务清单、可点链接、粗斜删、H1-H6、引用、分割线、轻量语法高亮与一键复制）。
+  // 极简高雅 GFM Markdown 渲染器（增量块缓存 + LRU 语法高亮 + 无抖动流式渲染）
   import {
     highlightCodeLines,
     parseMarkdown,
@@ -8,6 +8,7 @@
     type MdBlock,
   } from './markdown';
   import { i18n } from './i18n.svelte';
+  import { GlassSwap } from './liquid-glass';
 
   interface Props {
     text: string;
@@ -26,7 +27,7 @@
       copiedIdx = idx;
       window.setTimeout(() => {
         if (copiedIdx === idx) copiedIdx = null;
-      }, 1400);
+      }, 1500);
     } catch {
       // ignore clipboard errors
     }
@@ -81,7 +82,11 @@
         <li class={item.checked !== undefined ? 'md-task-item' : ''}>
           {#if item.checked !== undefined}
             <span class="md-check {item.checked ? 'is-checked' : ''}" aria-hidden="true">
-              {item.checked ? '✓' : ''}
+              {#if item.checked}
+                <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                  <path d="M2.5 6.3l2.3 2.3 4.7-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              {/if}
             </span>
             <div class="md-task-body">
               <span>{@render renderInline(item.content)}</span>
@@ -104,7 +109,11 @@
         <li class={item.checked !== undefined ? 'md-task-item' : ''}>
           {#if item.checked !== undefined}
             <span class="md-check {item.checked ? 'is-checked' : ''}" aria-hidden="true">
-              {item.checked ? '✓' : ''}
+              {#if item.checked}
+                <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+                  <path d="M2.5 6.3l2.3 2.3 4.7-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              {/if}
             </span>
             <div class="md-task-body">
               <span>{@render renderInline(item.content)}</span>
@@ -125,7 +134,7 @@
 {/snippet}
 
 {#snippet renderBlocks(list: MdBlock[], offset: number)}
-  {#each list as b, idx}
+  {#each list as b, idx (offset + idx)}
     {#if b.kind === 'code'}
       {@const highlighted = highlightCodeLines(b.code, b.lang)}
       <div class="md-code-wrap">
@@ -135,7 +144,7 @@
             class="btn-copy {copiedIdx === offset + idx ? 'is-copied' : ''}"
             onclick={() => copyCode(offset + idx, b.code)}
           >
-            {copiedIdx === offset + idx ? i18n.t.copied : i18n.t.copy}
+            <GlassSwap text={copiedIdx === offset + idx ? i18n.t.copied : i18n.t.copy} />
           </button>
         </div>
         <pre class="md-pre mono"><code>{#each highlighted as lineSpans, lIdx}{#if lIdx > 0}{'\n'}{/if}{#if lineSpans.length === 1 && (lineSpans[0].cls === 'add' || lineSpans[0].cls === 'del' || lineSpans[0].cls === 'hunk')}<span class="hl-line hl-{lineSpans[0].cls}">{lineSpans[0].text}</span>{:else}{#each lineSpans as sp}{#if sp.cls}<span class="hl-{sp.cls}">{sp.text}</span>{:else}{sp.text}{/if}{/each}{/if}{/each}</code></pre>
@@ -191,7 +200,7 @@
   .md {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 11px;
     color: var(--text-primary);
     font-size: var(--fs-body);
     line-height: var(--lh-body);
@@ -208,13 +217,13 @@
     font-weight: 600;
     color: var(--text-primary);
     letter-spacing: var(--ls-title);
-    margin-top: 8px;
+    margin-top: 10px;
   }
 
   .md-h1 {
     font-size: var(--fs-title);
     line-height: var(--lh-title);
-    padding-bottom: 5px;
+    padding-bottom: 6px;
     border-bottom: 1px solid var(--border);
   }
 
@@ -239,14 +248,14 @@
   .md-hr {
     border: none;
     border-top: 1px solid var(--border);
-    margin: 6px 0;
+    margin: 8px 0;
   }
 
   .md-list {
     padding-left: 22px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
 
   .md-list :global(.md-list) {
@@ -259,7 +268,7 @@
     margin-left: -20px;
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: 9px;
   }
 
   .md-task-body {
@@ -270,27 +279,26 @@
   .md-check {
     width: 15px;
     height: 15px;
-    margin-top: 4px;
-    border-radius: 4px;
+    margin-top: 5px;
+    border-radius: 4.5px;
     border: 1px solid var(--border-strong);
-    background: var(--bg-composer);
+    background: var(--bg-code);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 10px;
-    font-weight: 700;
     flex-shrink: 0;
     color: #ffffff;
   }
 
   .md-check.is-checked {
-    background: var(--accent);
-    border-color: var(--accent);
+    background: var(--text-primary);
+    border-color: var(--text-primary);
+    color: var(--bg-canvas);
   }
 
   .md-quote {
-    border-left: 2.5px solid var(--border-strong);
-    padding: 2px 0 2px 13px;
+    border-left: 2px solid var(--border-strong);
+    padding: 2px 0 2px 14px;
     color: var(--text-secondary);
     display: flex;
     flex-direction: column;
@@ -298,22 +306,24 @@
   }
 
   .md-link {
-    color: var(--accent);
+    color: var(--text-primary);
     text-decoration: none;
-    border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    border-bottom: 1px solid var(--border-strong);
     cursor: pointer;
+    transition: border-color 150ms ease, color 150ms ease;
   }
 
   .md-link:hover {
+    color: var(--accent);
     border-bottom-color: var(--accent);
   }
 
   .md-inline-code {
     padding: 1.5px 5.5px;
-    border-radius: 5px;
+    border-radius: 5.5px;
     background: var(--bg-inline-code);
     color: var(--text-primary);
-    font-size: 0.9em;
+    font-size: 0.88em;
   }
 
   /* GFM Table */
@@ -322,7 +332,7 @@
     overflow-x: auto;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    background: var(--bg-composer);
+    background: var(--bg-code);
   }
 
   .md-table {
@@ -334,20 +344,24 @@
 
   .md-table th,
   .md-table td {
-    padding: 8px 12px;
+    padding: 9px 13px;
     border-bottom: 1px solid var(--border);
     vertical-align: top;
   }
 
   .md-table th {
-    font-weight: 600;
+    font-weight: 500;
     background: var(--bg-surface);
-    color: var(--text-primary);
+    color: var(--text-secondary);
     white-space: nowrap;
   }
 
   .md-table tbody tr:last-child td {
     border-bottom: none;
+  }
+
+  .md-table tbody tr {
+    transition: background-color 140ms ease;
   }
 
   .md-table tbody tr:hover td {
@@ -360,29 +374,30 @@
     border-radius: var(--radius-lg);
     background: var(--bg-code);
     overflow: hidden;
-    margin: 2px 0;
+    margin: 3px 0;
   }
 
   .md-code-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 6px 11px;
+    padding: 6px 10px 6px 13px;
     border-bottom: 1px solid var(--border);
     color: var(--text-muted);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-2xs);
   }
 
   .md-code-lang {
     text-transform: lowercase;
+    letter-spacing: 0.02em;
   }
 
   .btn-copy {
     border: none;
     background: transparent;
     padding: 2px 8px;
-    border-radius: 5px;
-    font-size: var(--fs-xs);
+    border-radius: 6px;
+    font-size: var(--fs-2xs);
     color: var(--text-muted);
   }
 
@@ -396,7 +411,7 @@
   }
 
   .md-pre {
-    padding: 11px 13px;
+    padding: 12px 14px;
     overflow-x: auto;
     white-space: pre;
     color: var(--text-primary);
@@ -404,7 +419,6 @@
     line-height: var(--lh-code);
   }
 
-  /* Syntax highlight colors (Cursor Light & Dark adaptive) */
   .hl-kw {
     color: var(--syn-kw);
     font-weight: 500;
@@ -434,8 +448,8 @@
   .hl-line {
     display: inline-block;
     min-width: 100%;
-    margin: 0 -13px;
-    padding: 0 13px;
+    margin: 0 -14px;
+    padding: 0 14px;
   }
 
   .hl-add {

@@ -12,6 +12,10 @@ use crate::protocol::{TaskEventEnvelope, TaskStreamPayload as Payload};
 
 pub const STREAM_CHANNEL_CAPACITY: usize = 1024;
 pub const MAX_TAIL_LINES: usize = 3;
+/// 120Hz ProMotion frame pacing interval (~8.33ms).
+pub const PROMOTION_FRAME_INTERVAL: Duration = Duration::from_nanos(8_333_333);
+/// Standard 60Hz fallback frame pacing interval (~16.67ms).
+pub const STANDARD_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
 pub struct FixedTailSpiller {
     log_path: PathBuf,
@@ -223,21 +227,50 @@ pub fn coalesce_frame_batch(mut raw: Vec<TaskEventEnvelope>) -> Vec<TaskEventEnv
     merged
 }
 
-pub fn spawn_frame_coalescer<F>(mut rx: mpsc::Receiver<TaskEventEnvelope>, mut emit_batch: F)
+pub fn frame_interval_for_hz(hz: u32) -> Duration {
+    let clamped = hz.clamp(60, 240) as u64;
+    Duration::from_nanos(1_000_000_000 / clamped)
+}
+
+pub fn spawn_frame_coalescer<F>(rx: mpsc::Receiver<TaskEventEnvelope>, emit_batch: F)
+where
+    F: FnMut(Vec<TaskEventEnvelope>) + Send + 'static,
+{
+    spawn_frame_coalescer_with_interval(rx, PROMOTION_FRAME_INTERVAL, emit_batch);
+}
+
+pub fn spawn_frame_coalescer_with_interval<F>(
+    mut rx: mpsc::Receiver<TaskEventEnvelope>,
+    frame_interval: Duration,
+    mut emit_batch: F,
+)
 where
     F: FnMut(Vec<TaskEventEnvelope>) + Send + 'static,
 {
     tauri::async_runtime::spawn(async move {
+        let mut last_emit: Option<tokio::time::Instant> = None;
         while let Some(first) = rx.recv().await {
             let mut events = Vec::with_capacity(32);
             events.push(first);
-            tokio::time::sleep(Duration::from_nanos(16_666_667)).await;
+
+            // Leading-edge delivery: emit immediately when waking from idle (0ms first-token
+            // delay), then pace continuous high-frequency bursts at the display's native refresh
+            // cadence (8.33ms on 120Hz ProMotion).
+            let now = tokio::time::Instant::now();
+            if let Some(prev) = last_emit {
+                let elapsed = now.saturating_duration_since(prev);
+                if elapsed < frame_interval {
+                    tokio::time::sleep(frame_interval - elapsed).await;
+                }
+            }
+
             while events.len() < STREAM_CHANNEL_CAPACITY {
                 match rx.try_recv() {
                     Ok(event) => events.push(event),
                     Err(_) => break,
                 }
             }
+            last_emit = Some(tokio::time::Instant::now());
             emit_batch(coalesce_frame_batch(events));
         }
     });
@@ -342,5 +375,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 1, 3]
         );
+    }
+
+    #[test]
+    fn frame_interval_clamps_to_promotion_bounds() {
+        assert_eq!(frame_interval_for_hz(120), Duration::from_nanos(8_333_333));
+        assert_eq!(frame_interval_for_hz(60), Duration::from_nanos(16_666_666));
+        assert_eq!(frame_interval_for_hz(30), Duration::from_nanos(16_666_666));
+        assert_eq!(frame_interval_for_hz(480), Duration::from_nanos(4_166_666));
     }
 }

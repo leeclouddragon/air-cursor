@@ -18,7 +18,7 @@ const en = {
   newTask: 'New Task',
   waitingApprovalBanner: (n: number) =>
     n === 1 ? '1 task awaiting approval' : `${n} tasks awaiting approval`,
-  sectionAgents: 'Coding Agents',
+  sectionAgents: 'Agents',
   activeCount: (n: number) => `${n} active`,
   sectionProjects: 'Projects',
   pickProjectFolder: 'Select local project folder',
@@ -50,6 +50,7 @@ const en = {
   memSavedPct: (n: number) => `${n}% less`,
   memSavedShort: (n: number) => `-${n}%`,
   memDomRows: 'Mounted DOM rows',
+  memDisplayRate: 'Display cadence',
   memStatusTitle: 'Click to inspect live physical memory & mounted DOM rows',
   switchToDark: 'Switch to Dark mode',
   switchToLight: 'Switch to Light mode',
@@ -217,7 +218,7 @@ const zh: typeof en = {
   // Sidebar nav & sections
   newTask: '新建任务',
   waitingApprovalBanner: (n: number) => `${n} 个任务等你点允许`,
-  sectionAgents: 'Coding Agents',
+  sectionAgents: '按引擎',
   activeCount: (n: number) => `${n} 活跃`,
   sectionProjects: '按项目',
   pickProjectFolder: '选择本地项目文件夹',
@@ -248,6 +249,7 @@ const zh: typeof en = {
   memSavedPct: (n: number) => `省 ${n}%`,
   memSavedShort: (n: number) => `省 ${n}%`,
   memDomRows: '挂载 DOM 行',
+  memDisplayRate: '渲染帧率',
   memStatusTitle: '点击查看实时物理内存与 DOM 节点详情（关掉任务立降内存）',
   switchToDark: '切换到深色主题',
   switchToLight: '切换到浅色主题',
