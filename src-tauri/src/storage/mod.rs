@@ -213,7 +213,7 @@ impl StorageEngine {
             )
             .map_err(err)?;
         let rows = sql
-            .query_map(params![bound(cursor), limit], task_row)
+            .query_map(params![bound(cursor), sql_u64(limit as u64)], task_row)
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
     }
@@ -263,7 +263,7 @@ impl StorageEngine {
                     dir,
                     json(&cli)?,
                     json(&TaskStatus::Idle)?,
-                    now,
+                    sql_u64(now),
                     model,
                     effort,
                     session_id
@@ -272,7 +272,7 @@ impl StorageEngine {
             let existing: u64 = db.query_row(
                 "SELECT COUNT(*) FROM messages WHERE task=?",
                 [&task_id],
-                |r| r.get(0),
+                |r| get_u64(r, 0),
             )?;
             if existing == 0 {
                 let mut ins = db.prepare_cached(
@@ -288,15 +288,15 @@ impl StorageEngine {
                     let steps_json = item.steps.as_ref().map(json).transpose()?;
                     ins.execute(params![
                         task_id,
-                        seq,
+                        sql_u64(seq),
                         msg_id,
                         json(&item.role)?,
                         item.text,
-                        item.created_at,
+                        sql_u64(item.created_at),
                         summary_json,
                         item.thinking,
                         steps_json,
-                        item.thinking_ms
+                        item.thinking_ms.map(sql_u64)
                     ])?;
                     if let Some(tools) = &item.tools {
                         for tool in tools {
@@ -345,11 +345,12 @@ impl StorageEngine {
                 .unwrap_or_else(|| folder.to_owned());
             // Preserve the public task-{hex} format. Its numeric suffix is the
             // stable exclusive cursor, including for tasks created in the same ms.
+            let now = sql_u64(now_ms());
             db.query_row(
                 "WITH next(n) AS (SELECT max(?, coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)+1))
                  INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title,model,effort,fast_mode,execution_mode)
                  SELECT n,printf('task-%x',n),?,?,?,?,?,?,?,?,?,? FROM next RETURNING id",
-                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title,model,effort,fast_mode,json(&execution_mode)?],
+                params![now,title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now,auto_title,model,effort,fast_mode,json(&execution_mode)?],
                 |row|row.get::<_,String>(0),
             )
         })?;
@@ -386,7 +387,7 @@ impl StorageEngine {
         }
         let task = id.to_owned();
         self.write(move |db|{
-            db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,now_ms(),task])?;
+            db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,sql_u64(now_ms()),task])?;
             db.query_row("SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode FROM tasks WHERE id=?", [&task],task_row)
         })
     }
@@ -454,17 +455,17 @@ impl StorageEngine {
             .query_row(
                 "SELECT COALESCE(MAX(seq),0) FROM messages WHERE task=?",
                 [task],
-                |r| r.get(0),
+                |r| Ok(get_u64(r, 0)? as usize),
             )
             .map_err(err)?;
         let limit = limit.clamp(1, 250);
         let mut sql = tx.prepare_cached(MESSAGE_PAGE_SQL).map_err(err)?;
         let mut items = sql
-            .query_map(params![task, bound(cursor), limit + 1], |r| {
+            .query_map(params![task, bound(cursor), sql_u64((limit + 1) as u64)], |r| {
                 let tools = r.get::<_, Option<String>>(8)?.map(decode).transpose()?;
                 Ok(ChatItem {
                     id: r.get(0)?,
-                    seq: r.get(1)?,
+                    seq: get_u64(r, 1)?,
                     role: serde_json::from_slice(r.get_ref(2)?.as_bytes()?).map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(
                             2,
@@ -473,9 +474,9 @@ impl StorageEngine {
                         )
                     })?,
                     text: r.get(3)?,
-                    created_at: r.get(4)?,
+                    created_at: get_u64(r, 4)?,
                     thinking: r.get(9)?,
-                    thinking_ms: r.get(11)?,
+                    thinking_ms: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u64),
                     attachments: r.get::<_, Option<String>>(5)?.map(decode).transpose()?,
                     approval: r.get::<_, Option<String>>(6)?.map(decode).transpose()?,
                     turn_summary: r.get::<_, Option<String>>(7)?.map(decode).transpose()?,
@@ -503,7 +504,7 @@ impl StorageEngine {
             .query_row(
                 "SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE task=?",
                 [task],
-                |r| r.get(0),
+                |r| get_u64(r, 0),
             )
             .map_err(err)
     }
@@ -518,11 +519,12 @@ impl StorageEngine {
         let task = task.to_owned();
         self.write(move |db|{
             let now=now_ms();
+            let now_sql=sql_u64(now);
             let id=format!("user-{seq}");
             db.execute("INSERT INTO messages(task,seq,id,role,text,created,attachments) VALUES(?,?,?,?,?,?,?)",
-                params![task,seq,id,json(&MessageRole::User)?,text,now,attachments.as_ref().map(json).transpose()?])?;
-            db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,seq+1,format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now])?;
-            db.execute("UPDATE tasks SET status=?,updated=? WHERE id=?",params![json(&TaskStatus::Running)?,now,task])?;
+                params![task,sql_u64(seq),id,json(&MessageRole::User)?,text,now_sql,attachments.as_ref().map(json).transpose()?])?;
+            db.execute("INSERT INTO messages(task,seq,id,role,created) VALUES(?,?,?,?,?)",params![task,sql_u64(seq+1),format!("assistant-{}",seq+1),json(&MessageRole::Assistant)?,now_sql])?;
+            db.execute("UPDATE tasks SET status=?,updated=? WHERE id=?",params![json(&TaskStatus::Running)?,now_sql,task])?;
             let auto_title = if seq==1 && !text.trim().is_empty() {
                 let title = distill_session_title(&text);
                 if !title.is_empty() {
@@ -590,10 +592,10 @@ impl StorageEngine {
                             status,
                             preview_url,
                         } => {
-                            db.execute("UPDATE tasks SET status=?,updated=?,preview=COALESCE(?,preview) WHERE id=?", params![json(status)?,ev.timestamp,preview_url,task])?;
+                            db.execute("UPDATE tasks SET status=?,updated=?,preview=COALESCE(?,preview) WHERE id=?", params![json(status)?,sql_u64(ev.timestamp),preview_url,task])?;
                         }
                         TaskStreamPayload::Error { message_id, error } => {
-                            db.execute("INSERT INTO messages(task,seq,id,role,text,created) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM messages WHERE task=?",params![task,message_id,json(&MessageRole::System)?,error,ev.timestamp,task])?;
+                            db.execute("INSERT INTO messages(task,seq,id,role,text,created) SELECT ?,COALESCE(MAX(seq),0)+1,?,?,?,? FROM messages WHERE task=?",params![task,message_id,json(&MessageRole::System)?,error,sql_u64(ev.timestamp),task])?;
                         }
                     }
                 }
@@ -648,8 +650,16 @@ impl StorageEngine {
     }
 }
 
+#[inline]
+fn sql_u64(v: u64) -> i64 {
+    v.min(i64::MAX as u64) as i64
+}
+#[inline]
+fn get_u64(r: &Row<'_>, idx: usize) -> rusqlite::Result<u64> {
+    Ok(r.get::<_, i64>(idx)?.max(0) as u64)
+}
 fn bound(cursor: Option<u64>) -> i64 {
-    cursor.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64
+    sql_u64(cursor.unwrap_or(i64::MAX as u64))
 }
 fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
     let execution_mode = r
@@ -662,7 +672,7 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
         project_dir: r.get(2)?,
         cli_type: decode(r.get(3)?)?,
         status: decode(r.get(4)?)?,
-        updated_at: r.get(5)?,
+        updated_at: get_u64(r, 5)?,
         preview_url: r.get(6)?,
         last_summary: r.get(7)?,
         model: r.get(8)?,
