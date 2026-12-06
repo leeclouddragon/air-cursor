@@ -2,7 +2,7 @@
 /**
  * AirCursor UI Design-System Linter (`bun run lint`)
  *
- * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (20 rules):
+ * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (21 rules):
  *  1. typography/no-raw-font-size      — All component font-size values must use canonical `var(--fs-*)`
  *  2. typography/canonical-scale       — Only canonical `--fs-*` / `--lh-*` tokens may be used
  *  3. typography/min-12px-floor        — No `--fs-*` definition below 12px (zero illegible 10/11px text)
@@ -23,9 +23,10 @@
  * 18. conversation/tool-rail-monochrome-icons — Enforce 14px monochrome outline icons on all 6 ToolKinds, edit regex & approval/file icons
  * 19. conversation/steps-and-media-discipline — Enforce dot-free Steps checklist, image thumbnails + lightbox, Quote, Retry & ⌘F find
  * 20. composer/agent-surface-parity           — Enforce @ file mentions, / local Skills, running Queue, Mode selector & ↑ prompt history
+ * 21. brand/macos-dock-icon-hig-grid          — Enforce Apple 824/1024 macOS Dock squircle grid, tight web favicon crop & exact PNG/ICNS assets
  */
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export interface LintIssue {
@@ -1133,6 +1134,127 @@ export function lintComposerAgentParity(composerText: string): LintIssue[] {
   return issues;
 }
 
+/** Rule 21: Enforce Apple 824/1024 macOS Dock icon HIG grid, tight web favicon crop, and exact PNG/ICNS asset parity. */
+export function lintBrandIconGrid(
+  desktopSvgText: string,
+  faviconSvgText: string,
+  rootDir?: string
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const desktopFile = 'src-tauri/icons/icon.svg';
+  const faviconFile = 'public/icon.svg';
+
+  if (!/viewBox\s*=\s*"0\s+0\s+1024\s+1024"/.test(desktopSvgText)) {
+    issues.push({
+      file: desktopFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Desktop icon SVG must use a 1024×1024 canvas (`viewBox="0 0 1024 1024"`).',
+    });
+  }
+
+  const plateTag = desktopSvgText.match(/<rect\b[^>]*id\s*=\s*"base-plate"[^>]*>/i)?.[0] ?? '';
+  if (!plateTag) {
+    issues.push({
+      file: desktopFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Desktop icon SVG must define `<rect id="base-plate" x="100" y="100" width="824" height="824" rx="185.4" ...>` (Apple 824/1024 HIG grid).',
+    });
+  } else {
+    const numAttr = (attr: string) => {
+      const m = plateTag.match(new RegExp(`\\b${attr}\\s*=\\s*"([0-9.]+)"`, 'i'));
+      return m ? Number(m[1]) : null;
+    };
+    const x = numAttr('x') ?? 0;
+    const y = numAttr('y') ?? 0;
+    const w = numAttr('width') ?? 0;
+    const h = numAttr('height') ?? 0;
+    const rx = numAttr('rx') ?? 0;
+    if (w > 840 || h > 840 || w < 800 || h < 800 || Math.abs(x - 100) > 8 || Math.abs(y - 100) > 8) {
+      issues.push({
+        file: desktopFile,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: `Desktop #base-plate (${w}×${h} at ${x},${y}) violates Apple 824×824 at (100,100) macOS Dock HIG grid — full-bleed 1024×1024 triggers Tahoe Squircle Jail shrinking.`,
+      });
+    }
+    if (rx < 175 || rx > 196) {
+      issues.push({
+        file: desktopFile,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: `Desktop #base-plate corner radius rx="${rx}" must be ~185.4 (175..196) for Apple macOS squircle parity.`,
+      });
+    }
+  }
+
+  if (/\bid\s*=\s*"base-plate"/i.test(faviconSvgText) || /viewBox\s*=\s*"0\s+0\s+1024\s+1024"/.test(faviconSvgText)) {
+    issues.push({
+      file: faviconFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Web/dev favicon `public/icon.svg` must strip `#base-plate` and crop tightly (do not shrink a padded 1024×1024 white squircle).',
+    });
+  }
+
+  if (rootDir) {
+    const expectedPngs: Array<[string, number, number]> = [
+      ['src-tauri/icons/icon.png', 1024, 1024],
+      ['src-tauri/icons/128x128@2x.png', 256, 256],
+      ['src-tauri/icons/128x128.png', 128, 128],
+      ['src-tauri/icons/32x32.png', 32, 32],
+    ];
+    for (const [rel, expW, expH] of expectedPngs) {
+      const abs = join(rootDir, rel);
+      if (!existsSync(abs)) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: `Missing desktop icon PNG "${rel}". Run ./scripts/sync-icons.sh.`,
+        });
+        continue;
+      }
+      const buf = readFileSync(abs);
+      const isPng = buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      const w = isPng ? buf.readUInt32BE(16) : 0;
+      const h = isPng ? buf.readUInt32BE(20) : 0;
+      if (!isPng || w !== expW || h !== expH) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: `Desktop icon "${rel}" must be a ${expW}×${expH} PNG (got ${w}×${h}). Run ./scripts/sync-icons.sh.`,
+        });
+      }
+    }
+
+    const icnsRel = 'src-tauri/icons/icon.icns';
+    const icnsAbs = join(rootDir, icnsRel);
+    if (!existsSync(icnsAbs)) {
+      issues.push({
+        file: icnsRel,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: 'Missing macOS icon bundle `src-tauri/icons/icon.icns`. Run ./scripts/sync-icons.sh.',
+      });
+    } else {
+      const buf = readFileSync(icnsAbs);
+      if (buf.length < 1024 || buf.toString('ascii', 0, 4) !== 'icns') {
+        issues.push({
+          file: icnsRel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: 'Invalid `src-tauri/icons/icon.icns` header or size. Run ./scripts/sync-icons.sh.',
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -1181,6 +1303,10 @@ export function runUiLint(rootDir: string): LintIssue[] {
   issues.push(...lintConversationStepsAndMedia(messageListText, composerText));
   issues.push(...lintComposerAgentParity(composerText));
 
+  const desktopIconSvg = readFileSync(join(rootDir, 'src-tauri/icons/icon.svg'), 'utf8');
+  const faviconSvg = readFileSync(join(rootDir, 'public/icon.svg'), 'utf8');
+  issues.push(...lintBrandIconGrid(desktopIconSvg, faviconSvg, rootDir));
+
   return issues;
 }
 
@@ -1188,7 +1314,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (20 design-system rules passed)');
+    console.log('ui-lint: 0 issues (21 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {

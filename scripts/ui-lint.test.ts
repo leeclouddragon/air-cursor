@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  lintBrandIconGrid,
   lintChromeAxisAlignment,
   lintComposerAgentParity,
   lintComposerContentParity,
@@ -228,7 +229,17 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(issues.length).toBe(5);
   });
 
-  test('current AirCursor workspace passes all 20 design-system rules with 0 issues', () => {
+  test('enforces Apple 824/1024 macOS Dock icon HIG grid and tight web favicon crop (Rule 21)', () => {
+    const fullBleedDesktopSvg = `<svg viewBox="0 0 1024 1024"><rect id="base-plate" width="1024" height="1024" rx="222" fill="#FFFFFF"/></svg>`;
+    const uncroppedFaviconSvg = `<svg viewBox="0 0 1024 1024"><rect id="base-plate" width="1024" height="1024" rx="222"/></svg>`;
+    const issues = lintBrandIconGrid(fullBleedDesktopSvg, uncroppedFaviconSvg);
+    expect(issues.every((i) => i.rule === 'brand/macos-dock-icon-hig-grid')).toBe(true);
+    expect(issues.some((i) => i.message.includes('Squircle Jail'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('rx='))).toBe(true);
+    expect(issues.some((i) => i.file === 'public/icon.svg')).toBe(true);
+  });
+
+  test('current AirCursor workspace passes all 21 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });
