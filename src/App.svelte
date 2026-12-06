@@ -3,15 +3,17 @@
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
   import { i18n } from './lib/i18n.svelte';
-  import { cliGroupName, cliShort, folderName, shortPath, sortByUrgency, store } from './lib/helpers';
+  import { cliShort, folderName, shortPath, sortByUrgency, store } from './lib/helpers';
   import CliIcon from './lib/CliIcon.svelte';
   import Icon from './lib/Icon.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import Composer, { type SlashCmd } from './lib/Composer.svelte';
   import CommandPalette, { type PaletteItem } from './lib/CommandPalette.svelte';
   import AppearanceModal, { type AppearanceState } from './lib/AppearanceModal.svelte';
+  import UsagePopover from './lib/UsagePopover.svelte';
+  import ImageLightbox from './lib/ImageLightbox.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
-  import { GlassLens, GlassSurface, GlassSwap } from './lib/liquid-glass';
+  import { GlassSurface, GlassSwap } from './lib/liquid-glass';
   import {
     SPRING,
     SpringValue,
@@ -22,7 +24,18 @@
     probeEffectiveFps,
     withThemeTransition,
   } from './lib/motion';
-  import type { ChatItem, CliInfo, CliType, SystemMetrics, TaskEventEnvelope, TaskSummary } from './lib/types';
+  import type {
+    ChatItem,
+    CliInfo,
+    CliType,
+    ExecutionMode,
+    LocalSkill,
+    QueuedMessage,
+    SystemMetrics,
+    TaskEventEnvelope,
+    TaskSummary,
+    UsageOverview,
+  } from './lib/types';
 
   const K_THEME = 'aircursor-theme-v2';
   const K_APPEARANCE = 'aircursor-appearance-v1';
@@ -36,6 +49,7 @@
     model?: string;
     effort?: string;
     fast_mode?: boolean;
+    execution_mode?: ExecutionMode;
   }
 
   let appearance = $state<AppearanceState>({
@@ -58,6 +72,9 @@
   let sidebarCollapsed = $state(false);
   let agentFilter = $state<CliType | null>(null);
   let showAgentFilter = $state(false);
+  let showUsage = $state(false);
+  let usage = $state<UsageOverview | null>(null);
+  let usageLoading = $state(false);
   let showPalette = $state(false);
   let paletteQuery = $state('');
   let showMoreMenu = $state(false);
@@ -80,7 +97,12 @@
   let errorNotice = $state<string | null>(null);
   let draftText = $state('');
   let pendingAttachments = $state<string[]>([]);
+  let draftsByKey = $state<Record<string, { text: string; attachments: string[] }>>({});
+  let queuedByTask = $state<Record<string, QueuedMessage[]>>({});
+  let localSkills = $state<LocalSkill[]>([]);
+  let lightboxPath = $state<string | null>(null);
   let composerRef: ReturnType<typeof Composer> | undefined = $state();
+  let messageListRef: ReturnType<typeof VirtualMessageList> | undefined = $state();
 
   let unlistenEvents: (() => void) | null = null;
   let unlistenDrop: (() => void) | null = null;
@@ -127,6 +149,7 @@
 
   const activeTask = $derived(tasks.find((t) => t.task_id === activeTaskId) ?? null);
   const currentDir = $derived(activeTask ? activeTask.project_dir : draftDir);
+  const draftProjects = $derived([...new Set([draftDir, ...tasks.map((task) => task.project_dir), ...repos].filter(Boolean))]);
   const sortedTasks = $derived(sortByUrgency(tasks));
   const visibleClis = $derived(clis.filter((c) => c.cli_type !== 'grok_build'));
   const currentCliType = $derived(activeTask?.cli_type ?? selectedCli);
@@ -148,6 +171,13 @@
   const currentFastMode = $derived(
     Boolean(activeCliInfo?.supports_fast && (activeTask ? activeTask.fast_mode : cliPrefs[currentCliType]?.fast_mode))
   );
+  const currentMode = $derived<ExecutionMode>(
+    activeTask?.execution_mode ?? cliPrefs[currentCliType]?.execution_mode ?? 'default'
+  );
+  const activeQueue = $derived<QueuedMessage[]>(activeTaskId ? queuedByTask[activeTaskId] ?? [] : []);
+  const promptHistory = $derived<string[]>(
+    items.filter((m) => m.role === 'user' && m.text.trim()).map((m) => m.text)
+  );
 
   const slashCommands = $derived.by((): SlashCmd[] => {
     const trimmed = draftText.trimStart();
@@ -162,6 +192,9 @@
       { cmd: '/open', desc: i18n.t.slashOpen, run: clear(() => currentDir && openLocal(currentDir)) },
       { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
       { cmd: '/appearance', desc: i18n.t.slashAppearance, run: clear(() => (showAppearance = true)) },
+      { cmd: '/usage', desc: i18n.t.usageTitle, run: clear(() => { showUsage = true; void refreshUsage(false); }) },
+      { cmd: '/plan', desc: i18n.t.modePlanDesc, run: clear(() => void applyConfig({ execution_mode: 'plan' })) },
+      { cmd: '/auto', desc: i18n.t.modeAutoDesc, run: clear(() => void applyConfig({ execution_mode: 'auto' })) },
       { cmd: '/lang', desc: i18n.t.slashLang, run: clear(() => i18n.toggle()) },
       { cmd: '/folder', desc: i18n.t.slashFolder, run: clear(handlePickFolder) },
     ];
@@ -197,6 +230,10 @@
   });
   $effect(() => store.set(K_SIDEBAR, sidebarCollapsed ? '1' : '0'));
   $effect(() => store.set(K_CLI, selectedCli));
+  $effect(() => {
+    const dir = currentDir;
+    void ipc.listLocalSkills(dir).then((skills) => (localSkills = skills)).catch(() => {});
+  });
   $effect(() => {
     const n = tasks.filter((t) => t.status === 'waiting_approval').length;
     document.title = n > 0 ? i18n.t.pendingTitle(n) : 'AirCursor';
@@ -243,6 +280,18 @@
   };
   const refreshMetrics = () => void ipc.getMetrics().then((m) => (metrics = m)).catch(() => {});
 
+  async function refreshUsage(force = false) {
+    if (usageLoading) return;
+    usageLoading = true;
+    try {
+      usage = await ipc.getProviderUsage(force);
+    } catch {
+      // keep previous snapshot on transient read errors
+    } finally {
+      usageLoading = false;
+    }
+  }
+
   let colorSchemeMedia: MediaQueryList | null = null;
   const onColorSchemeChange = (e: MediaQueryListEvent) => (systemPrefersDark = e.matches);
 
@@ -285,6 +334,7 @@
     }
 
     void Promise.all([ipc.getDisplayRefreshRate(), probeEffectiveFps(18)]).then(([a, b]) => (displayHz = Math.max(a, b)));
+    void refreshUsage(false);
 
     try {
       const [det, initTasks, initMetrics, wsRepos] = await Promise.all([
@@ -305,7 +355,7 @@
         const last = store.get(K_TASK);
         await selectTask(last && initTasks.some((x) => x.task_id === last) ? last : initTasks[0].task_id);
       } else {
-        draftDir = '';
+        composerRef?.focus();
       }
       unlistenEvents = await ipc.onTaskEventsBatch(enqueueBatch);
       unlistenDrop = await ipc.onFileDrop(onNativeDrop);
@@ -335,7 +385,7 @@
   });
 
   function closeMenus() {
-    showCliMenu = showMoreMenu = showAgentFilter = false;
+    showCliMenu = showMoreMenu = showAgentFilter = showUsage = false;
   }
 
   function onPinchWheel(e: WheelEvent) {
@@ -345,7 +395,23 @@
     if (Math.abs(d) >= 0.001) setZoomTarget(uiZoom + d, true);
   }
 
+  function saveCurrentDraft() {
+    const key = activeTaskId ?? '__draft__';
+    draftsByKey = {
+      ...draftsByKey,
+      [key]: { text: draftText, attachments: [...pendingAttachments] },
+    };
+  }
+
+  function restoreDraftFor(key: string) {
+    const saved = draftsByKey[key];
+    draftText = saved?.text ?? '';
+    pendingAttachments = saved?.attachments ? [...saved.attachments] : [];
+    if (!draftText) composerRef?.resetHeight();
+  }
+
   function startDraft(dir: string, cli?: CliType) {
+    saveCurrentDraft();
     streamSmoother.flush();
     clearError();
     if (cli) selectedCli = cli;
@@ -354,13 +420,16 @@
     items = [];
     nextCursor = null;
     totalCount = 0;
+    restoreDraftFor('__draft__');
     composerRef?.focus();
   }
 
   async function selectTask(taskId: string) {
+    if (activeTaskId !== taskId) saveCurrentDraft();
     streamSmoother.flush();
     clearError();
     activeTaskId = taskId;
+    restoreDraftFor(taskId);
     if (unreadTaskIds[taskId]) {
       const next = { ...unreadTaskIds };
       delete next[taskId];
@@ -415,6 +484,9 @@
           ? { ...t, status: payload.status, preview_url: payload.preview_url !== undefined ? payload.preview_url : t.preview_url, updated_at: ev.timestamp }
           : t
       );
+      if (payload.status === 'idle' && (queuedByTask[task_id]?.length ?? 0) > 0) {
+        void drainQueuedForTask(task_id);
+      }
       return;
     }
     if (task_id !== activeTaskId) {
@@ -439,6 +511,11 @@
         const list = items[idx].tools ?? [];
         const ti = list.findIndex((x) => x.tool_id === payload.tool.tool_id);
         items[idx] = { ...items[idx], tools: ti >= 0 ? list.map((x, i) => (i === ti ? payload.tool : x)) : [...list, payload.tool] };
+      }
+    } else if (payload.kind === 'steps_updated') {
+      const idx = findMsgTail(payload.message_id);
+      if (idx >= 0) {
+        items[idx] = { ...items[idx], steps: payload.steps };
       }
     } else if (payload.kind === 'approval_required') {
       const idx = findMsgTail(payload.message_id);
@@ -467,20 +544,30 @@
     }
   }
 
-  async function applyConfig(patch: { model?: string | null; effort?: string | null; fast_mode?: boolean }) {
+  async function applyConfig(patch: { model?: string | null; effort?: string | null; fast_mode?: boolean; execution_mode?: ExecutionMode }) {
     const nextModel = patch.model !== undefined ? patch.model : currentModelId;
     const mObj = activeCliModels.find((m) => m.id === nextModel) ?? null;
     let nextEff = patch.effort !== undefined ? patch.effort : currentEffort;
     if (mObj?.efforts.length && (!nextEff || !mObj.efforts.includes(nextEff))) nextEff = mObj.default_effort || mObj.efforts[0];
     const nextFast = patch.fast_mode !== undefined ? patch.fast_mode : currentFastMode;
+    const nextMode = patch.execution_mode !== undefined ? patch.execution_mode : currentMode;
 
-    cliPrefs = { ...cliPrefs, [currentCliType]: { ...(cliPrefs[currentCliType] ?? {}), model: nextModel ?? undefined, effort: nextEff ?? undefined, fast_mode: nextFast } };
+    cliPrefs = {
+      ...cliPrefs,
+      [currentCliType]: {
+        ...(cliPrefs[currentCliType] ?? {}),
+        model: nextModel ?? undefined,
+        effort: nextEff ?? undefined,
+        fast_mode: nextFast,
+        execution_mode: nextMode,
+      },
+    };
     store.set(K_PREFS, JSON.stringify(cliPrefs));
     if (!activeTask) return;
     const tid = activeTask.task_id;
-    tasks = tasks.map((t) => (t.task_id === tid ? { ...t, model: nextModel, effort: nextEff, fast_mode: nextFast } : t));
+    tasks = tasks.map((t) => (t.task_id === tid ? { ...t, model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode } : t));
     try {
-      const updated = await ipc.updateTaskConfig(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast });
+      const updated = await ipc.updateTaskConfig(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode });
       tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
     } catch (err) {
       showError(err, i18n.t.errUpdateConfig);
@@ -505,20 +592,20 @@
     }
   }
 
-  async function handleSend() {
-    if (sending || !draftText.trim() || activeTask?.status === 'running') return;
+  async function sendPayload(rawText: string, attach: string[], targetOverride?: TaskSummary | null) {
+    const text = rawText.trim();
+    if (sending || (!text && !attach.length)) return;
     clearError();
-    const dir = activeTask ? activeTask.project_dir : draftDir.trim();
-    const text = draftText.trim();
-    const attach = [...pendingAttachments];
-    draftText = '';
-    pendingAttachments = [];
-    composerRef?.resetHeight();
+    let target = targetOverride !== undefined ? targetOverride : activeTask;
+    if (target?.status === 'running') return;
+    const dir = target ? target.project_dir : draftDir.trim();
 
     const pendingId = crypto.randomUUID();
-    items = [...items, { id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user', text, attachments: attach.length ? attach : undefined, created_at: Date.now() }];
+    const isActiveTarget = !target || target.task_id === activeTaskId;
+    if (isActiveTarget) {
+      items = [...items, { id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user', text, attachments: attach.length ? attach : undefined, created_at: Date.now() }];
+    }
     sending = true;
-    let target = activeTask;
     let created = false;
     try {
       if (!target) {
@@ -529,6 +616,7 @@
           model: prefs.model ?? info?.default_model ?? null,
           effort: prefs.effort ?? info?.default_effort ?? null,
           fast_mode: Boolean(info?.supports_fast && prefs.fast_mode),
+          execution_mode: prefs.execution_mode ?? 'default',
         });
         created = true;
         tasks = [target, ...tasks];
@@ -546,19 +634,19 @@
           items = items.map((m) => (m.id === pendingId ? saved : m));
           totalCount++;
         }
-      } else {
+      } else if (activeTaskId === target.task_id) {
         const page = await ipc.getMessages(target.task_id, null, 80);
         items = page.items;
         nextCursor = page.next_cursor;
         totalCount = page.total_count;
       }
     } catch (err) {
-      items = items.filter((m) => m.id !== pendingId);
+      if (isActiveTarget) items = items.filter((m) => m.id !== pendingId);
       if (created && target) {
         tasks = tasks.filter((t) => t.task_id !== target!.task_id);
         if (activeTaskId === target.task_id) activeTaskId = null;
       }
-      if (!draftText) {
+      if (isActiveTarget && !draftText) {
         draftText = text;
         pendingAttachments = attach;
       }
@@ -566,6 +654,99 @@
     } finally {
       sending = false;
     }
+  }
+
+  async function handleSend() {
+    if (sending || (!draftText.trim() && !pendingAttachments.length) || activeTask?.status === 'running') return;
+    const text = draftText.trim();
+    const attach = [...pendingAttachments];
+    draftText = '';
+    pendingAttachments = [];
+    saveCurrentDraft();
+    composerRef?.resetHeight();
+    await sendPayload(text, attach);
+  }
+
+  function handleQueueMessage() {
+    if (!activeTaskId || (!draftText.trim() && !pendingAttachments.length)) return;
+    const qm: QueuedMessage = {
+      id: crypto.randomUUID(),
+      text: draftText.trim(),
+      attachments: [...pendingAttachments],
+    };
+    queuedByTask = {
+      ...queuedByTask,
+      [activeTaskId]: [...(queuedByTask[activeTaskId] ?? []), qm],
+    };
+    draftText = '';
+    pendingAttachments = [];
+    saveCurrentDraft();
+    composerRef?.resetHeight();
+  }
+
+  function handleRemoveQueued(id: string) {
+    if (!activeTaskId) return;
+    queuedByTask = {
+      ...queuedByTask,
+      [activeTaskId]: (queuedByTask[activeTaskId] ?? []).filter((m) => m.id !== id),
+    };
+  }
+
+  function handleEditQueued(id: string) {
+    if (!activeTaskId) return;
+    const list = queuedByTask[activeTaskId] ?? [];
+    const target = list.find((m) => m.id === id);
+    if (!target) return;
+    queuedByTask = { ...queuedByTask, [activeTaskId]: list.filter((m) => m.id !== id) };
+    draftText = target.text;
+    pendingAttachments = [...target.attachments];
+    composerRef?.focus();
+  }
+
+  async function handleSendQueuedNow(id: string) {
+    if (!activeTaskId || !activeTask) return;
+    const list = queuedByTask[activeTaskId] ?? [];
+    const targetMsg = list.find((m) => m.id === id);
+    if (!targetMsg) return;
+    queuedByTask = { ...queuedByTask, [activeTaskId]: list.filter((m) => m.id !== id) };
+    if (activeTask.status === 'running') {
+      await handleStop();
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
+    const freshTask = tasks.find((t) => t.task_id === activeTaskId) ?? activeTask;
+    await sendPayload(targetMsg.text, targetMsg.attachments, { ...freshTask, status: 'idle' });
+  }
+
+  async function drainQueuedForTask(taskId: string) {
+    const list = queuedByTask[taskId] ?? [];
+    if (!list.length) return;
+    const [next, ...rest] = list;
+    queuedByTask = { ...queuedByTask, [taskId]: rest };
+    const task = tasks.find((t) => t.task_id === taskId);
+    if (!task) return;
+    await sendPayload(next.text, next.attachments, task);
+  }
+
+  function handleQuoteSelection(selected: string) {
+    const quoted = selected
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n');
+    draftText = draftText.trim() ? `${draftText.trimEnd()}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+    composerRef?.focus();
+  }
+
+  async function handleRetryFrom(errorSeq: number) {
+    if (!activeTask || activeTask.status === 'running' || sending) return;
+    let lastUser: ChatItem | null = null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].seq < errorSeq && items[i].role === 'user') {
+        lastUser = items[i];
+        break;
+      }
+    }
+    if (!lastUser) return;
+    await sendPayload(lastUser.text, lastUser.attachments ?? [], activeTask);
   }
 
   async function handleApproval(approvalId: string, allow: boolean) {
@@ -626,7 +807,10 @@
 
   function onGlobalKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
-      if (showAppearance) {
+      if (lightboxPath) {
+        e.preventDefault();
+        lightboxPath = null;
+      } else if (showAppearance) {
         e.preventDefault();
         showAppearance = false;
       } else if (showPalette) {
@@ -637,7 +821,10 @@
     }
     if (!(e.metaKey || e.ctrlKey)) return;
     const k = e.key.toLowerCase();
-    if (k === ',' && !e.shiftKey) {
+    if (k === 'f' && !e.shiftKey && activeTask) {
+      e.preventDefault();
+      messageListRef?.openFind();
+    } else if (k === ',' && !e.shiftKey) {
       e.preventDefault();
       showPalette = false;
       showMoreMenu = false;
@@ -684,10 +871,20 @@
       {showPalette}
       bind:agentFilter
       bind:showAgentFilter
+      {showUsage}
+      {usage}
       onCollapse={() => (sidebarCollapsed = true)}
       onOpenPalette={() => {
         showPalette = true;
         paletteQuery = '';
+      }}
+      onOpenSettings={() => {
+        showUsage = false;
+        showAppearance = true;
+      }}
+      onToggleUsage={() => {
+        showUsage = !showUsage;
+        if (showUsage) void refreshUsage(false);
       }}
       onPickFolder={handlePickFolder}
       onStartDraft={startDraft}
@@ -790,11 +987,40 @@
         </div>
       {/if}
 
-      <div class="canvas-body">
+      {#snippet projectPicker()}
+        <label class="draft-project" title={draftDir || i18n.t.selectFolder}>
+          {#if !draftDir}<Icon name="folder" size={14} />{/if}
+          <span>{draftDir ? folderName(draftDir) : i18n.t.selectFolder}</span>
+          {#if !draftDir}<Icon name="chevron-down" size={12} />{/if}
+          <select
+            aria-label={i18n.t.switchProjectFolder}
+            value={draftDir}
+            onchange={(event) => {
+              const select = event.currentTarget;
+              const dir = select.value;
+              if (dir === 'browse') {
+                select.value = draftDir;
+                void handlePickFolder();
+              } else {
+                startDraft(dir);
+              }
+            }}
+          >
+            <option value="">{i18n.t.noProject}</option>
+            {#each draftProjects as dir (dir)}
+              <option value={dir}>{shortPath(dir)}</option>
+            {/each}
+            <option value="browse">{i18n.t.palettePickFolder}</option>
+          </select>
+        </label>
+      {/snippet}
+
+      <div class="canvas-body" class:draft-stage={!activeTask}>
         {#if activeTask}
           {#key activeTask.task_id}
             <div class="canvas-layer" in:macosCanvasReveal={{ duration: 190 }}>
               <VirtualMessageList
+                bind:this={messageListRef}
                 {items}
                 taskId={activeTask.task_id}
                 hasOlder={nextCursor !== null}
@@ -805,92 +1031,73 @@
                 onApprove={handleApproval}
                 onOpenPreview={openPreview}
                 onOpenLocalPath={openLocal}
+                onPreviewImage={(p) => (lightboxPath = p)}
                 onQuickPrompt={(p) => { draftText = p; composerRef?.focus(); }}
+                onQuoteSelection={handleQuoteSelection}
+                onRetryFrom={handleRetryFrom}
               />
             </div>
           {/key}
+          <div class="bottom-fade" aria-hidden="true"></div>
         {:else}
-          <div class="draft-stage" in:macosCanvasReveal={{ duration: 200 }}>
-            <div class="draft-inner">
-              <div class="draft-dir-row">
-                <button class="draft-dir-link mono" onclick={handlePickFolder}>
-                  <Icon name="folder" size={16} />
-                  <span>{draftDir ? shortPath(draftDir) : i18n.t.noProject}</span>
-                  <Icon name="chevron-down" size={12} />
+          <h1 class="draft-title">
+            {#if draftDir}
+              {i18n.t.draftProjectLead}{@render projectPicker()}{i18n.t.draftProjectEnd}
+            {:else}
+              {i18n.t.draftHeadline}
+            {/if}
+          </h1>
+        {/if}
+        <Composer
+          bind:this={composerRef}
+          bind:draftText
+          bind:pendingAttachments
+          bind:showCliMenu
+          {activeTask}
+          projectDir={currentDir}
+          {currentCliType}
+          {activeCliInfo}
+          {visibleClis}
+          {currentModelId}
+          {currentModelLabel}
+          {activeModelEfforts}
+          {currentEffort}
+          {currentFastMode}
+          {currentMode}
+          {sending}
+          {slashCommands}
+          {localSkills}
+          queuedMessages={activeQueue}
+          {promptHistory}
+          onSend={handleSend}
+          onQueueMessage={handleQueueMessage}
+          onSendQueuedNow={handleSendQueuedNow}
+          onEditQueued={handleEditQueued}
+          onRemoveQueued={handleRemoveQueued}
+          onStop={handleStop}
+          onApplyConfig={applyConfig}
+          onSelectCli={(cli) => {
+            selectedCli = cli;
+            if (activeTask && activeTask.cli_type !== cli) startDraft(activeTask.project_dir, cli);
+          }}
+          onAttachFiles={(files) => saveFiles(files, i18n.t.errSaveAttach)}
+          onPasteFiles={(files) => saveFiles(files, i18n.t.errPasteAttach)}
+          onPreviewImage={(p) => (lightboxPath = p)}
+        />
+
+        {#if !activeTask}
+          <div class="draft-actions">
+            {#if !draftDir}{@render projectPicker()}{/if}
+            <div class="draft-prompts" class:has-text={Boolean(draftText.trim())}>
+              {#each (draftDir ? i18n.t.draftChips : i18n.t.generalChips) as chip}
+                <button class="draft-chip" onclick={() => { draftText = chip.prompt; composerRef?.focus(); }}>
+                  {chip.label}
                 </button>
-                {#if draftDir}
-                  <button class="draft-dir-clear" title={i18n.t.noProject} aria-label={i18n.t.noProject} onclick={() => (draftDir = '')}>
-                    <Icon name="close" size={12} />
-                  </button>
-                {/if}
-              </div>
-
-              <h1 class="draft-title">{i18n.t.draftHeadline}</h1>
-
-              {#if visibleClis.length > 0}
-                <div class="engine-seg" role="radiogroup" aria-label={i18n.t.selectCliAria}>
-                  <GlassLens value={selectedCli} />
-                  {#each visibleClis as c (c.cli_type)}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selectedCli === c.cli_type}
-                      disabled={!c.available}
-                      class="engine-opt {selectedCli === c.cli_type ? 'is-selected' : ''}"
-                      onclick={() => (selectedCli = c.cli_type)}
-                    >
-                      <span class="engine-content">
-                        <CliIcon type={c.cli_type} size={16} />
-                        <span>{cliGroupName(c.cli_type)}</span>
-                      </span>
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-
-              <div class="draft-prompts">
-                {#each i18n.t.draftChips as chip}
-                  <button class="draft-chip" onclick={() => { draftText = chip.prompt; composerRef?.focus(); }}>
-                    <span>{chip.label}</span>
-                    <Icon name="arrow-up-right" size={12} class="chip-arrow" />
-                  </button>
-                {/each}
-              </div>
+              {/each}
             </div>
           </div>
         {/if}
       </div>
-
-      <div class="bottom-fade" aria-hidden="true"></div>
-
-      <Composer
-        bind:this={composerRef}
-        bind:draftText
-        bind:pendingAttachments
-        bind:showCliMenu
-        {currentDir}
-        {activeTask}
-        {currentCliType}
-        {activeCliInfo}
-        {visibleClis}
-        {currentModelId}
-        {currentModelLabel}
-        {activeModelEfforts}
-        {currentEffort}
-        {currentFastMode}
-        {sending}
-        {slashCommands}
-        onSend={handleSend}
-        onStop={handleStop}
-        onDirClick={() => (activeTask ? openLocal(activeTask.project_dir) : handlePickFolder())}
-        onApplyConfig={applyConfig}
-        onSelectCli={(cli) => {
-          selectedCli = cli;
-          if (activeTask && activeTask.cli_type !== cli) startDraft(activeTask.project_dir, cli);
-        }}
-        onAttachFiles={(files) => saveFiles(files, i18n.t.errSaveAttach)}
-        onPasteFiles={(files) => saveFiles(files, i18n.t.errPasteAttach)}
-      />
     </main>
   </div>
 
@@ -904,12 +1111,29 @@
     <CommandPalette items={paletteItems} bind:query={paletteQuery} onClose={() => (showPalette = false)} />
   {/if}
 
+  {#if showUsage && !sidebarCollapsed}
+    <UsagePopover
+      {usage}
+      loading={usageLoading}
+      onRefresh={() => void refreshUsage(true)}
+      onClose={() => (showUsage = false)}
+    />
+  {/if}
+
   {#if showAppearance}
     <AppearanceModal
       value={appearance}
       resolvedTheme={theme}
       onChange={applyAppearance}
       onClose={() => (showAppearance = false)}
+    />
+  {/if}
+
+  {#if lightboxPath}
+    <ImageLightbox
+      path={lightboxPath}
+      onClose={() => (lightboxPath = null)}
+      onOpenLocalPath={openLocal}
     />
   {/if}
 </div>
@@ -944,23 +1168,21 @@
   .error-strip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); width: min(680px, calc(100% - 48px)); padding: 9px 14px; border-radius: 12px; background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
   .error-close { color: var(--red); width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
   .canvas-body, .canvas-layer { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
-  .draft-stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 48px 28px 144px; }
-  .draft-inner { width: 100%; max-width: 560px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px; }
-  .draft-dir-row { display: inline-flex; align-items: center; gap: 4px; }
-  .draft-dir-link { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
-  .draft-dir-link:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .draft-dir-clear { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-faint); }
-  .draft-dir-clear:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .draft-title { font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
-  .engine-seg { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 3px; padding: 4px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--border); }
-  .engine-opt { position: relative; height: 34px; padding: 0 15px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-muted); transition: color 180ms ease; }
-  .engine-opt:hover:not(:disabled), .engine-opt.is-selected { color: var(--text-primary); }
-  .engine-content { position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 7px; }
-  .draft-prompts { margin-top: 2px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-  .draft-chip { padding: 6px 13px; border-radius: 999px; background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); display: inline-flex; align-items: center; gap: 5px; }
+  .draft-stage { align-items: center; justify-content: safe center; gap: 16px; padding: var(--chrome-height) 28px; overflow-y: auto; }
+  .draft-title { max-width: 100%; margin: 0; text-align: center; font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 500; color: var(--text-primary); }
+  .draft-project { position: relative; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border-radius: 4px; cursor: pointer; }
+  .draft-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .draft-title .draft-project { display: inline-block; vertical-align: bottom; text-decoration: underline dotted var(--text-faint); text-underline-offset: 4px; overflow-wrap: anywhere; }
+  .draft-title .draft-project span { white-space: normal; }
+  .draft-project select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+  .draft-project:hover { color: var(--text-primary); }
+  .draft-project:focus-within { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+  .draft-actions, .draft-prompts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
+  .draft-actions { max-width: var(--stream-max-width); color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+  .draft-actions .draft-project, .draft-chip { padding: 4px 8px; }
+  .draft-chip { border-radius: 8px; color: var(--text-secondary); }
   .draft-chip:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .draft-chip :global(.chip-arrow) { color: var(--text-faint); transition: transform 200ms var(--ease-spring-crisp), color 140ms ease; }
-  .draft-chip:hover :global(.chip-arrow) { color: var(--text-secondary); transform: translate(1.5px, -1.5px); }
+  .draft-prompts.has-text { visibility: hidden; }
   .zoom-hud-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 120; pointer-events: none; }
   .zoom-hud-wrap :global(.zoom-hud) { padding: 6px 14px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-primary); }
   @media (prefers-reduced-motion: reduce) {

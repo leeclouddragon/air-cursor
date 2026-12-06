@@ -3,10 +3,13 @@ import type {
   ChatItem,
   CliInfo,
   CliType,
+  ExecutionMode,
+  LocalSkill,
   MessagePage,
   SystemMetrics,
   TaskEventEnvelope,
   TaskSummary,
+  UsageOverview,
 } from './types';
 
 type Listener = (ev: TaskEventEnvelope) => void;
@@ -190,12 +193,21 @@ const clearTimers = (id: string) => {
       seq: 1,
       role: 'user',
       text: 'Make the pricing table 3 equal-width columns on desktop, stack vertically on mobile, and update the primary button accent to deep blue.',
+      attachments: ['~/.air-cursor/attachments/pricing-mockup.png'],
       created_at: now - 180_000,
     },
     {
       id: 'm-2',
       seq: 2,
       role: 'assistant',
+      thinking: 'Inspect the existing grid breakpoints in `PricingGrid.svelte`, align spacing tokens in `tokens.css`, then verify the responsive layout with a production build.',
+      thinking_ms: 14_000,
+      steps: [
+        { title: 'Audit PricingGrid.svelte breakpoints', status: 'done' },
+        { title: 'Standardize 3-column desktop grid', status: 'done' },
+        { title: 'Update deep blue accent tokens', status: 'done' },
+        { title: 'Run production build check', status: 'done' },
+      ],
       text: `Updated the pricing grid layout and primary button tokens:
 
 ### Changes Applied
@@ -248,7 +260,19 @@ export function getColumns(width: number): number {
 
   messages.set('task-3', [
     { id: 'm-31', seq: 1, role: 'user', text: 'Align the hero brand icon with the subtitle and verify contrast in dark mode.', created_at: now - 25_000 },
-    { id: 'm-32', seq: 2, role: 'assistant', text: 'Inspecting SVG dimensions and contrast variables in `Hero.svelte` now.', created_at: now - 12_000 },
+    {
+      id: 'm-32',
+      seq: 2,
+      role: 'assistant',
+      thinking: 'Measuring optical cap height of the brand glyph against the 17px subtitle.',
+      steps: [
+        { title: 'Measure hero icon viewBox bounds', status: 'done' },
+        { title: 'Tune dark-mode subtitle contrast', status: 'in_progress' },
+        { title: 'Verify light and dark screenshots', status: 'pending' },
+      ],
+      text: 'Inspecting SVG dimensions and contrast variables in `Hero.svelte` now.',
+      created_at: now - 12_000,
+    },
   ]);
 
   messages.set('ext:codex:native-1', [
@@ -287,7 +311,7 @@ export const mockEngine = {
     project_dir: string,
     cli_type: CliType,
     title?: string,
-    cfg?: { model?: string | null; effort?: string | null; fast_mode?: boolean }
+    cfg?: { model?: string | null; effort?: string | null; fast_mode?: boolean; execution_mode?: ExecutionMode }
   ): Promise<TaskSummary> {
     const id = `task-${Date.now().toString(36)}`;
     const folder = project_dir.trim() ? project_dir.split('/').filter(Boolean).pop() || 'project' : 'New Conversation';
@@ -304,6 +328,7 @@ export const mockEngine = {
       model: cfg?.model ?? cli?.default_model ?? null,
       effort: cfg?.effort ?? cli?.default_effort ?? null,
       fast_mode: cfg?.fast_mode ?? false,
+      execution_mode: cfg?.execution_mode ?? 'default',
       external: false,
     };
     tasks.set(id, task);
@@ -313,13 +338,55 @@ export const mockEngine = {
 
   async updateTaskConfig(
     id: string,
-    cfg: { model?: string | null; effort?: string | null; fast_mode?: boolean }
+    cfg: { model?: string | null; effort?: string | null; fast_mode?: boolean; execution_mode?: ExecutionMode }
   ): Promise<TaskSummary> {
     const prev = tasks.get(id);
     if (!prev) throw new Error('Thread not found');
-    const next = { ...prev, model: cfg.model ?? prev.model ?? null, effort: cfg.effort ?? prev.effort ?? null, fast_mode: cfg.fast_mode ?? prev.fast_mode ?? false };
+    const next = {
+      ...prev,
+      model: cfg.model ?? prev.model ?? null,
+      effort: cfg.effort ?? prev.effort ?? null,
+      fast_mode: cfg.fast_mode ?? prev.fast_mode ?? false,
+      execution_mode: cfg.execution_mode ?? prev.execution_mode ?? 'default',
+    };
     tasks.set(id, next);
     return next;
+  },
+
+  async listProjectFiles(_project_dir: string, query = ''): Promise<string[]> {
+    const sample = [
+      'src/App.svelte',
+      'src/app.css',
+      'src/lib/Composer.svelte',
+      'src/lib/VirtualMessageList.svelte',
+      'src/lib/Sidebar.svelte',
+      'src/lib/LiteMarkdown.svelte',
+      'src/lib/Icon.svelte',
+      'src/lib/ipc.ts',
+      'src/lib/types.ts',
+      'src-tauri/src/commands.rs',
+      'src-tauri/src/cli_sessions.rs',
+      'src-tauri/src/process/mod.rs',
+      'scripts/ui-lint.ts',
+      'package.json',
+    ];
+    const q = query.trim().toLowerCase();
+    return q ? sample.filter((p) => p.toLowerCase().includes(q)) : sample;
+  },
+
+  async listLocalSkills(): Promise<LocalSkill[]> {
+    return [
+      { name: 'review-security', description: 'Audit code changes for security issues', source: 'skills' },
+      { name: 'split-to-prs', description: 'Split current work into focused reviewable PRs', source: 'skills' },
+      { name: 'ego-browser', description: 'Inspect and test live pages in Chromium', source: 'agy' },
+      { name: 'lark-doc', description: 'Read and edit Feishu / Lark docs', source: 'skills' },
+    ];
+  },
+
+  async readLocalImageDataUrl(path: string): Promise<string> {
+    const name = path.split('/').pop() || 'preview.png';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="320" height="200" rx="12" fill="#f0efea"/><rect x="18" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#d8d7d0"/><rect x="118" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#228df2" stroke-width="1.5"/><rect x="218" y="20" width="84" height="148" rx="8" fill="#ffffff" stroke="#d8d7d0"/><rect x="130" y="136" width="60" height="18" rx="5" fill="#228df2"/><text x="160" y="188" font-family="-apple-system,sans-serif" font-size="11" fill="#706f68" text-anchor="middle">${name.replace(/[<>&"]/g, '')}</text></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   },
 
   async renameTask(id: string, title: string): Promise<TaskSummary> {
@@ -402,5 +469,42 @@ export const mockEngine = {
     const app_mb = 92.4;
     const cli_mb = Math.round([...tasks.values()].reduce((s, t) => s + (CLI_CATALOG.find((c) => c.cli_type === t.cli_type)?.baseline_cli_mb ?? 60), 0) * 10) / 10;
     return { app_mb, cli_mb, total_mb: Math.round((app_mb + cli_mb) * 10) / 10, active_clis: tasks.size, swap_used_mb: 0 };
+  },
+
+  async getProviderUsage(): Promise<UsageOverview> {
+    const now = Date.now();
+    return {
+      collected_at_ms: now,
+      providers: [
+        {
+          cli_type: 'codex',
+          today: { input_tokens: 420_000, output_tokens: 48_000, cache_tokens: 4_820_000, total_tokens: 5_288_000, session_count: 4 },
+          week: { input_tokens: 3_120_000, output_tokens: 310_000, cache_tokens: 44_900_000, total_tokens: 48_330_000, session_count: 19 },
+          quota: {
+            plan_type: 'pro',
+            used_percent: 14,
+            window_minutes: 10080,
+            resets_at_ms: now + 4 * 86_400_000,
+            secondary_used_percent: null,
+            secondary_window_minutes: null,
+          },
+          last_active_ms: now - 120_000,
+        },
+        {
+          cli_type: 'claude',
+          today: { input_tokens: 210_000, output_tokens: 26_000, cache_tokens: 2_340_000, total_tokens: 2_576_000, session_count: 2 },
+          week: { input_tokens: 1_020_000, output_tokens: 112_000, cache_tokens: 11_260_000, total_tokens: 12_392_000, session_count: 6 },
+          quota: null,
+          last_active_ms: now - 300_000,
+        },
+        {
+          cli_type: 'agy',
+          today: { input_tokens: 12_400_000, output_tokens: 1_180_000, cache_tokens: 248_000_000, total_tokens: 261_580_000, session_count: 7 },
+          week: { input_tokens: 65_100_000, output_tokens: 6_090_000, cache_tokens: 1_253_600_000, total_tokens: 1_324_790_000, session_count: 44 },
+          quota: null,
+          last_active_ms: now - 45_000,
+        },
+      ],
+    };
   },
 };

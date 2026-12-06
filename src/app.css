@@ -36,6 +36,7 @@
   --sidebar-shadow: 0 1px 4px rgba(38, 37, 30, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.65);
   --active-row-shadow: 0 1px 2px rgba(38, 37, 30, 0.06), 0 0 0 1px rgba(38, 37, 30, 0.045);
   --shadow-soft: var(--active-row-shadow);
+  --scrim: rgba(20, 18, 11, 0.28);
 
   --border: rgba(38, 37, 30, 0.08);
   --border-strong: rgba(38, 37, 30, 0.13);
@@ -158,6 +159,7 @@
   --glass-track-bg: rgba(255, 255, 255, 0.075);
   --glass-highlight-bg: rgba(255, 255, 255, 0.16);
   --glass-shadow-card: 0 14px 36px -8px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --scrim: rgba(0, 0, 0, 0.52);
   --glass-shadow-float: 0 22px 54px -10px rgba(0, 0, 0, 0.66), 0 5px 16px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.11);
   --glass-shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.075);
   --sidebar-shadow: 0 4px 18px -4px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -387,10 +389,10 @@ button {
 button:not(.lg-surface):not(:disabled):active { transform: scale(0.965); }
 button:disabled { opacity: 0.38; cursor: not-allowed; }
 
-.btn-allow { background: var(--green-solid); color: var(--on-solid); font-weight: 500; }
-.btn-allow:hover:not(:disabled) { background: var(--green-solid-hover); }
-.btn-danger { background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-weight: 500; }
-.btn-danger:hover:not(:disabled) { background: var(--red-solid); border-color: var(--red-solid); color: var(--on-solid); }
+.btn-allow { background: var(--send-bg); color: var(--send-fg); font-weight: 500; }
+.btn-allow:hover:not(:disabled) { background: var(--send-hover); }
+.btn-danger { background: transparent; border: 1px solid var(--border-strong); color: var(--text-secondary); font-weight: 500; }
+.btn-danger:hover:not(:disabled) { background: var(--bg-error); border-color: var(--red-border); color: var(--red); }
 .mono { font-family: var(--font-mono); letter-spacing: 0px; font-variant-numeric: tabular-nums; }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }

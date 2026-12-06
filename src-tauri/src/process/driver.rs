@@ -217,6 +217,14 @@ impl Driver {
             });
         }
     }
+    fn steps(&mut self, steps: Vec<TaskStep>) {
+        if !steps.is_empty() {
+            self.emit(TaskStreamPayload::StepsUpdated {
+                message_id: self.turn.as_ref().unwrap().message.clone(),
+                steps,
+            });
+        }
+    }
     fn text(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -631,6 +639,15 @@ impl Driver {
                     );
                 }
             }
+            "turn/plan/updated" => {
+                if let Some(raw) = f.params {
+                    if let Ok(val) = serde_json::from_str::<Value>(raw.get()) {
+                        if let Some(steps) = crate::cli_sessions::parse_steps_value(&val) {
+                            self.steps(steps);
+                        }
+                    }
+                }
+            }
             "turn/started" | "turn/completed" => {
                 let p: Rpc = parse(f.params)?;
                 if p.thread_id != self.session {
@@ -732,6 +749,16 @@ impl Driver {
                             }
                         }
                         "tool_use" => {
+                            if b.name == "TodoWrite" {
+                                if let Some(steps) = b
+                                    .input
+                                    .and_then(|r| serde_json::from_str::<Value>(r.get()).ok())
+                                    .and_then(|v| crate::cli_sessions::parse_steps_value(&v))
+                                {
+                                    self.steps(steps);
+                                }
+                                continue;
+                            }
                             let label = format_claude_tool_label(
                                 &b.name,
                                 b.input,
@@ -856,6 +883,19 @@ impl Driver {
                                 .unwrap_or("tool")
                         };
                         let params = u.tool_info.as_ref().and_then(|i| i.parameters);
+                        let bare_name = name.rsplit(':').next().unwrap_or(name);
+                        if bare_name == "update_steps" {
+                            if let Some(steps) = params
+                                .and_then(|r| serde_json::from_str::<Value>(r.get()).ok())
+                                .and_then(|v| crate::cli_sessions::parse_steps_value(&v))
+                            {
+                                self.steps(steps);
+                            }
+                            return Ok(());
+                        }
+                        if bare_name == "update_focus" {
+                            return Ok(());
+                        }
                         let label = format_agy_tool_label(name, params, &self.task.project_dir);
                         let output = u.tool_info.as_ref().and_then(|i| i.output.as_deref());
                         let tool_id = format!("agy-step-{}", u.step_index);

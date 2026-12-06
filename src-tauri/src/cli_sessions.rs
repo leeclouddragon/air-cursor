@@ -2,8 +2,9 @@
 //! Never mutates external CLI databases or transcripts; parses transcripts lazily on open.
 
 use crate::protocol::{
-    ChangedFile, ChatItem, CliType, MessagePage, MessageRole, TaskStatus, TaskSummary,
-    ToolActivityCard, ToolRunStatus, TurnSummaryCard,
+    ChangedFile, ChatItem, CliType, ExecutionMode, MessagePage, MessageRole, ProviderUsage,
+    QuotaLimit, StepStatus, TaskStatus, TaskStep, TaskSummary, ToolActivityCard, ToolRunStatus,
+    TurnSummaryCard, UsageOverview, UsageWindow,
 };
 use crate::storage::{distill_session_title, now_ms};
 use rusqlite::{Connection, OpenFlags};
@@ -48,6 +49,7 @@ impl ExternalSession {
             model: self.model,
             effort: self.effort,
             fast_mode: false,
+            execution_mode: ExecutionMode::Default,
             external: true,
         }
     }
@@ -120,7 +122,7 @@ fn open_ro_sqlite(path: &Path) -> Option<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(200));
+    let _ = conn.busy_timeout(Duration::from_millis(500));
     Some(conn)
 }
 
@@ -321,11 +323,28 @@ fn agy_classify_project_dir(workspace_uris: &str, project_id: &str, home: &Path)
     None
 }
 
-fn agy_transcript_path(home: &Path, conv_id: &str) -> Option<PathBuf> {
-    let logs = home
-        .join(".gemini/antigravity/brain")
-        .join(conv_id)
-        .join(".system_generated/logs");
+const AGY_DATA_DIRS: &[&str] = &[".gemini/antigravity-cli", ".gemini/antigravity"];
+
+/// Returns `true` only when `agy --conversation <session_id>` can actually find the trajectory
+/// inside `~/.gemini/antigravity-cli/conversations/`. Antigravity Desktop stores its own `.db`
+/// files under `~/.gemini/antigravity/conversations/`, which `agy` CLI cannot resume directly.
+pub(crate) fn agy_cli_has_conversation_in(home: &Path, session_id: &str) -> bool {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+    {
+        return false;
+    }
+    home.join(".gemini/antigravity-cli/conversations")
+        .join(format!("{trimmed}.db"))
+        .is_file()
+}
+
+fn agy_transcript_path_in_root(root: &Path, conv_id: &str) -> Option<PathBuf> {
+    let logs = root.join("brain").join(conv_id).join(".system_generated/logs");
     let full = logs.join("transcript_full.jsonl");
     if full
         .metadata()
@@ -340,8 +359,12 @@ fn agy_transcript_path(home: &Path, conv_id: &str) -> Option<PathBuf> {
         .then_some(compact)
 }
 
+fn agy_transcript_path(home: &Path, conv_id: &str) -> Option<PathBuf> {
+    agy_transcript_path_in_root(&home.join(".gemini/antigravity-cli"), conv_id)
+}
+
 fn discover_agy(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
-    let db_path = home.join(".gemini/antigravity/conversation_summaries.db");
+    let db_path = home.join(".gemini/antigravity-cli/conversation_summaries.db");
     let Some(conn) = open_ro_sqlite(&db_path) else {
         return vec![];
     };
@@ -354,7 +377,7 @@ fn discover_agy(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
     ) else {
         return vec![];
     };
-    let Ok(rows) = stmt.query_map([MAX_PER_PROVIDER as i64], |r| {
+    let Ok(rows) = stmt.query_map([(MAX_PER_PROVIDER * 3) as i64], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -369,6 +392,9 @@ fn discover_agy(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
     let mut out = Vec::new();
     for row in rows.flatten() {
         let (conv_id, raw_title, preview, uris, project_id, modified) = row;
+        if !agy_cli_has_conversation_in(home, &conv_id) {
+            continue;
+        }
         let Some(ts) = parse_iso_utc_ms(&modified) else {
             continue;
         };
@@ -399,6 +425,9 @@ fn discover_agy(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
             effort: None,
             transcript_path,
         });
+        if out.len() >= MAX_PER_PROVIDER {
+            break;
+        }
     }
     out
 }
@@ -513,8 +542,11 @@ pub fn merge_with_local_tasks(
     known_sessions: Vec<(CliType, String)>,
 ) -> Vec<TaskSummary> {
     let known: HashSet<(CliType, String)> = known_sessions.into_iter().collect();
+    let known_task_ids: HashSet<String> = local.iter().map(|t| t.task_id.clone()).collect();
     for ext in discover_recent_sessions() {
-        if known.contains(&(ext.cli_type, ext.session_id.clone())) {
+        if known_task_ids.contains(&ext.task_id)
+            || known.contains(&(ext.cli_type, ext.session_id.clone()))
+        {
             continue;
         }
         local.push(ext.into_summary());
@@ -561,7 +593,11 @@ pub fn find_external_session(task_id: &str) -> Option<ExternalSession> {
             })
         }
         CliType::Agy => {
-            let conn = open_ro_sqlite(&home.join(".gemini/antigravity/conversation_summaries.db"))?;
+            if !agy_cli_has_conversation_in(&home, sid) {
+                return None;
+            }
+            let conn =
+                open_ro_sqlite(&home.join(".gemini/antigravity-cli/conversation_summaries.db"))?;
             let (raw_title, preview, uris, project_id, modified): (
                 String,
                 String,
@@ -575,8 +611,13 @@ pub fn find_external_session(task_id: &str) -> Option<ExternalSession> {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .ok()?;
-            let project_dir = agy_classify_project_dir(&uris, &project_id, &home).unwrap_or_default();
-            let source = if !raw_title.trim().is_empty() { raw_title.as_str() } else { preview.as_str() };
+            let project_dir =
+                agy_classify_project_dir(&uris, &project_id, &home).unwrap_or_default();
+            let source = if !raw_title.trim().is_empty() {
+                raw_title.as_str()
+            } else {
+                preview.as_str()
+            };
             let title = distill_session_title(source);
             Some(ExternalSession {
                 task_id: task_id.to_owned(),
@@ -740,8 +781,10 @@ fn ensure_assistant_turn(
         role: MessageRole::Assistant,
         text: String::new(),
         thinking: None,
+        thinking_ms: None,
         attachments: None,
         tools: None,
+        steps: None,
         approval: None,
         turn_summary: None,
         created_at: ts,
@@ -952,8 +995,10 @@ fn parse_codex_transcript(path: &Path) -> Vec<ChatItem> {
                                         role: MessageRole::User,
                                         text,
                                         thinking: None,
+                                        thinking_ms: None,
                                         attachments: None,
                                         tools: None,
+                                        steps: None,
                                         approval: None,
                                         turn_summary: None,
                                         created_at: ts,
@@ -1208,8 +1253,10 @@ fn parse_codex_transcript(path: &Path) -> Vec<ChatItem> {
                                     role: MessageRole::User,
                                     text: clean,
                                     thinking: None,
+                                    thinking_ms: None,
                                     attachments: None,
                                     tools: None,
+                                    steps: None,
                                     approval: None,
                                     turn_summary: None,
                                     created_at: ts,
@@ -1255,8 +1302,10 @@ fn parse_codex_transcript(path: &Path) -> Vec<ChatItem> {
                                 role: MessageRole::User,
                                 text,
                                 thinking: None,
+                                thinking_ms: None,
                                 attachments: None,
                                 tools: None,
+                                steps: None,
                                 approval: None,
                                 turn_summary: None,
                                 created_at: ts,
@@ -1274,6 +1323,15 @@ fn parse_codex_transcript(path: &Path) -> Vec<ChatItem> {
                             .or_else(|| payload.get("input"))
                             .and_then(Value::as_str)
                             .unwrap_or("");
+                        if name == "update_plan" {
+                            if let Ok(val) = serde_json::from_str::<Value>(raw_input) {
+                                if let Some(steps) = parse_steps_value(&val) {
+                                    let idx = ensure_assistant_turn(&mut from_responses, "codex", ts, false);
+                                    from_responses[idx].steps = Some(steps);
+                                    continue;
+                                }
+                            }
+                        }
                         tool_counter += 1;
                         let tid = if call_id.is_empty() {
                             format!("codex-call-{tool_counter}")
@@ -1475,8 +1533,10 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                     role: MessageRole::User,
                     text,
                     thinking: None,
+                    thinking_ms: None,
                     attachments: None,
                     tools: None,
+                    steps: None,
                     approval: None,
                     turn_summary: None,
                     created_at: ts,
@@ -1487,6 +1547,7 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                 let mut text_chunk = String::new();
                 let mut think_chunk = String::new();
                 let mut tools: Vec<(ToolActivityCard, Option<String>)> = Vec::new();
+                let mut parsed_steps: Option<Vec<TaskStep>> = None;
                 if let Some(arr) = msg.get("content").and_then(Value::as_array) {
                     for b in arr {
                         match b.get("type").and_then(Value::as_str) {
@@ -1501,8 +1562,14 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                                 }
                             }
                             Some("tool_use") => {
-                                tool_counter += 1;
                                 let name = b.get("name").and_then(Value::as_str).unwrap_or("Tool");
+                                if name == "TodoWrite" {
+                                    if let Some(steps) = b.get("input").and_then(parse_steps_value) {
+                                        parsed_steps = Some(steps);
+                                    }
+                                    continue;
+                                }
+                                tool_counter += 1;
                                 let tid = b
                                     .get("id")
                                     .and_then(Value::as_str)
@@ -1526,13 +1593,20 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                         }
                     }
                 }
-                if text_chunk.trim().is_empty() && think_chunk.trim().is_empty() && tools.is_empty() {
+                if text_chunk.trim().is_empty()
+                    && think_chunk.trim().is_empty()
+                    && tools.is_empty()
+                    && parsed_steps.is_none()
+                {
                     continue;
                 }
                 let same_as_prev = msg_id.is_some() && msg_id == last_assistant_msg_id;
                 let split = !same_as_prev && (!tools.is_empty() || !think_chunk.trim().is_empty());
                 let idx = ensure_assistant_turn(&mut items, "claude", ts, split);
                 last_assistant_msg_id = msg_id;
+                if let Some(steps) = parsed_steps {
+                    items[idx].steps = Some(steps);
+                }
                 if !think_chunk.trim().is_empty() {
                     push_thinking(&mut items[idx], &think_chunk);
                 }
@@ -1682,6 +1756,73 @@ fn agy_output_failed(status: Option<&str>, content: &str) -> bool {
     false
 }
 
+pub(crate) fn parse_steps_value(v: &Value) -> Option<Vec<TaskStep>> {
+    let raw_list = v
+        .get("steps")
+        .or_else(|| v.get("todos"))
+        .or_else(|| v.get("plan"))
+        .or_else(|| v.as_array().map(|_| v))?;
+    let parsed_buf;
+    let arr = match raw_list {
+        Value::Array(a) => a,
+        Value::String(s) => {
+            parsed_buf = serde_json::from_str::<Value>(s).ok()?;
+            parsed_buf.as_array()?
+        }
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        let title = entry
+            .get("title")
+            .or_else(|| entry.get("content"))
+            .or_else(|| entry.get("step"))
+            .or_else(|| entry.get("activeForm"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let status = match entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "done" | "completed" => StepStatus::Done,
+            "in_progress" | "inprogress" | "active" | "running" => StepStatus::InProgress,
+            "failed" | "error" => StepStatus::Failed,
+            "skipped" | "cancelled" | "canceled" => StepStatus::Skipped,
+            _ => StepStatus::Pending,
+        };
+        out.push(TaskStep {
+            title: title.to_owned(),
+            status,
+        });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn extract_agy_uploaded_images(raw: &str) -> Option<Vec<String>> {
+    let mut images = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim().trim_start_matches('-').trim();
+        if t.starts_with('/') {
+            let lower = t.to_ascii_lowercase();
+            if lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".webp")
+                || lower.ends_with(".gif")
+            {
+                if !images.iter().any(|x| x == t) {
+                    images.push(t.to_owned());
+                }
+            }
+        }
+    }
+    (!images.is_empty()).then_some(images)
+}
+
 fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
     let Ok(file) = File::open(path) else {
         return vec![];
@@ -1689,6 +1830,7 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
     let mut items: Vec<ChatItem> = Vec::new();
     let mut pending_tools: VecDeque<Option<(usize, usize)>> = VecDeque::new();
     let mut tool_counter: u64 = 0;
+    let mut prev_ts: u64 = 0;
 
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         if line.trim().is_empty() {
@@ -1707,7 +1849,9 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
                 pending_tools.clear();
                 let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
                 let clean = unwrap_agy_user_request(raw);
-                if clean.is_empty() {
+                let attachments = extract_agy_uploaded_images(raw);
+                if clean.is_empty() && attachments.is_none() {
+                    prev_ts = ts;
                     continue;
                 }
                 let seq = (items.len() as u64) + 1;
@@ -1717,8 +1861,10 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
                     role: MessageRole::User,
                     text: clean,
                     thinking: None,
-                    attachments: None,
+                    thinking_ms: None,
+                    attachments,
                     tools: None,
+                    steps: None,
                     approval: None,
                     turn_summary: None,
                     created_at: ts,
@@ -1737,17 +1883,35 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let raw_calls = v.get("tool_calls").and_then(Value::as_array);
+                let mut step_update: Option<Vec<TaskStep>> = None;
+                if let Some(calls) = raw_calls {
+                    for tc in calls {
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+                        if name == "update_steps" || name.ends_with(":update_steps") {
+                            if let Some(steps) = tc.get("args").and_then(parse_steps_value) {
+                                step_update = Some(steps);
+                            }
+                        }
+                    }
+                }
                 let has_visible_tools = raw_calls.is_some_and(|calls| {
                     calls.iter().any(|tc| {
                         let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
                         !is_agy_meta_tool(name)
                     })
                 });
-                if content.is_empty() && thinking.is_none() && !has_visible_tools {
+                if content.is_empty()
+                    && thinking.is_none()
+                    && !has_visible_tools
+                    && step_update.is_none()
+                {
                     if let Some(calls) = raw_calls {
                         for _ in calls {
                             pending_tools.push_back(None);
                         }
+                    }
+                    if ts > 0 {
+                        prev_ts = ts;
                     }
                     continue;
                 }
@@ -1755,6 +1919,16 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
                 let idx = ensure_assistant_turn(&mut items, "agy", ts, split);
                 if let Some(th) = thinking {
                     push_thinking(&mut items[idx], th);
+                    if prev_ts > 0 && ts > prev_ts {
+                        let delta = ts - prev_ts;
+                        if (1_000..=300_000).contains(&delta) {
+                            let acc = items[idx].thinking_ms.unwrap_or(0).saturating_add(delta);
+                            items[idx].thinking_ms = Some(acc);
+                        }
+                    }
+                }
+                if let Some(steps) = step_update {
+                    items[idx].steps = Some(steps);
                 }
                 if let Some(calls) = raw_calls {
                     for tc in calls {
@@ -1801,8 +1975,386 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
             }
             _ => {}
         }
+        if ts > 0 {
+            prev_ts = ts;
+        }
     }
     items
+}
+
+fn file_mtime_ms(path: &Path) -> Option<u64> {
+    let modified = path.metadata().ok()?.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(dur.as_millis() as u64)
+}
+
+fn collect_recent_jsonl_recursive(dir: &Path, cutoff_ms: u64, out: &mut Vec<(u64, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_recent_jsonl_recursive(&p, cutoff_ms, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            if let Some(mtime) = file_mtime_ms(&p) {
+                if mtime >= cutoff_ms {
+                    out.push((mtime, p));
+                }
+            }
+        }
+    }
+}
+
+fn parse_codex_quota_from_rollout(path: &Path) -> Option<QuotaLimit> {
+    let file = File::open(path).ok()?;
+    let mut latest: Option<QuotaLimit> = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"token_count\"") || !line.contains("\"rate_limits\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(rl) = v.pointer("/payload/rate_limits") else {
+            continue;
+        };
+        let Some(primary) = rl.get("primary").and_then(Value::as_object) else {
+            continue;
+        };
+        let used_percent = primary.get("used_percent").and_then(Value::as_f64)?;
+        let window_minutes = primary.get("window_minutes").and_then(Value::as_u64).unwrap_or(10080);
+        let resets_at_ms = primary
+            .get("resets_at")
+            .and_then(Value::as_u64)
+            .map(|s| if s < 10_000_000_000 { s * 1000 } else { s });
+        let secondary = rl.get("secondary").and_then(Value::as_object);
+        let secondary_used_percent = secondary.and_then(|s| s.get("used_percent")).and_then(Value::as_f64);
+        let secondary_window_minutes = secondary.and_then(|s| s.get("window_minutes")).and_then(Value::as_u64);
+        let plan_type = rl
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        latest = Some(QuotaLimit {
+            plan_type,
+            used_percent: used_percent.clamp(0.0, 100.0),
+            window_minutes,
+            resets_at_ms,
+            secondary_used_percent: secondary_used_percent.map(|p| p.clamp(0.0, 100.0)),
+            secondary_window_minutes,
+        });
+    }
+    latest
+}
+
+fn add_codex_rollout_breakdown(path: &Path, today_cutoff: u64, today: &mut UsageWindow, week: &mut UsageWindow) {
+    let Ok(file) = File::open(path) else {
+        return;
+    };
+    let mut last_total: Option<(u64, u64, u64, u64)> = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("\"token_count\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(u) = v.pointer("/payload/info/total_token_usage") else {
+            continue;
+        };
+        let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let cached = u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_iso_utc_ms)
+            .unwrap_or(0);
+        last_total = Some((input.saturating_sub(cached), output, cached, ts));
+    }
+    if let Some((uncached_in, output, cached, ts)) = last_total {
+        week.input_tokens = week.input_tokens.saturating_add(uncached_in);
+        week.output_tokens = week.output_tokens.saturating_add(output);
+        week.cache_tokens = week.cache_tokens.saturating_add(cached);
+        if ts >= today_cutoff {
+            today.input_tokens = today.input_tokens.saturating_add(uncached_in);
+            today.output_tokens = today.output_tokens.saturating_add(output);
+            today.cache_tokens = today.cache_tokens.saturating_add(cached);
+        }
+    }
+}
+
+fn collect_codex_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
+    let mut today = UsageWindow::default();
+    let mut week = UsageWindow::default();
+    let mut last_active_ms: Option<u64> = None;
+
+    if let Some(db_path) = latest_codex_state_db(home) {
+        if let Some(conn) = open_ro_sqlite(&db_path) {
+            let query = |cutoff: u64| -> (u64, u64, u64) {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(tokens_used), 0), COUNT(*), COALESCE(MAX(COALESCE(updated_at_ms, updated_at * 1000)), 0)
+                     FROM threads
+                     WHERE COALESCE(updated_at_ms, updated_at * 1000) >= ?1",
+                    [cutoff as i64],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?.max(0) as u64,
+                            r.get::<_, i64>(1)?.max(0) as u64,
+                            r.get::<_, i64>(2)?.max(0) as u64,
+                        ))
+                    },
+                )
+                .unwrap_or((0, 0, 0))
+            };
+            let (t_tok, t_cnt, t_max) = query(today_cutoff);
+            let (w_tok, w_cnt, w_max) = query(week_cutoff);
+            today.total_tokens = t_tok;
+            today.session_count = t_cnt;
+            week.total_tokens = w_tok;
+            week.session_count = w_cnt;
+            let best_ts = t_max.max(w_max);
+            if best_ts > 0 {
+                last_active_ms = Some(best_ts);
+            }
+        }
+    }
+
+    let mut rolls = Vec::new();
+    collect_recent_jsonl_recursive(&home.join(".codex/sessions"), week_cutoff, &mut rolls);
+    rolls.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut quota = None;
+    for (idx, (mtime, path)) in rolls.iter().take(24).enumerate() {
+        if last_active_ms.is_none_or(|prev| *mtime > prev) {
+            last_active_ms = Some(*mtime);
+        }
+        if quota.is_none() && idx < 6 {
+            quota = parse_codex_quota_from_rollout(path);
+        }
+        add_codex_rollout_breakdown(path, today_cutoff, &mut today, &mut week);
+    }
+    today.total_tokens = today
+        .total_tokens
+        .max(today.input_tokens + today.output_tokens + today.cache_tokens);
+    week.total_tokens = week
+        .total_tokens
+        .max(week.input_tokens + week.output_tokens + week.cache_tokens);
+
+    ProviderUsage {
+        cli_type: CliType::Codex,
+        today,
+        week,
+        quota,
+        last_active_ms,
+    }
+}
+
+fn collect_claude_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
+    let mut today = UsageWindow::default();
+    let mut week = UsageWindow::default();
+    let mut last_active_ms: Option<u64> = None;
+
+    let mut files = Vec::new();
+    collect_recent_jsonl_recursive(&home.join(".claude/projects"), week_cutoff, &mut files);
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (mtime, path) in files.into_iter().take(80) {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        // Deduplicate streaming partial chunks by message.id (keep max usage seen per assistant message).
+        let mut per_msg: HashMap<String, (u64, u64, u64, u64)> = HashMap::new();
+        let mut anon_seq: u64 = 0;
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("\"usage\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let Some(msg) = v.get("message") else { continue };
+            let Some(u) = msg.get("usage") else { continue };
+            let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .saturating_add(
+                    u.get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                );
+            if input == 0 && output == 0 && cache == 0 {
+                continue;
+            }
+            let ts = v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(parse_iso_utc_ms)
+                .unwrap_or(mtime);
+            if ts < week_cutoff {
+                continue;
+            }
+            let key = msg
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    anon_seq += 1;
+                    format!("anon-{anon_seq}")
+                });
+            let entry = per_msg.entry(key).or_insert((0, 0, 0, ts));
+            entry.0 = entry.0.max(input);
+            entry.1 = entry.1.max(output);
+            entry.2 = entry.2.max(cache);
+            entry.3 = entry.3.max(ts);
+        }
+
+        let mut had_week = false;
+        let mut had_today = false;
+        for (input, output, cache, ts) in per_msg.into_values() {
+            let total = input.saturating_add(output).saturating_add(cache);
+            had_week = true;
+            week.input_tokens = week.input_tokens.saturating_add(input);
+            week.output_tokens = week.output_tokens.saturating_add(output);
+            week.cache_tokens = week.cache_tokens.saturating_add(cache);
+            week.total_tokens = week.total_tokens.saturating_add(total);
+            if last_active_ms.is_none_or(|prev| ts > prev) {
+                last_active_ms = Some(ts);
+            }
+            if ts >= today_cutoff {
+                had_today = true;
+                today.input_tokens = today.input_tokens.saturating_add(input);
+                today.output_tokens = today.output_tokens.saturating_add(output);
+                today.cache_tokens = today.cache_tokens.saturating_add(cache);
+                today.total_tokens = today.total_tokens.saturating_add(total);
+            }
+        }
+        if had_week {
+            week.session_count += 1;
+        }
+        if had_today {
+            today.session_count += 1;
+        }
+    }
+
+    ProviderUsage {
+        cli_type: CliType::Claude,
+        today,
+        week,
+        quota: None,
+        last_active_ms,
+    }
+}
+
+fn collect_agy_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
+    let mut today = UsageWindow::default();
+    let mut week = UsageWindow::default();
+    let mut last_active_ms: Option<u64> = None;
+
+    let mut by_conv: HashMap<String, (u64, PathBuf)> = HashMap::new();
+    for rel in AGY_DATA_DIRS {
+        let brain_dir = home.join(rel).join("brain");
+        let Ok(entries) = fs::read_dir(&brain_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let conv_name = entry.file_name().to_string_lossy().into_owned();
+            let p = entry.path().join(".system_generated/logs/transcript.jsonl");
+            if let Some(mtime) = file_mtime_ms(&p) {
+                if mtime >= week_cutoff
+                    && by_conv.get(&conv_name).is_none_or(|(prev, _)| mtime > *prev)
+                {
+                    by_conv.insert(conv_name, (mtime, p));
+                }
+            }
+        }
+    }
+    let mut transcripts: Vec<(u64, PathBuf)> = by_conv.into_values().collect();
+    transcripts.sort_by(|a, b| b.0.cmp(&a.0));
+
+    for (mtime, path) in transcripts.into_iter().take(80) {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let mut had_week = false;
+        let mut had_today = false;
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.contains("\"PLANNER_RESPONSE\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let input = v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cache = v.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let output = v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            if input == 0 && cache == 0 && output == 0 {
+                continue;
+            }
+            let ts = v
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(parse_iso_utc_ms)
+                .unwrap_or(mtime);
+            if ts < week_cutoff {
+                continue;
+            }
+            let total = input.saturating_add(cache).saturating_add(output);
+            had_week = true;
+            week.input_tokens = week.input_tokens.saturating_add(input);
+            week.output_tokens = week.output_tokens.saturating_add(output);
+            week.cache_tokens = week.cache_tokens.saturating_add(cache);
+            week.total_tokens = week.total_tokens.saturating_add(total);
+            if last_active_ms.is_none_or(|prev| ts > prev) {
+                last_active_ms = Some(ts);
+            }
+            if ts >= today_cutoff {
+                had_today = true;
+                today.input_tokens = today.input_tokens.saturating_add(input);
+                today.output_tokens = today.output_tokens.saturating_add(output);
+                today.cache_tokens = today.cache_tokens.saturating_add(cache);
+                today.total_tokens = today.total_tokens.saturating_add(total);
+            }
+        }
+        if had_week {
+            week.session_count += 1;
+        }
+        if had_today {
+            today.session_count += 1;
+        }
+    }
+
+    ProviderUsage {
+        cli_type: CliType::Agy,
+        today,
+        week,
+        quota: None,
+        last_active_ms,
+    }
+}
+
+pub fn collect_provider_usage() -> UsageOverview {
+    let now = now_ms();
+    let today_cutoff = now.saturating_sub(24 * 3600 * 1000);
+    let week_cutoff = now.saturating_sub(7 * 24 * 3600 * 1000);
+    let Some(home) = home_dir() else {
+        return UsageOverview {
+            providers: vec![],
+            collected_at_ms: now,
+        };
+    };
+    UsageOverview {
+        providers: vec![
+            collect_codex_usage(&home, today_cutoff, week_cutoff),
+            collect_claude_usage(&home, today_cutoff, week_cutoff),
+            collect_agy_usage(&home, today_cutoff, week_cutoff),
+        ],
+        collected_at_ms: now,
+    }
 }
 
 #[cfg(test)]
@@ -1931,5 +2483,140 @@ mod tests {
         assert_eq!(claude_tools[0].action_label, "$ ls -la /missing");
         assert_eq!(claude_tools[0].status, ToolRunStatus::Failed);
         assert_eq!(claude_tools[0].tail_lines, vec!["No such file or directory"]);
+    }
+
+    #[test]
+    fn parses_codex_quota_and_deduplicates_claude_usage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = now_ms();
+        let today_cutoff = now.saturating_sub(24 * 3600 * 1000);
+        let week_cutoff = now.saturating_sub(7 * 24 * 3600 * 1000);
+
+        let rollout = tmp.path().join("rollout.jsonl");
+        fs::write(
+            &rollout,
+            concat!(
+                r#"{"timestamp":"2026-12-06T09:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"plan_type":"pro","primary":{"used_percent":14.5,"window_minutes":10080,"resets_at":1797075589}}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let q = parse_codex_quota_from_rollout(&rollout).expect("quota parsed");
+        assert_eq!(q.plan_type.as_deref(), Some("pro"));
+        assert!((q.used_percent - 14.5).abs() < 0.01);
+        assert_eq!(q.window_minutes, 10080);
+
+        // Claude deduplication across repeated streaming chunks with identical message.id
+        let claude_proj = tmp.path().join(".claude/projects/-tmp-demo");
+        fs::create_dir_all(&claude_proj).unwrap();
+        fs::write(
+            claude_proj.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":500}}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":100,"output_tokens":80,"cache_read_input_tokens":500}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let cu = collect_claude_usage(tmp.path(), today_cutoff, week_cutoff);
+        assert_eq!(cu.week.session_count, 1);
+        assert_eq!(cu.week.input_tokens, 100);
+        assert_eq!(cu.week.output_tokens, 80);
+        assert_eq!(cu.week.cache_tokens, 500);
+        assert_eq!(cu.week.total_tokens, 680);
+    }
+
+    #[test]
+    fn distinguishes_agy_cli_and_desktop_stores_and_reads_both_brains() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        // Desktop-only conversation (.gemini/antigravity/conversations + brain)
+        let desk_convs = home.join(".gemini/antigravity/conversations");
+        let desk_logs = home.join(".gemini/antigravity/brain/desk-1/.system_generated/logs");
+        fs::create_dir_all(&desk_convs).unwrap();
+        fs::create_dir_all(&desk_logs).unwrap();
+        fs::write(desk_convs.join("desk-1.db"), b"sqlite").unwrap();
+        fs::write(
+            desk_logs.join("transcript.jsonl"),
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-06T09:00:00Z","input_tokens":10,"output_tokens":5,"cache_read_tokens":20}"#,
+        )
+        .unwrap();
+
+        // CLI-native conversation (.gemini/antigravity-cli/conversations + brain)
+        let cli_convs = home.join(".gemini/antigravity-cli/conversations");
+        let cli_logs = home.join(".gemini/antigravity-cli/brain/cli-1/.system_generated/logs");
+        fs::create_dir_all(&cli_convs).unwrap();
+        fs::create_dir_all(&cli_logs).unwrap();
+        fs::write(cli_convs.join("cli-1.db"), b"sqlite").unwrap();
+        fs::write(
+            cli_logs.join("transcript.jsonl"),
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-06T09:00:00Z","input_tokens":30,"output_tokens":15,"cache_read_tokens":40}"#,
+        )
+        .unwrap();
+
+        assert!(agy_cli_has_conversation_in(home, "cli-1"));
+        assert!(!agy_cli_has_conversation_in(home, "desk-1"));
+        assert!(!agy_cli_has_conversation_in(home, "../desk-1"));
+        assert!(!agy_cli_has_conversation_in(home, ""));
+
+        assert_eq!(
+            agy_transcript_path(home, "cli-1"),
+            Some(cli_logs.join("transcript.jsonl"))
+        );
+        // Desktop-only sessions are intentionally excluded from CLI transcript discovery.
+        assert_eq!(agy_transcript_path(home, "desk-1"), None);
+
+        // Usage still aggregates across both CLI and Desktop brains without double-counting.
+        let usage = collect_agy_usage(home, 0, 0);
+        assert_eq!(usage.week.session_count, 2);
+        assert_eq!(usage.week.input_tokens, 40);
+        assert_eq!(usage.week.output_tokens, 20);
+        assert_eq!(usage.week.cache_tokens, 60);
+        assert_eq!(usage.week.total_tokens, 120);
+    }
+
+    #[test]
+    fn parses_steps_across_agy_claude_and_codex_plus_agy_images_and_thinking_ms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agy_file = tmp.path().join("agy-steps.jsonl");
+        fs::write(
+            &agy_file,
+            concat!(
+                r#"{"type":"USER_INPUT","created_at":"2026-12-06T09:00:00Z","content":"<USER_REQUEST>\nCheck screenshot\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n- /tmp/screen.png\n</ADDITIONAL_METADATA>"}"#,
+                "\n",
+                r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-06T09:00:12Z","thinking":"Reviewing image layout","tool_calls":[{"name":"update_steps","args":{"steps":"[{\"title\":\"Inspect screenshot\",\"status\":\"done\"},{\"title\":\"Fix spacing\",\"status\":\"in_progress\"}]"}}],"content":"Working on spacing."}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let msgs = parse_agy_transcript(&agy_file);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(
+            msgs[0].attachments.as_deref(),
+            Some(&["/tmp/screen.png".to_string()][..])
+        );
+        assert_eq!(msgs[1].thinking_ms, Some(12_000));
+        let steps = msgs[1].steps.as_ref().expect("agy steps parsed");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].title, "Inspect screenshot");
+        assert_eq!(steps[0].status, StepStatus::Done);
+        assert_eq!(steps[1].status, StepStatus::InProgress);
+
+        // Claude TodoWrite & Codex update_plan
+        let claude_steps = parse_steps_value(&serde_json::json!({
+            "todos": [{"content": "Write tests", "status": "completed"}]
+        }))
+        .expect("claude todos");
+        assert_eq!(claude_steps[0].title, "Write tests");
+        assert_eq!(claude_steps[0].status, StepStatus::Done);
+
+        let codex_steps = parse_steps_value(&serde_json::json!({
+            "plan": [{"step": "Verify build", "status": "in_progress"}]
+        }))
+        .expect("codex plan");
+        assert_eq!(codex_steps[0].title, "Verify build");
+        assert_eq!(codex_steps[0].status, StepStatus::InProgress);
     }
 }

@@ -2,7 +2,7 @@
 /**
  * AirCursor UI Design-System Linter (`bun run lint`)
  *
- * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (15 rules):
+ * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (21 rules):
  *  1. typography/no-raw-font-size      — All component font-size values must use canonical `var(--fs-*)`
  *  2. typography/canonical-scale       — Only canonical `--fs-*` / `--lh-*` tokens may be used
  *  3. typography/min-12px-floor        — No `--fs-*` definition below 12px (zero illegible 10/11px text)
@@ -18,9 +18,15 @@
  * 13. layout/sidebar-title-alignment   — Enforce left-alignment between sidebar Project names and Session titles
  * 14. icons/canonical-size-scale       — Lock 3-tier Cursor/Codex icon sizes (12 / 14 / 16px) in CSS & all `<Icon>`/`<CliIcon>`
  * 15. icons/uniform-stroke-width       — Restrict vector icon strokes in `Icon.svelte` / `CliIcon.svelte` to 1.35 | 1.65
+ * 16. conversation/no-status-dots          — Forbid traffic-light status dots & heavy filled summary cards in conversation stream
+ * 17. conversation/trace-editorial-discipline — Enforce flush-left trace alignment, text-only hover & .shimmer-text active sweep
+ * 18. conversation/tool-rail-monochrome-icons — Enforce 14px monochrome outline icons on all 6 ToolKinds, edit regex & approval/file icons
+ * 19. conversation/steps-and-media-discipline — Enforce dot-free Steps checklist, image thumbnails + lightbox, Quote, Retry & ⌘F find
+ * 20. composer/agent-surface-parity           — Enforce @ file mentions, / local Skills, running Queue, Mode selector & ↑ prompt history
+ * 21. brand/macos-dock-icon-hig-grid          — Enforce Apple 824/1024 macOS Dock squircle grid, tight web favicon crop & exact PNG/ICNS assets
  */
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export interface LintIssue {
@@ -436,6 +442,11 @@ export function lintSvelteFile(file: string, content: string): LintIssue[] {
     }
   }
 
+  // Rule 16 (template + style quick guard when lintSvelteFile is invoked directly on VirtualMessageList.svelte)
+  if (file.endsWith('VirtualMessageList.svelte')) {
+    issues.push(...lintConversationNoStatusDots(file, content, templateOnly));
+  }
+
   return issues;
 }
 
@@ -671,6 +682,579 @@ export function lintSidebarTitleAlignment(sidebarText: string): LintIssue[] {
   return issues;
 }
 
+function stripTemplateRegions(content: string): string {
+  return content
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
+}
+
+function extractCssBody(content: string): { css: string; offset: number } {
+  const m = content.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i);
+  if (!m) return { css: '', offset: 0 };
+  return {
+    css: stripCssComments(m[1]),
+    offset: (m.index ?? 0) + m[0].indexOf('>') + 1,
+  };
+}
+
+/** Rule 16: Forbid traffic-light status dots, tiny circular status pips, and heavy filled summary cards in the conversation stream. */
+export function lintConversationNoStatusDots(
+  file: string,
+  content: string,
+  templatePreStripped?: string
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const templateOnly = templatePreStripped ?? stripTemplateRegions(content);
+
+  // 1. Template class guard (dot, dot-*, rail-dot-*, status-dot, bullet-dot, pip-*)
+  for (const m of templateOnly.matchAll(
+    /\bclass\s*=\s*"[^"]*(?:\bdot(?:-[a-z-]+)?\b|\brail-dot-[a-z-]+|\b(?:status|bullet)-dot\b|\bpip-[a-z-]+)[^"]*"/g
+  )) {
+    issues.push({
+      file,
+      line: lineOfOffset(content, m.index ?? 0),
+      rule: 'conversation/no-status-dots',
+      message: `Traffic-light status dot class ("${m[0]}") is forbidden in the conversation pane. Use plain editorial text, monochrome outline icons, or text shimmer.`,
+    });
+  }
+
+  // 2. Template Unicode bullet/status-circle guard
+  for (const m of templateOnly.matchAll(/[•●○🟢🔴🟡🔵⚪]/gu)) {
+    issues.push({
+      file,
+      line: lineOfOffset(content, m.index ?? 0),
+      rule: 'conversation/no-status-dots',
+      message: `Raw bullet/status circle glyph "${m[0]}" is forbidden in the conversation stream markup.`,
+    });
+  }
+
+  const { css, offset } = extractCssBody(content);
+  if (!css) return issues;
+
+  // 3. CSS token/selector guard: forbid var(--dot-*) and .dot / .rail-dot-* selectors
+  for (const m of css.matchAll(/var\(\s*--dot-[a-z-]+\s*\)/gi)) {
+    issues.push({
+      file,
+      line: lineOfOffset(content, offset + (m.index ?? 0)),
+      rule: 'conversation/no-status-dots',
+      message: `Status dot color token "${m[0]}" is forbidden in the conversation pane.`,
+    });
+  }
+  for (const m of css.matchAll(/(?:^|[,\s}])\.(?:dot(?:-[a-z-]+)?|rail-dot-[a-z-]+|status-dot|bullet-dot)\b/g)) {
+    issues.push({
+      file,
+      line: lineOfOffset(content, offset + (m.index ?? 0)),
+      rule: 'conversation/no-status-dots',
+      message: `Status dot CSS selector "${m[0].trim()}" is forbidden in the conversation pane.`,
+    });
+  }
+
+  // 4. Tiny circular status-dot geometry guard (width/height <= 10px with border-radius: 50%/999px)
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+    const body = m[2];
+    if (!/\bborder-radius\s*:\s*(?:50%|999px)(?=[;\s}]|$)/i.test(body)) continue;
+    const w = body.match(/\bwidth\s*:\s*(\d+(?:\.\d+)?)px/i);
+    const h = body.match(/\bheight\s*:\s*(\d+(?:\.\d+)?)px/i);
+    if ((w && Number(w[1]) <= 10) || (h && Number(h[1]) <= 10)) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, offset + (m.index ?? 0)),
+        rule: 'conversation/no-status-dots',
+        message: `Small circular status dot ("${m[1].trim()}") <= 10px is forbidden in the conversation pane.`,
+      });
+    }
+  }
+
+  // 5. Hairline files-changed bar guard: .summary-bar must not regress into a filled rounded card box
+  const summaryRule = css.match(/(?:^|[\s}])\.summary-bar\s*\{([^}]+)\}/);
+  if (summaryRule) {
+    const body = summaryRule[1];
+    const bg = body.match(/\bbackground(?:-color)?\s*:\s*([^;}\n]+)/i);
+    if (bg && !/^(?:transparent|none)$/i.test(bg[1].trim())) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, offset + (summaryRule.index ?? 0)),
+        rule: 'conversation/no-status-dots',
+        message: `".summary-bar" must stay a clean hairline row (transparent background), not a heavy filled card ("${bg[1].trim()}").`,
+      });
+    }
+    const rad = body.match(/\bborder-radius\s*:\s*([^;}\n]+)/i);
+    if (rad && parsePxToken(rad[1]) !== 0) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, offset + (summaryRule.index ?? 0)),
+        rule: 'conversation/no-status-dots',
+        message: `".summary-bar" must stay a flush hairline band without rounded card corners ("${rad[1].trim()}").`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 17: Enforce Cursor / Codex / Antigravity editorial trace alignment, text-only hover & shimmer-text active state. */
+export function lintConversationTraceDiscipline(messageListText: string): LintIssue[] {
+  const file = 'src/lib/VirtualMessageList.svelte';
+  const issues: LintIssue[] = [];
+  const templateOnly = stripTemplateRegions(messageListText);
+  const { css, offset } = extractCssBody(messageListText);
+
+  const ruleBody = (selectorPattern: RegExp): { body: string; index: number } | null => {
+    const m = css.match(selectorPattern);
+    return m ? { body: m[1], index: m.index ?? 0 } : null;
+  };
+
+  // 1. Exact flush-left alignment between assistant prose and trace / summary rows
+  const prose = ruleBody(/(?:^|[\s}])\.assistant-prose\s*\{([^}]+)\}/);
+  const proseLeft = prose
+    ? (parseBoxLeftPx(prose.body, 'padding') ?? 0) + (parseBoxLeftPx(prose.body, 'margin') ?? 0)
+    : 0;
+  for (const [name, pat] of [
+    ['.activity-toggle', /(?:^|[\s}])\.activity-toggle\s*\{([^}]+)\}/],
+    ['.summary-files-btn', /(?:^|[\s}])\.summary-files-btn\s*\{([^}]+)\}/],
+    ['.working-hint', /(?:^|[\s}])\.working-hint\s*\{([^}]+)\}/],
+  ] as const) {
+    const found = ruleBody(pat);
+    if (!found) {
+      issues.push({
+        file,
+        line: 1,
+        rule: 'conversation/trace-editorial-discipline',
+        message: `Missing "${name}" CSS rule required for flush-left trace alignment check.`,
+      });
+      continue;
+    }
+    const left = (parseBoxLeftPx(found.body, 'padding') ?? 0) + (parseBoxLeftPx(found.body, 'margin') ?? 0);
+    if (Math.abs(left - proseLeft) > 0.5) {
+      issues.push({
+        file,
+        line: lineOfOffset(messageListText, offset + found.index),
+        rule: 'conversation/trace-editorial-discipline',
+        message: `"${name}" left offset (${left}px) must align flush-left with ".assistant-prose" (${proseLeft}px).`,
+      });
+    }
+  }
+
+  // 2. Hover on collapsed trace/summary toggles must brighten text only (no background fill box)
+  for (const [name, pat] of [
+    ['.activity-toggle:hover', /(?:^|[\s}])\.activity-toggle:hover\s*\{([^}]+)\}/],
+    ['.summary-files-btn:hover', /(?:^|[\s}])\.summary-files-btn:hover\s*\{([^}]+)\}/],
+  ] as const) {
+    const found = ruleBody(pat);
+    if (!found) continue;
+    const bg = found.body.match(/\bbackground(?:-color)?\s*:\s*([^;}\n]+)/i);
+    if (bg && !/^(?:transparent|none)$/i.test(bg[1].trim())) {
+      issues.push({
+        file,
+        line: lineOfOffset(messageListText, offset + found.index),
+        rule: 'conversation/trace-editorial-discipline',
+        message: `"${name}" must brighten text only without a gray hover box (found background: ${bg[1].trim()}).`,
+      });
+    }
+  }
+
+  // 3. Active states must use editorial .shimmer-text sweep, never pulsing dot animations
+  if (!/(?:^|[\s}])\.shimmer-text\s*\{/.test(css) || !/@keyframes\s+text-shimmer\b/.test(css)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/trace-editorial-discipline',
+      message: 'Active conversation states must define ".shimmer-text" and "@keyframes text-shimmer".',
+    });
+  }
+  const shimmerUses = [...templateOnly.matchAll(/\bshimmer-text\b/g)].length;
+  if (shimmerUses < 4) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/trace-editorial-discipline',
+      message: `Expected ".shimmer-text" on active thinking, tool group, tool row, and working hint (found ${shimmerUses} binding(s)).`,
+    });
+  }
+  if (/\bis-pulsing\b/.test(templateOnly) || /\bis-pulsing\b|@keyframes\s+soft-pulse\b/.test(css)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/trace-editorial-discipline',
+      message: 'Pulsing dot animation ("is-pulsing" / "soft-pulse") is forbidden in the conversation pane; use ".shimmer-text".',
+    });
+  }
+
+  return issues;
+}
+
+/** Rule 18: Enforce 14px monochrome outline icons for all 6 ToolKinds, valid Icon.svelte names, and Edit regex coverage. */
+export function lintConversationToolIcons(messageListText: string, iconRegistryText?: string): LintIssue[] {
+  const file = 'src/lib/VirtualMessageList.svelte';
+  const issues: LintIssue[] = [];
+  const templateOnly = stripTemplateRegions(messageListText);
+  const { css, offset } = extractCssBody(messageListText);
+
+  // 1. Expanded tool rail icon must use 14px <Icon> with full ToolKind map (no Exclude<ToolKind, 'other'>)
+  if (/Exclude\s*<\s*ToolKind\s*,\s*['"]other['"]\s*>/.test(messageListText)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'TOOL_ICONS must map all ToolKinds including "other" (do not omit "other" or fall back to a dot).',
+    });
+  }
+  const iconMapMatch = messageListText.match(/TOOL_ICONS\s*:\s*Record<ToolKind,\s*IconName>\s*=\s*\{([\s\S]*?)\};/);
+  if (!iconMapMatch) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'Missing typed "TOOL_ICONS: Record<ToolKind, IconName>" covering all 6 tool kinds.',
+    });
+  } else {
+    const entries = new Map<string, string>();
+    for (const m of iconMapMatch[1].matchAll(/\b(shell|edit|read|search|web|other)\s*:\s*['"]([a-z0-9-]+)['"]/g)) {
+      entries.set(m[1], m[2]);
+    }
+    for (const kind of ['shell', 'edit', 'read', 'search', 'web', 'other']) {
+      if (!entries.has(kind)) {
+        issues.push({
+          file,
+          line: lineOfOffset(messageListText, iconMapMatch.index ?? 0),
+          rule: 'conversation/tool-rail-monochrome-icons',
+          message: `TOOL_ICONS is missing monochrome icon mapping for tool kind "${kind}".`,
+        });
+      }
+    }
+    if (iconRegistryText) {
+      const registered = new Set(
+        [...iconRegistryText.matchAll(/\|\s*['"]([a-z0-9-]+)['"]/g)].map((m) => m[1])
+      );
+      for (const [kind, name] of entries) {
+        if (!registered.has(name)) {
+          issues.push({
+            file,
+            line: lineOfOffset(messageListText, iconMapMatch.index ?? 0),
+            rule: 'conversation/tool-rail-monochrome-icons',
+            message: `TOOL_ICONS.${kind} references unregistered icon "${name}" not found in Icon.svelte.`,
+          });
+        }
+      }
+      for (const req of ['code', 'shield', 'file']) {
+        if (!registered.has(req)) {
+          issues.push({
+            file: 'src/lib/Icon.svelte',
+            line: 1,
+            rule: 'conversation/tool-rail-monochrome-icons',
+            message: `Icon.svelte must export outline icon "${req}" for conversation trace/approval UI.`,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Verify .rail-kind-ico, .approval-head, and .file-row render 14px <Icon> elements
+  const railSpan = templateOnly.match(/<span\b[^>]*class="[^"]*\brail-kind-ico\b[^"]*"[^>]*>([\s\S]*?)<\/span>/);
+  if (!railSpan || !/<Icon\b[^>]*size=\{\s*14\s*\}/.test(railSpan[1])) {
+    issues.push({
+      file,
+      line: railSpan ? lineOfOffset(messageListText, railSpan.index ?? 0) : 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'Expanded tool rows (".rail-kind-ico") must render a 14px monochrome <Icon size={14} />.',
+    });
+  }
+  const approvalHead = templateOnly.match(/<div\b[^>]*class="[^"]*\bapproval-head\b[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+  if (!approvalHead || !/<Icon\b[^>]*name="shield"[^>]*size=\{\s*14\s*\}/.test(approvalHead[1])) {
+    issues.push({
+      file,
+      line: approvalHead ? lineOfOffset(messageListText, approvalHead.index ?? 0) : 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'Approval header (".approval-head") must use <Icon name="shield" size={14} /> instead of a colored dot.',
+    });
+  }
+  const fileRow = templateOnly.match(/<button\b[^>]*class="[^"]*\bfile-row\b[^"]*"[^>]*>([\s\S]*?)<\/button>/);
+  if (!fileRow || !/<Icon\b[^>]*name="file"[^>]*size=\{\s*14\s*\}/.test(fileRow[1])) {
+    issues.push({
+      file,
+      line: fileRow ? lineOfOffset(messageListText, fileRow.index ?? 0) : 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'Changed-file rows (".file-row") must use <Icon name="file" size={14} />.',
+    });
+  }
+
+  // 3. Verify TOOL_RULES 'edit' regex accurately classifies Edit / Edited / Write / Update / Updated labels
+  const editRule = messageListText.match(/\[\s*['"]edit['"]\s*,\s*\/((?:\\.|[^/\\])+)\/([a-z]*)\s*\]/);
+  if (!editRule) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'conversation/tool-rail-monochrome-icons',
+      message: 'Missing TOOL_RULES "edit" regex classifier.',
+    });
+  } else {
+    try {
+      const re = new RegExp(editRule[1], editRule[2]);
+      for (const sample of ['Edit App.svelte', 'Edited App.svelte', 'Write main.rs', 'Update styles.css', 'Updated styles.css']) {
+        if (!re.test(sample)) {
+          issues.push({
+            file,
+            line: lineOfOffset(messageListText, editRule.index ?? 0),
+            rule: 'conversation/tool-rail-monochrome-icons',
+            message: `TOOL_RULES "edit" regex failed to match "${sample}".`,
+          });
+        }
+      }
+    } catch {
+      issues.push({
+        file,
+        line: lineOfOffset(messageListText, editRule.index ?? 0),
+        rule: 'conversation/tool-rail-monochrome-icons',
+        message: 'TOOL_RULES "edit" regex failed to compile.',
+      });
+    }
+  }
+
+  // 4. Monochrome .rail-kind-ico palette discipline (neutral --text-* for idle/running; --red only for .kind-failed)
+  for (const m of css.matchAll(/([^{}]*\.rail-kind-ico[^{}]*)\{([^}]+)\}/g)) {
+    const sel = m[1].trim();
+    const col = m[2].match(/\bcolor\s*:\s*([^;}\n]+)/i);
+    if (!col) continue;
+    const val = col[1].trim();
+    const isFailed = sel.includes('.kind-failed');
+    const allowed = isFailed ? /^var\(\s*--red\s*\)$/ : /^var\(\s*--text-(?:primary|secondary|muted|faint)\s*\)$/;
+    if (!allowed.test(val)) {
+      issues.push({
+        file,
+        line: lineOfOffset(messageListText, offset + (m.index ?? 0)),
+        rule: 'conversation/tool-rail-monochrome-icons',
+        message: `Tool rail icon "${sel}" must stay monochrome (${isFailed ? 'var(--red)' : 'var(--text-*)'}), got "${val}".`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 19: Enforce dot-free Steps checklist (14px outline icons + shimmer), image thumbnails + lightbox, Quote, Retry & ⌘F search. */
+export function lintConversationStepsAndMedia(
+  messageListText: string,
+  composerText: string
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const msgFile = 'src/lib/VirtualMessageList.svelte';
+  const compFile = 'src/lib/Composer.svelte';
+  const msgTpl = stripTemplateRegions(messageListText);
+  const compTpl = stripTemplateRegions(composerText);
+
+  // 1. Steps checklist structure: flush-left .steps-rail with 14px outline icons (check/close/circle) + shimmer on in_progress
+  const stepIco = msgTpl.match(/<span\b[^>]*class="[^"]*\bstep-ico\b[^"]*"[^>]*>([\s\S]*?)<\/span>/);
+  if (!stepIco || !/<Icon\b[^>]*name="check"[^>]*size=\{\s*14\s*\}/.test(stepIco[1]) || !/<Icon\b[^>]*name="circle"[^>]*size=\{\s*14\s*\}/.test(stepIco[1])) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/steps-and-media-discipline',
+      message: 'Steps checklist (".step-ico") must use 14px monochrome outline <Icon>s ("check" / "circle" / "close"), never status dots.',
+    });
+  }
+  if (!/step\.status\s*===\s*['"]in_progress['"][^}]*shimmer-text/.test(msgTpl)) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/steps-and-media-discipline',
+      message: 'Active step ("in_progress") in Steps checklist must use ".shimmer-text".',
+    });
+  }
+
+  // 2. Real image thumbnails + Lightbox in BOTH Conversation Pane and Composer
+  if (!/<img\b[^>]*class="[^"]*\bimg-thumb\b/.test(msgTpl) || !/\bonPreviewImage\b/.test(msgTpl)) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/steps-and-media-discipline',
+      message: 'Conversation pane must render real <img> thumbnails (".img-thumb") wired to lightbox preview ("onPreviewImage").',
+    });
+  }
+  if (!/<img\b[^>]*class="[^"]*\batt-thumb-img\b/.test(compTpl) || !/\bonPreviewImage\b/.test(compTpl)) {
+    issues.push({
+      file: compFile,
+      line: 1,
+      rule: 'conversation/steps-and-media-discipline',
+      message: 'Composer must render real <img> thumbnails (".att-thumb-img") for image attachments wired to lightbox preview.',
+    });
+  }
+
+  // 3. Core conversation interactions: text-selection Quote, error Retry, thinking duration, and ⌘F search bar
+  for (const [needle, desc] of [
+    ['quote-pop-btn', 'text-selection floating Quote button'],
+    ['sys-retry-btn', 'one-click Retry button on error rows'],
+    ['find-bar', 'in-conversation ⌘F search bar'],
+  ] as const) {
+    if (!msgTpl.includes(needle)) {
+      issues.push({
+        file: msgFile,
+        line: 1,
+        rule: 'conversation/steps-and-media-discipline',
+        message: `Missing required conversation control: ${desc} (".${needle}").`,
+      });
+    }
+  }
+  if (!messageListText.includes('thoughtFor')) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/steps-and-media-discipline',
+      message: 'Conversation pane must display real thinking elapsed duration ("thoughtFor").',
+    });
+  }
+
+  return issues;
+}
+
+/** Rule 20: Enforce core Tier-1 Agent Composer primitives (@ files, / local Skills, running Queue, Mode, ↑ history) inside one clean capsule. */
+export function lintComposerAgentParity(composerText: string): LintIssue[] {
+  const file = 'src/lib/Composer.svelte';
+  const issues: LintIssue[] = [];
+  const tpl = stripTemplateRegions(composerText);
+
+  const checks: Array<[boolean, string]> = [
+    [tpl.includes('mention-menu') && composerText.includes('listProjectFiles'), '@ project file mention autocomplete (".mention-menu" + listProjectFiles)'],
+    [tpl.includes('slash-menu') && composerText.includes('localSkills'), '/ unified commands + local Skills discovery (".slash-menu" + localSkills)'],
+    [tpl.includes('queue-strip') && composerText.includes('onQueueMessage'), 'queued follow-up messages strip while running (".queue-strip" + onQueueMessage)'],
+    [composerText.includes('execution_mode') && composerText.includes("'plan'") && composerText.includes("'auto'"), 'execution mode selector (default / plan / auto)'],
+    [composerText.includes('promptHistory') && composerText.includes("e.key === 'ArrowUp'"), 'empty-input ArrowUp prompt history recall'],
+  ];
+  for (const [ok, desc] of checks) {
+    if (!ok) {
+      issues.push({
+        file,
+        line: 1,
+        rule: 'composer/agent-surface-parity',
+        message: `Composer is missing required agent primitive: ${desc}.`,
+      });
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 21: Enforce Apple 824/1024 macOS Dock icon HIG grid, tight web favicon crop, and exact PNG/ICNS asset parity. */
+export function lintBrandIconGrid(
+  desktopSvgText: string,
+  faviconSvgText: string,
+  rootDir?: string
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const desktopFile = 'src-tauri/icons/icon.svg';
+  const faviconFile = 'public/icon.svg';
+
+  if (!/viewBox\s*=\s*"0\s+0\s+1024\s+1024"/.test(desktopSvgText)) {
+    issues.push({
+      file: desktopFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Desktop icon SVG must use a 1024×1024 canvas (`viewBox="0 0 1024 1024"`).',
+    });
+  }
+
+  const plateTag = desktopSvgText.match(/<rect\b[^>]*id\s*=\s*"base-plate"[^>]*>/i)?.[0] ?? '';
+  if (!plateTag) {
+    issues.push({
+      file: desktopFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Desktop icon SVG must define `<rect id="base-plate" x="100" y="100" width="824" height="824" rx="185.4" ...>` (Apple 824/1024 HIG grid).',
+    });
+  } else {
+    const numAttr = (attr: string) => {
+      const m = plateTag.match(new RegExp(`\\b${attr}\\s*=\\s*"([0-9.]+)"`, 'i'));
+      return m ? Number(m[1]) : null;
+    };
+    const x = numAttr('x') ?? 0;
+    const y = numAttr('y') ?? 0;
+    const w = numAttr('width') ?? 0;
+    const h = numAttr('height') ?? 0;
+    const rx = numAttr('rx') ?? 0;
+    if (w > 840 || h > 840 || w < 800 || h < 800 || Math.abs(x - 100) > 8 || Math.abs(y - 100) > 8) {
+      issues.push({
+        file: desktopFile,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: `Desktop #base-plate (${w}×${h} at ${x},${y}) violates Apple 824×824 at (100,100) macOS Dock HIG grid — full-bleed 1024×1024 triggers Tahoe Squircle Jail shrinking.`,
+      });
+    }
+    if (rx < 175 || rx > 196) {
+      issues.push({
+        file: desktopFile,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: `Desktop #base-plate corner radius rx="${rx}" must be ~185.4 (175..196) for Apple macOS squircle parity.`,
+      });
+    }
+  }
+
+  if (/\bid\s*=\s*"base-plate"/i.test(faviconSvgText) || /viewBox\s*=\s*"0\s+0\s+1024\s+1024"/.test(faviconSvgText)) {
+    issues.push({
+      file: faviconFile,
+      line: 1,
+      rule: 'brand/macos-dock-icon-hig-grid',
+      message: 'Web/dev favicon `public/icon.svg` must strip `#base-plate` and crop tightly (do not shrink a padded 1024×1024 white squircle).',
+    });
+  }
+
+  if (rootDir) {
+    const expectedPngs: Array<[string, number, number]> = [
+      ['src-tauri/icons/icon.png', 1024, 1024],
+      ['src-tauri/icons/128x128@2x.png', 256, 256],
+      ['src-tauri/icons/128x128.png', 128, 128],
+      ['src-tauri/icons/32x32.png', 32, 32],
+    ];
+    for (const [rel, expW, expH] of expectedPngs) {
+      const abs = join(rootDir, rel);
+      if (!existsSync(abs)) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: `Missing desktop icon PNG "${rel}". Run ./scripts/sync-icons.sh.`,
+        });
+        continue;
+      }
+      const buf = readFileSync(abs);
+      const isPng = buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      const w = isPng ? buf.readUInt32BE(16) : 0;
+      const h = isPng ? buf.readUInt32BE(20) : 0;
+      if (!isPng || w !== expW || h !== expH) {
+        issues.push({
+          file: rel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: `Desktop icon "${rel}" must be a ${expW}×${expH} PNG (got ${w}×${h}). Run ./scripts/sync-icons.sh.`,
+        });
+      }
+    }
+
+    const icnsRel = 'src-tauri/icons/icon.icns';
+    const icnsAbs = join(rootDir, icnsRel);
+    if (!existsSync(icnsAbs)) {
+      issues.push({
+        file: icnsRel,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: 'Missing macOS icon bundle `src-tauri/icons/icon.icns`. Run ./scripts/sync-icons.sh.',
+      });
+    } else {
+      const buf = readFileSync(icnsAbs);
+      if (buf.length < 1024 || buf.toString('ascii', 0, 4) !== 'icns') {
+        issues.push({
+          file: icnsRel,
+          line: 1,
+          rule: 'brand/macos-dock-icon-hig-grid',
+          message: 'Invalid `src-tauri/icons/icon.icns` header or size. Run ./scripts/sync-icons.sh.',
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -713,6 +1297,16 @@ export function runUiLint(rootDir: string): LintIssue[] {
   const sidebarText = readFileSync(join(srcDir, 'lib/Sidebar.svelte'), 'utf8');
   issues.push(...lintSidebarTitleAlignment(sidebarText));
 
+  const iconRegistryText = readFileSync(join(srcDir, 'lib/Icon.svelte'), 'utf8');
+  issues.push(...lintConversationTraceDiscipline(messageListText));
+  issues.push(...lintConversationToolIcons(messageListText, iconRegistryText));
+  issues.push(...lintConversationStepsAndMedia(messageListText, composerText));
+  issues.push(...lintComposerAgentParity(composerText));
+
+  const desktopIconSvg = readFileSync(join(rootDir, 'src-tauri/icons/icon.svg'), 'utf8');
+  const faviconSvg = readFileSync(join(rootDir, 'public/icon.svg'), 'utf8');
+  issues.push(...lintBrandIconGrid(desktopIconSvg, faviconSvg, rootDir));
+
   return issues;
 }
 
@@ -720,7 +1314,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (15 design-system rules passed)');
+    console.log('ui-lint: 0 issues (21 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {

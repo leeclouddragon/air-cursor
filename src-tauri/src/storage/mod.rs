@@ -61,7 +61,7 @@ pub struct StorageEngine {
 }
 
 const MESSAGE_PAGE_SQL:&str = "SELECT id,seq,role,text,created,attachments,approval,summary,
-            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=?1) THEN nullif((SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id),'[]') END, thinking
+            CASE WHEN EXISTS(SELECT 1 FROM tools WHERE task=?1) THEN nullif((SELECT json_group_array(json(card) ORDER BY rowid) FROM tools WHERE task=m.task AND msg=m.id),'[]') END, thinking, steps, thinking_ms
             FROM messages m WHERE task=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3";
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -121,6 +121,16 @@ impl StorageEngine {
             backfill_placeholder_titles(&migration).map_err(err)?;
             migration
                 .execute_batch("PRAGMA user_version=3;")
+                .map_err(err)?;
+        }
+        if user_ver < 4 {
+            migration
+                .execute_batch(
+                    "ALTER TABLE tasks ADD COLUMN execution_mode TEXT;
+                ALTER TABLE messages ADD COLUMN steps TEXT;
+                ALTER TABLE messages ADD COLUMN thinking_ms INTEGER;
+                PRAGMA user_version=4;",
+                )
                 .map_err(err)?;
         }
         migration.commit().map_err(err)?;
@@ -196,7 +206,7 @@ impl StorageEngine {
         let db = self.reader.lock().unwrap();
         let mut sql = db
             .prepare_cached(
-                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode
                  FROM tasks
                  WHERE seq < ? AND EXISTS (SELECT 1 FROM messages WHERE messages.task = tasks.id)
                  ORDER BY seq DESC LIMIT ?",
@@ -224,7 +234,7 @@ impl StorageEngine {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode FROM tasks WHERE id=?",
                 [id],
                 task_row,
             )
@@ -266,7 +276,7 @@ impl StorageEngine {
             )?;
             if existing == 0 {
                 let mut ins = db.prepare_cached(
-                    "INSERT INTO messages(task,seq,id,role,text,created,summary,thinking) VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO messages(task,seq,id,role,text,created,summary,thinking,steps,thinking_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 )?;
                 let mut ins_tool = db.prepare_cached(
                     "INSERT OR IGNORE INTO tools(task,msg,id,card) VALUES(?,?,?,?)",
@@ -275,6 +285,7 @@ impl StorageEngine {
                     let seq = (idx as u64) + 1;
                     let msg_id = format!("hist-{seq}");
                     let summary_json = item.turn_summary.as_ref().map(json).transpose()?;
+                    let steps_json = item.steps.as_ref().map(json).transpose()?;
                     ins.execute(params![
                         task_id,
                         seq,
@@ -283,7 +294,9 @@ impl StorageEngine {
                         item.text,
                         item.created_at,
                         summary_json,
-                        item.thinking
+                        item.thinking,
+                        steps_json,
+                        item.thinking_ms
                     ])?;
                     if let Some(tools) = &item.tools {
                         for tool in tools {
@@ -307,7 +320,7 @@ impl StorageEngine {
         cli: CliType,
         title: Option<String>,
     ) -> Result<TaskSummary> {
-        self.create_task_with_config(dir, cli, title, None, None, false)
+        self.create_task_with_config(dir, cli, title, None, None, false, ExecutionMode::Default)
     }
     pub fn create_task_with_config(
         &self,
@@ -317,6 +330,7 @@ impl StorageEngine {
         model: Option<String>,
         effort: Option<String>,
         fast_mode: bool,
+        execution_mode: ExecutionMode,
     ) -> Result<TaskSummary> {
         let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
@@ -333,9 +347,9 @@ impl StorageEngine {
             // stable exclusive cursor, including for tasks created in the same ms.
             db.query_row(
                 "WITH next(n) AS (SELECT max(?, coalesce((SELECT seq FROM sqlite_sequence WHERE name='tasks'),0)+1))
-                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title,model,effort,fast_mode)
-                 SELECT n,printf('task-%x',n),?,?,?,?,?,?,?,?,? FROM next RETURNING id",
-                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title,model,effort,fast_mode],
+                 INSERT INTO tasks(seq,id,title,dir,cli,status,updated,auto_title,model,effort,fast_mode,execution_mode)
+                 SELECT n,printf('task-%x',n),?,?,?,?,?,?,?,?,?,? FROM next RETURNING id",
+                params![now_ms(),title,dir,json(&cli)?,json(&TaskStatus::Idle)?,now_ms(),auto_title,model,effort,fast_mode,json(&execution_mode)?],
                 |row|row.get::<_,String>(0),
             )
         })?;
@@ -347,17 +361,19 @@ impl StorageEngine {
         model: Option<String>,
         effort: Option<String>,
         fast_mode: bool,
+        execution_mode: Option<ExecutionMode>,
     ) -> Result<TaskSummary> {
         let task = id.to_owned();
         let model = model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         let effort = effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         self.write(move |db| {
+            let mode_json = execution_mode.map(|m| json(&m)).transpose()?;
             db.execute(
-                "UPDATE tasks SET model=?,effort=?,fast_mode=? WHERE id=?",
-                params![model, effort, fast_mode, task],
+                "UPDATE tasks SET model=?,effort=?,fast_mode=?,execution_mode=COALESCE(?,execution_mode) WHERE id=?",
+                params![model, effort, fast_mode, mode_json, task],
             )?;
             db.query_row(
-                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?",
+                "SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode FROM tasks WHERE id=?",
                 [&task],
                 task_row,
             )
@@ -371,7 +387,7 @@ impl StorageEngine {
         let task = id.to_owned();
         self.write(move |db|{
             db.execute("UPDATE tasks SET title=?,auto_title=0,updated=? WHERE id=?",params![title,now_ms(),task])?;
-            db.query_row("SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode FROM tasks WHERE id=?", [&task],task_row)
+            db.query_row("SELECT id,title,dir,cli,status,updated,preview,summary,model,effort,fast_mode,execution_mode FROM tasks WHERE id=?", [&task],task_row)
         })
     }
     pub fn remove_task(&self, id: &str) -> Result<()> {
@@ -459,10 +475,12 @@ impl StorageEngine {
                     text: r.get(3)?,
                     created_at: r.get(4)?,
                     thinking: r.get(9)?,
+                    thinking_ms: r.get(11)?,
                     attachments: r.get::<_, Option<String>>(5)?.map(decode).transpose()?,
                     approval: r.get::<_, Option<String>>(6)?.map(decode).transpose()?,
                     turn_summary: r.get::<_, Option<String>>(7)?.map(decode).transpose()?,
                     tools,
+                    steps: r.get::<_, Option<String>>(10)?.map(decode).transpose()?,
                 })
             })
             .map_err(err)?
@@ -514,7 +532,7 @@ impl StorageEngine {
                     None
                 }
             }else{None};
-            Ok((ChatItem{id,seq,role:MessageRole::User,text,thinking:None,attachments,tools:None,approval:None,turn_summary:None,created_at:now},auto_title))
+            Ok((ChatItem{id,seq,role:MessageRole::User,text,thinking:None,thinking_ms:None,attachments,tools:None,steps:None,approval:None,turn_summary:None,created_at:now},auto_title))
         })
     }
 
@@ -541,6 +559,10 @@ impl StorageEngine {
                         }
                         TaskStreamPayload::ToolActivity { message_id, tool } => {
                             db.prepare_cached("INSERT INTO tools VALUES(?,?,?,?) ON CONFLICT(task,msg,id) DO UPDATE SET card=excluded.card")?.execute(params![task,message_id,tool.tool_id,json(tool)?])?;
+                        }
+                        TaskStreamPayload::StepsUpdated { message_id, steps } => {
+                            db.prepare_cached("UPDATE messages SET steps=? WHERE task=? AND id=?")?
+                                .execute(params![json(steps)?, task, message_id])?;
                         }
                         TaskStreamPayload::ApprovalRequired {
                             message_id,
@@ -630,6 +652,10 @@ fn bound(cursor: Option<u64>) -> i64 {
     cursor.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64
 }
 fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let execution_mode = r
+        .get::<_, Option<String>>(11)?
+        .and_then(|s| decode::<ExecutionMode>(s).ok())
+        .unwrap_or_default();
     Ok(TaskSummary {
         task_id: r.get(0)?,
         title: r.get(1)?,
@@ -642,6 +668,7 @@ fn task_row(r: &Row<'_>) -> rusqlite::Result<TaskSummary> {
         model: r.get(8)?,
         effort: r.get(9)?,
         fast_mode: r.get::<_, Option<bool>>(10)?.unwrap_or(false),
+        execution_mode,
         external: false,
     })
 }

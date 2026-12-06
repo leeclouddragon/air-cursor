@@ -46,6 +46,38 @@ pub struct CliInfo {
     pub supports_fast: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    #[default]
+    Default,
+    Plan,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStep {
+    pub title: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSkill {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub task_id: String,
@@ -62,6 +94,8 @@ pub struct TaskSummary {
     pub effort: Option<String>,
     #[serde(default)]
     pub fast_mode: bool,
+    #[serde(default)]
+    pub execution_mode: ExecutionMode,
     #[serde(default)]
     pub external: bool,
 }
@@ -163,9 +197,13 @@ pub struct ChatItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ToolActivityCard>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<TaskStep>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,6 +227,40 @@ pub struct SystemMetrics {
     pub swap_used_mb: f64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageWindow {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_tokens: u64,
+    pub total_tokens: u64,
+    pub session_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaLimit {
+    pub plan_type: Option<String>,
+    pub used_percent: f64,
+    pub window_minutes: u64,
+    pub resets_at_ms: Option<u64>,
+    pub secondary_used_percent: Option<f64>,
+    pub secondary_window_minutes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    pub cli_type: CliType,
+    pub today: UsageWindow,
+    pub week: UsageWindow,
+    pub quota: Option<QuotaLimit>,
+    pub last_active_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageOverview {
+    pub providers: Vec<ProviderUsage>,
+    pub collected_at_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskStreamPayload {
@@ -206,6 +278,10 @@ pub enum TaskStreamPayload {
     ToolActivity {
         message_id: String,
         tool: ToolActivityCard,
+    },
+    StepsUpdated {
+        message_id: String,
+        steps: Vec<TaskStep>,
     },
     ApprovalRequired {
         message_id: String,

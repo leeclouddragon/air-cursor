@@ -416,7 +416,7 @@ impl SessionPool {
         cli: CliType,
         title: Option<String>,
     ) -> Result<TaskSummary> {
-        self.create_task_with_config(dir, cli, title, None, None, false)
+        self.create_task_with_config(dir, cli, title, None, None, false, ExecutionMode::Default)
             .await
     }
     pub async fn create_task_with_config(
@@ -427,6 +427,7 @@ impl SessionPool {
         model: Option<String>,
         effort: Option<String>,
         fast_mode: bool,
+        execution_mode: ExecutionMode,
     ) -> Result<TaskSummary> {
         let stored_dir = if dir.trim().is_empty() {
             String::new()
@@ -449,6 +450,7 @@ impl SessionPool {
             model,
             effort,
             fast_mode,
+            execution_mode,
         )?;
         let slot = self.slot(&task.task_id);
         let mut live = slot.live.lock().await;
@@ -491,9 +493,12 @@ impl SessionPool {
         model: Option<String>,
         effort: Option<String>,
         fast_mode: bool,
+        execution_mode: Option<ExecutionMode>,
     ) -> Result<TaskSummary> {
         let _ = self.ensure_adopted(id)?;
-        let updated = self.db.update_task_config(id, model, effort, fast_mode)?;
+        let updated =
+            self.db
+                .update_task_config(id, model, effort, fast_mode, execution_mode)?;
         let slot = self.slots.lock().unwrap().get(id).cloned();
         if let Some(slot) = slot {
             let mut live = slot.live.lock().await;
@@ -502,16 +507,18 @@ impl SessionPool {
                 let prev_fast = driver.task.fast_mode;
                 let prev_model = driver.task.model.clone();
                 let prev_effort = driver.task.effort.clone();
+                let prev_mode = driver.task.execution_mode;
                 let is_idle = driver.turn.is_none();
                 driver.apply_config(updated.clone()).await?;
                 let needs_respawn = is_idle
-                    && match updated.cli_type {
-                        CliType::Claude | CliType::Agy => {
-                            prev_model != updated.model || prev_effort != updated.effort
-                        }
-                        CliType::Codex => prev_fast != updated.fast_mode,
-                        _ => false,
-                    };
+                    && (prev_mode != updated.execution_mode
+                        || match updated.cli_type {
+                            CliType::Claude | CliType::Agy => {
+                                prev_model != updated.model || prev_effort != updated.effort
+                            }
+                            CliType::Codex => prev_fast != updated.fast_mode,
+                            _ => false,
+                        });
                 drop(driver);
                 if needs_respawn {
                     if let Some(old) = live.take() {
@@ -548,6 +555,20 @@ impl SessionPool {
                 if task.fast_mode {
                     cmd.args(["-c", "service_tier=\"fast\""]);
                 }
+                match task.execution_mode {
+                    ExecutionMode::Plan => {
+                        cmd.args([
+                            "-c",
+                            "sandbox_mode=\"read-only\"",
+                            "-c",
+                            "approval_policy=\"on-request\"",
+                        ]);
+                    }
+                    ExecutionMode::Auto => {
+                        cmd.args(["-c", "approval_policy=\"never\""]);
+                    }
+                    ExecutionMode::Default => {}
+                }
             }
             CliType::Claude => {
                 cmd.args([
@@ -567,6 +588,15 @@ impl SessionPool {
                 if let Some(e) = task.effort.as_deref().filter(|s| !s.is_empty()) {
                     cmd.args(["--effort", e]);
                 }
+                match task.execution_mode {
+                    ExecutionMode::Plan => {
+                        cmd.args(["--permission-mode", "plan"]);
+                    }
+                    ExecutionMode::Auto => {
+                        cmd.args(["--permission-mode", "auto"]);
+                    }
+                    ExecutionMode::Default => {}
+                }
                 if let Some(id) = &previous {
                     cmd.args(["--resume", id]);
                 }
@@ -584,6 +614,15 @@ impl SessionPool {
                 }
                 if let Some(e) = task.effort.as_deref().filter(|s| !s.is_empty()) {
                     cmd.args(["--effort", e]);
+                }
+                match task.execution_mode {
+                    ExecutionMode::Plan => {
+                        cmd.args(["--mode", "plan"]);
+                    }
+                    ExecutionMode::Auto => {
+                        cmd.args(["--mode", "auto"]);
+                    }
+                    ExecutionMode::Default => {}
                 }
                 if let Some(id) = &previous {
                     cmd.args(["--conversation", id]);
