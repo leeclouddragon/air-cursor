@@ -1,0 +1,40 @@
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+    authors:
+      - dependabot
+  categories:
+    - title: Features
+      labels:
+        - enhancement
+    - title: Bug Fixes
+      labels:
+        - bug
+    - title: UI & Design System
+      labels:
+        - "area: ui"
+    - title: Performance
+      labels:
+        - performance
+    - title: CLI & Session Runtime
+      labels:
+        - "area: rust"
+        - "area: sessions"
+    - title: Security
+      labels:
+        - security
+    - title: CI & Tooling
+      labels:
+        - "area: ci"
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Other Changes
+      labels:
+        - "*"

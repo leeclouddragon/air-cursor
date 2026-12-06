@@ -11,11 +11,12 @@
    - Never link local `/Users/...` paths or leave screenshot placeholders in a PR description.
 
 ## Quality & Design-System Gates
-Before opening or updating a PR, all of the following must pass with 0 errors:
-- `bun run check` (all 20 `scripts/ui-lint.ts` rules + `tsc --noEmit`)
+Before opening or updating a PR, all of the following must pass with 0 errors (and are enforced automatically by `ci.yml` and `pr-guard.yml`):
+- `bun run check` (all `scripts/ui-lint.ts` design-system rules + `tsc --noEmit`)
 - `bun test`
 - `bun run build` (total `dist/assets/*.js` must stay under the 220 KB raw JS CI budget)
-- `cargo test --manifest-path src-tauri/Cargo.toml`
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`
+- `cargo test --manifest-path src-tauri/Cargo.toml --locked`
 
 ## Visual Craft Benchmarks
 - Benchmark exclusively against Cursor, Codex Desktop, and Antigravity: flush-left editorial typography, zero traffic-light status dots in the conversation stream, 3-tier `12 / 14 / 16px` monochrome icons (`1.35` / `1.65` stroke), hairline changed-files rows, `.shimmer-text` for active states, and clean hidden power inside the single floating composer capsule (`@` mentions, `/` commands + local Skills, queued follow-ups, execution mode, image thumbnails + lightbox).

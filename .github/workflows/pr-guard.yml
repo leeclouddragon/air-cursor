@@ -1,0 +1,121 @@
+name: PR Guard
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-policy:
+    name: PR Policy Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Validate PR title, screenshot policy & leak checks
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const title = (pr.title || '').trim();
+            const body = pr.body || '';
+            const labels = new Set((pr.labels || []).map((l) => l.name));
+            const errors = [];
+
+            // 1. Conventional Commit PR title check
+            const titleRe = /^(feat|fix|chore|docs|refactor|perf|test|ci|build|style|revert)(\([a-z0-9._/-]+\))?!?: .+/;
+            if (!titleRe.test(title)) {
+              errors.push(
+                `PR title must follow Conventional Commits (e.g. \`feat: ...\`, \`fix(ui): ...\`, \`chore(ci): ...\`). Got: \`${title}\``
+              );
+            }
+
+            // 2. Forbid leaked local filesystem paths in PR description
+            const localLeakRe = /(?:file:\/\/\/Users\/|\/Users\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\Users\\)/;
+            if (localLeakRe.test(body)) {
+              errors.push(
+                'PR description contains a local filesystem path (`/Users/...`). Upload screenshots to the `pr-assets` branch and embed raw GitHub URLs instead.'
+              );
+            }
+
+            // 3. Enforce inline screenshots when UI files change (unless `skip-screenshots` label is applied)
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const uiChanged = files.some((f) => {
+              const p = f.filename;
+              if (p.endsWith('.test.ts')) return false;
+              return (
+                p.startsWith('src/') ||
+                p === 'index.html' ||
+                p.startsWith('public/') ||
+                p.startsWith('src-tauri/icons/')
+              );
+            });
+
+            const hasRemoteImg =
+              /!\[[^\]]*\]\(https:\/\/[^)\s]+\)/.test(body) ||
+              /<img\b[^>]*\bsrc=["']https:\/\/[^"']+["']/i.test(body);
+            const hasPlaceholder = /<pr-slug>\/<file>\.png/i.test(body);
+
+            if (hasPlaceholder) {
+              errors.push('PR description still contains the `<pr-slug>/<file>.png` template placeholder.');
+            }
+            if (uiChanged && !labels.has('skip-screenshots') && !hasRemoteImg) {
+              errors.push(
+                'This PR modifies UI files (`src/`, `public/`, `index.html`, or `src-tauri/icons/`) without embedding a real screenshot. Upload PNGs to `pr-assets` and embed `![Description](https://raw.githubusercontent.com/leeclouddragon/air-cursor/pr-assets/<slug>/<file>.png)`, or apply the `skip-screenshots` label for non-visual refactors.'
+              );
+            }
+
+            await core.summary
+              .addHeading('PR Policy Guard', 3)
+              .addTable([
+                [
+                  { data: 'Check', header: true },
+                  { data: 'Result', header: true },
+                ],
+                ['Conventional PR title', titleRe.test(title) ? 'Pass' : 'Fail'],
+                ['No local `/Users/...` path leaks', !localLeakRe.test(body) ? 'Pass' : 'Fail'],
+                [
+                  'UI screenshot requirement',
+                  !uiChanged
+                    ? 'N/A (no UI files changed)'
+                    : labels.has('skip-screenshots')
+                      ? 'Exempt (`skip-screenshots`)'
+                      : hasRemoteImg && !hasPlaceholder
+                        ? 'Pass'
+                        : 'Fail',
+                ],
+              ])
+              .write();
+
+            if (errors.length > 0) {
+              for (const err of errors) core.error(err);
+              core.setFailed(`PR Policy Guard failed with ${errors.length} violation(s).`);
+            }
+
+  auto-label:
+    name: Auto Label
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/labeler@v5
+        with:
+          configuration-path: .github/labeler.yml
+          sync-labels: false

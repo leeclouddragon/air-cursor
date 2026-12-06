@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a UI glitch, crash, memory leak, or CLI session issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting an issue. Please include concrete reproduction details and screenshots when reporting visual bugs.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and what you expected instead.
+      placeholder: Opening / commands in dark mode clipped the bottom item...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the issue.
+      placeholder: |
+        1. Open AirCursor
+        2. Type `/` in the composer
+        3. Scroll down
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cli_agent
+    attributes:
+      label: Affected CLI agent
+      options:
+        - General / UI (all agents)
+        - Codex (`codex`)
+        - Claude Code (`claude`)
+        - Antigravity (`agy`)
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: macOS & AirCursor version
+      description: Output of `sw_vers` and AirCursor build/commit if known.
+      placeholder: macOS 15.4 (Apple M3), AirCursor v0.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or logs
+      description: Paste screenshots or relevant error messages / `~/.air-cursor/logs/` excerpts.
