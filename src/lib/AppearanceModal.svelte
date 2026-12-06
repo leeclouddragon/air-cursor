@@ -77,9 +77,10 @@
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
 
-<div class="ap-backdrop" role="presentation" transition:macosBackdrop={{ duration: 180 }} onclick={onClose}>
-  <div class="ap-sheet" transition:macosSheet={{ y: -10, scale: 0.95, duration: 240 }}>
+<div class="ap-backdrop" role="presentation" transition:macosBackdrop={{ duration: 170 }} onclick={onClose}>
+  <div class="ap-sheet" transition:macosSheet={{ y: -8, scale: 0.96, duration: 210 }}>
     <GlassSurface
+      variant="menu"
       class="ap-card"
       shadow="float"
       role="dialog"
@@ -202,16 +203,18 @@
   .ap-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.24);
+    background: var(--scrim);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 20px;
-    z-index: 110;
+    z-index: var(--z-modal);
   }
   .ap-sheet { width: min(468px, 100%); }
   .ap-sheet :global(.ap-card) {
-    border-radius: 18px;
+    border-radius: var(--radius-xl);
     padding: 18px 20px 20px;
     display: flex;
     flex-direction: column;
@@ -321,7 +324,6 @@
   .ap-preset-card:hover { border-color: var(--border-strong); background: var(--bg-surface-hover); }
   .ap-preset-card.is-active {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent);
     background: var(--bg-active);
   }
   .ap-preview {
@@ -379,9 +381,9 @@
     position: absolute;
     right: 7px;
     bottom: 7px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
+    width: 14px;
+    height: 5px;
+    border-radius: 999px;
     background: var(--accent);
   }
   .ap-preset-name {
@@ -403,8 +405,8 @@
     justify-content: center;
   }
   .ap-swatch.is-active {
-    border-color: var(--text-primary);
-    box-shadow: 0 0 0 1px var(--text-primary);
+    border-color: transparent;
+    box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--text-primary);
   }
   .ap-swatch-fill { width: 100%; height: 100%; border-radius: 50%; display: block; }
   .ap-swatch.is-default .ap-swatch-fill { background: var(--swatch-default); }

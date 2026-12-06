@@ -52,13 +52,37 @@
     execution_mode?: ExecutionMode;
   }
 
-  let appearance = $state<AppearanceState>({
-    mode: 'system',
-    preset: 'cursor',
-    accent: 'default',
-    contrast: 'default',
-  });
-  let systemPrefersDark = $state(false);
+  function loadInitialAppearance(): AppearanceState {
+    try {
+      const savedAp = store.get(K_APPEARANCE);
+      if (savedAp) {
+        const parsed = JSON.parse(savedAp) as Partial<AppearanceState>;
+        return {
+          mode: parsed.mode === 'light' || parsed.mode === 'dark' || parsed.mode === 'system' ? parsed.mode : 'system',
+          preset: parsed.preset === 'cursor' || parsed.preset === 'codex' || parsed.preset === 'antigravity' ? parsed.preset : 'cursor',
+          accent: parsed.accent === 'default' || parsed.accent === 'orange' || parsed.accent === 'graphite' || parsed.accent === 'emerald' || parsed.accent === 'indigo' ? parsed.accent : 'default',
+          contrast: parsed.contrast === 'strong' ? 'strong' : 'default',
+        };
+      }
+      const legacy = store.get(K_THEME);
+      if (legacy === 'light' || legacy === 'dark') {
+        return { mode: legacy, preset: 'cursor', accent: 'default', contrast: 'default' };
+      }
+    } catch {
+      // ignore corrupt appearance cache
+    }
+    return { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default' };
+  }
+
+  function loadInitialCli(): CliType {
+    const c = store.get(K_CLI);
+    return c === 'codex' || c === 'claude' || c === 'agy' ? c : 'codex';
+  }
+
+  let appearance = $state<AppearanceState>(loadInitialAppearance());
+  let systemPrefersDark = $state(
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
+  );
   const theme = $derived<'light' | 'dark'>(
     appearance.mode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : appearance.mode
   );
@@ -66,10 +90,11 @@
   let uiZoom = $state(1);
   let committedZoom = $state(1);
   let visualZoom = $state(1);
-  let showZoomHud = $state(false);
+  let hudText = $state<string | null>(null);
+  let dragDepth = $state(0);
   let displayHz = $state(120);
 
-  let sidebarCollapsed = $state(false);
+  let sidebarCollapsed = $state(store.get(K_SIDEBAR) === '1');
   let agentFilter = $state<CliType | null>(null);
   let showAgentFilter = $state(false);
   let showUsage = $state(false);
@@ -86,7 +111,7 @@
   let tasks = $state<TaskSummary[]>([]);
   let activeTaskId = $state<string | null>(null);
   let draftDir = $state<string>('');
-  let selectedCli = $state<CliType>('codex');
+  let selectedCli = $state<CliType>(loadInitialCli());
   let items = $state<ChatItem[]>([]);
   let nextCursor = $state<number | null>(null);
   let totalCount = $state(0);
@@ -190,13 +215,18 @@
     const all: SlashCmd[] = [
       { cmd: '/new', desc: i18n.t.slashNew, run: clear(() => startDraft(currentDir)) },
       { cmd: '/open', desc: i18n.t.slashOpen, run: clear(() => currentDir && openLocal(currentDir)) },
-      { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
-      { cmd: '/appearance', desc: i18n.t.slashAppearance, run: clear(() => (showAppearance = true)) },
+      { cmd: '/plan', desc: i18n.t.modePlanDesc, run: clear(() => void setModeWithHud('plan')) },
+      { cmd: '/auto', desc: i18n.t.modeAutoDesc, run: clear(() => void setModeWithHud('auto')) },
+      { cmd: '/ask', desc: i18n.t.modeDefaultDesc, run: clear(() => void setModeWithHud('default')) },
+      { cmd: '/find', desc: i18n.t.slashFind, run: clear(() => activeTask && messageListRef?.openFind()) },
+      { cmd: '/copy', desc: i18n.t.slashCopy, run: clear(() => void copyLastReply()) },
+      { cmd: '/export', desc: i18n.t.slashExport, run: clear(() => void exportConversationMarkdown()) },
       { cmd: '/usage', desc: i18n.t.usageTitle, run: clear(() => { showUsage = true; void refreshUsage(false); }) },
-      { cmd: '/plan', desc: i18n.t.modePlanDesc, run: clear(() => void applyConfig({ execution_mode: 'plan' })) },
-      { cmd: '/auto', desc: i18n.t.modeAutoDesc, run: clear(() => void applyConfig({ execution_mode: 'auto' })) },
+      { cmd: '/appearance', desc: i18n.t.slashAppearance, run: clear(() => (showAppearance = true)) },
+      { cmd: '/theme', desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, run: clear(toggleTheme) },
       { cmd: '/lang', desc: i18n.t.slashLang, run: clear(() => i18n.toggle()) },
       { cmd: '/folder', desc: i18n.t.slashFolder, run: clear(handlePickFolder) },
+      ...(activeTask?.status === 'running' ? [{ cmd: '/stop', desc: i18n.t.slashStop, run: clear(() => void stopWithHud()) }] : []),
     ];
     return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q));
   });
@@ -205,17 +235,21 @@
     const q = paletteQuery.trim().toLowerCase();
     const list: PaletteItem[] = [
       { id: 'act-new', group: i18n.t.paletteGroupActions, label: i18n.t.paletteNewTask, meta: '⌘N', run: () => startDraft('') },
-      { id: 'act-folder', group: i18n.t.paletteGroupActions, label: i18n.t.palettePickFolder, run: handlePickFolder },
-      { id: 'act-lang', group: i18n.t.paletteGroupActions, label: i18n.t.paletteSwitchLang, meta: i18n.locale === 'en' ? 'EN / 中' : '中 / EN', run: () => i18n.toggle() },
+      ...(activeTask ? [{ id: 'act-find', group: i18n.t.paletteGroupActions, label: i18n.t.findInChat, meta: '⌘F', run: () => messageListRef?.openFind() }] : []),
+      ...(items.some((m) => m.role === 'assistant' && m.text.trim()) ? [{ id: 'act-copy', group: i18n.t.paletteGroupActions, label: i18n.t.copyLastReply, meta: '⌘⇧C', run: () => void copyLastReply() }] : []),
+      ...(items.length > 0 ? [{ id: 'act-export', group: i18n.t.paletteGroupActions, label: i18n.t.exportMarkdown, run: () => void exportConversationMarkdown() }] : []),
+      { id: 'act-usage', group: i18n.t.paletteGroupActions, label: i18n.t.usageTitle, run: () => { showUsage = true; void refreshUsage(false); } },
       { id: 'act-appearance', group: i18n.t.paletteGroupActions, label: i18n.t.appearanceTitle, meta: '⌘,', run: () => (showAppearance = true) },
+      { id: 'act-folder', group: i18n.t.paletteGroupActions, label: i18n.t.palettePickFolder, run: handlePickFolder },
       { id: 'act-theme', group: i18n.t.paletteGroupActions, label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
+      { id: 'act-lang', group: i18n.t.paletteGroupActions, label: i18n.t.paletteSwitchLang, meta: i18n.locale === 'en' ? 'EN / 中' : '中 / EN', run: () => i18n.toggle() },
       { id: 'act-zi', group: i18n.t.paletteGroupActions, label: i18n.t.zoomCurrent(Math.round(uiZoom * 100)), meta: '⌘+', run: () => adjustZoom(0.05) },
       { id: 'act-zo', group: i18n.t.paletteGroupActions, label: i18n.t.zoomOut, meta: '⌘-', run: () => adjustZoom(-0.05) },
       ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.paletteGroupTasks, label: t.title, meta: `${cliShort(t.cli_type)} · ${t.project_dir ? folderName(t.project_dir) : i18n.t.noProject}`, run: () => selectTask(t.task_id) })),
       ...repos.map((r) => ({ id: `r-${r}`, group: i18n.t.paletteGroupProjects, label: folderName(r), meta: shortPath(r), run: () => startDraft(r) })),
     ];
     const filtered = q ? list.filter((i) => i.label.toLowerCase().includes(q) || (i.meta?.toLowerCase().includes(q) ?? false)) : list;
-    return filtered.slice(0, 14);
+    return filtered.slice(0, 18);
   });
 
   $effect(() => {
@@ -261,16 +295,70 @@
     applyAppearance({ ...appearance, mode: theme === 'light' ? 'dark' : 'light' });
   }
 
+  function showHud(text: string, ms = 1100) {
+    hudText = text;
+    if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
+    zoomHudTimer = window.setTimeout(() => (hudText = null), ms);
+  }
+
   function setZoomTarget(raw: number, hud = true) {
     const next = Math.min(1.25, Math.max(0.85, Math.round(raw * 100) / 100));
     uiZoom = next;
     zoomSpring.setTarget(next);
     store.set(K_ZOOM, String(next));
-    if (hud) {
-      showZoomHud = true;
-      if (zoomHudTimer !== null) window.clearTimeout(zoomHudTimer);
-      zoomHudTimer = window.setTimeout(() => (showZoomHud = false), 950);
+    if (hud) showHud(`${Math.round(next * 100)}%`, 950);
+  }
+
+  async function setModeWithHud(mode: ExecutionMode) {
+    await applyConfig({ execution_mode: mode });
+    showHud(mode === 'plan' ? i18n.t.modePlan : mode === 'auto' ? i18n.t.modeAuto : i18n.t.modeDefault);
+  }
+
+  function cycleExecutionMode() {
+    const next: ExecutionMode = currentMode === 'default' ? 'plan' : currentMode === 'plan' ? 'auto' : 'default';
+    void setModeWithHud(next);
+  }
+
+  async function copyLastReply() {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].role === 'assistant' && items[i].text.trim()) {
+        try {
+          await navigator.clipboard.writeText(items[i].text);
+          showHud(i18n.t.hudCopied);
+        } catch {
+          // ignore clipboard denial
+        }
+        return;
+      }
     }
+  }
+
+  async function exportConversationMarkdown() {
+    if (!items.length) return;
+    const title = activeTask?.title || folderName(currentDir) || i18n.t.newTask;
+    const parts: string[] = [`# ${title}`];
+    for (const m of items) {
+      if (m.role === 'user') parts.push(`## User\n\n${m.text}`);
+      else if (m.role === 'assistant' && m.text.trim()) parts.push(`## Assistant\n\n${m.text}`);
+    }
+    try {
+      await navigator.clipboard.writeText(parts.join('\n\n'));
+      showHud(i18n.t.hudExported);
+    } catch {
+      // ignore clipboard denial
+    }
+  }
+
+  async function stopWithHud() {
+    await handleStop();
+    showHud(i18n.t.hudStopped);
+  }
+
+  function stepTask(delta: -1 | 1) {
+    if (!sortedTasks.length) return;
+    const idx = sortedTasks.findIndex((t) => t.task_id === activeTaskId);
+    const nextIdx = idx < 0 ? 0 : (idx + delta + sortedTasks.length) % sortedTasks.length;
+    void selectTask(sortedTasks[nextIdx].task_id);
   }
 
   const adjustZoom = (d: number) => setZoomTarget(Math.round((uiZoom + d) * 20) / 20, true);
@@ -300,26 +388,6 @@
     systemPrefersDark = colorSchemeMedia.matches;
     colorSchemeMedia.addEventListener('change', onColorSchemeChange);
 
-    try {
-      const savedAp = store.get(K_APPEARANCE);
-      if (savedAp) {
-        const parsed = JSON.parse(savedAp) as Partial<AppearanceState>;
-        appearance = {
-          mode: parsed.mode === 'light' || parsed.mode === 'dark' || parsed.mode === 'system' ? parsed.mode : 'system',
-          preset: parsed.preset === 'cursor' || parsed.preset === 'codex' || parsed.preset === 'antigravity' ? parsed.preset : 'cursor',
-          accent: parsed.accent === 'default' || parsed.accent === 'orange' || parsed.accent === 'graphite' || parsed.accent === 'emerald' || parsed.accent === 'indigo' ? parsed.accent : 'default',
-          contrast: parsed.contrast === 'strong' ? 'strong' : 'default',
-        };
-      } else {
-        const legacy = store.get(K_THEME);
-        if (legacy === 'light' || legacy === 'dark') appearance = { ...appearance, mode: legacy };
-      }
-    } catch {
-      // ignore corrupt appearance cache
-    }
-    sidebarCollapsed = store.get(K_SIDEBAR) === '1';
-    const c = store.get(K_CLI) as CliType | null;
-    if (c === 'codex' || c === 'claude' || c === 'agy') selectedCli = c;
     const z = Number(store.get(K_ZOOM));
     if (z >= 0.85 && z <= 1.25) {
       uiZoom = committedZoom = visualZoom = z;
@@ -816,12 +884,27 @@
       } else if (showPalette) {
         e.preventDefault();
         showPalette = false;
+      } else if (messageListRef?.isFindOpen()) {
+        e.preventDefault();
+        messageListRef.closeFind();
       } else closeMenus();
       return;
     }
     if (!(e.metaKey || e.ctrlKey)) return;
     const k = e.key.toLowerCase();
-    if (k === 'f' && !e.shiftKey && activeTask) {
+    if (k === '.' && !e.shiftKey && activeTask?.status === 'running') {
+      e.preventDefault();
+      void stopWithHud();
+    } else if (k === 'c' && e.shiftKey && activeTask) {
+      e.preventDefault();
+      void copyLastReply();
+    } else if (e.key === '[' && !e.shiftKey) {
+      e.preventDefault();
+      stepTask(-1);
+    } else if (e.key === ']' && !e.shiftKey) {
+      e.preventDefault();
+      stepTask(1);
+    } else if (k === 'f' && !e.shiftKey && activeTask) {
       e.preventDefault();
       messageListRef?.openFind();
     } else if (k === ',' && !e.shiftKey) {
@@ -859,7 +942,7 @@
 </script>
 
 <div class="stage-root">
-  <div class="shell {showPalette || showAppearance ? 'is-recessed' : ''}" style={Math.abs(zoomScaleRatio - 1) > 0.0005 ? `transform: scale(${zoomScaleRatio.toFixed(4)});` : ''}>
+  <div class="shell" style={Math.abs(zoomScaleRatio - 1) > 0.0005 ? `transform: scale(${zoomScaleRatio.toFixed(4)});` : ''}>
     <Sidebar
       collapsed={sidebarCollapsed}
       {clis}
@@ -893,7 +976,25 @@
       onRenameTask={handleRename}
     />
 
-    <main class="main-pane">
+    <main
+      class="main-pane"
+      ondragenter={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) dragDepth += 1;
+      }}
+      ondragover={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+      }}
+      ondragleave={() => {
+        dragDepth = Math.max(0, dragDepth - 1);
+      }}
+      ondrop={(e) => {
+        dragDepth = 0;
+        if (e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          void saveFiles(e.dataTransfer.files, i18n.t.errSaveAttach);
+        }
+      }}
+    >
       <div class="top-fade" aria-hidden="true"></div>
 
       <header class="main-chrome {sidebarCollapsed ? 'with-lights' : ''}" data-tauri-drag-region>
@@ -940,8 +1041,8 @@
             </GlassSurface>
 
             {#if showMoreMenu}
-              <div class="more-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -6, duration: 210 }}>
-                <GlassSurface class="more-menu" shadow="float" role="menu" tabindex={-1} onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}>
+              <div class="more-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -6, duration: 180 }}>
+                <GlassSurface variant="menu" class="more-menu" shadow="float" role="menu" tabindex={-1} onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}>
                   <button class="more-item" disabled={!currentDir} onclick={() => { showMoreMenu = false; if (currentDir) openLocal(currentDir); }}>
                     <span>{i18n.t.openInFinder}</span>
                   </button>
@@ -951,6 +1052,16 @@
                   <button class="more-item" onclick={() => { showMoreMenu = false; showPalette = true; paletteQuery = ''; }}>
                     <span>{i18n.t.commandPalette}</span><span class="mono more-kbd">⌘K</span>
                   </button>
+                  {#if activeTask}
+                    <button class="more-item" onclick={() => { showMoreMenu = false; messageListRef?.openFind(); }}>
+                      <span>{i18n.t.findInChat}</span><span class="mono more-kbd">⌘F</span>
+                    </button>
+                  {/if}
+                  {#if items.length > 0}
+                    <button class="more-item" onclick={() => { showMoreMenu = false; void exportConversationMarkdown(); }}>
+                      <span>{i18n.t.exportMarkdown}</span>
+                    </button>
+                  {/if}
                   <div class="menu-sep"></div>
                   <button class="more-item" onclick={() => { showMoreMenu = false; adjustZoom(0.05); }}>
                     <span>{i18n.t.zoomIn}</span><span class="mono more-kbd">⌘+</span>
@@ -1083,6 +1194,8 @@
           onAttachFiles={(files) => saveFiles(files, i18n.t.errSaveAttach)}
           onPasteFiles={(files) => saveFiles(files, i18n.t.errPasteAttach)}
           onPreviewImage={(p) => (lightboxPath = p)}
+          onCycleMode={cycleExecutionMode}
+          isDragOver={dragDepth > 0}
         />
 
         {#if !activeTask}
@@ -1101,9 +1214,9 @@
     </main>
   </div>
 
-  {#if showZoomHud}
-    <div class="zoom-hud-wrap" transition:macosPop={{ y: 8, scale: 0.88, duration: 200 }}>
-      <GlassSurface variant="pill" shadow="float" class="zoom-hud mono">{Math.round(uiZoom * 100)}%</GlassSurface>
+  {#if hudText}
+    <div class="zoom-hud-wrap" transition:macosPop={{ y: 8, scale: 0.9, duration: 180 }}>
+      <GlassSurface variant="menu" shadow="float" class="zoom-hud mono">{hudText}</GlassSurface>
     </div>
   {/if}
 
@@ -1140,37 +1253,37 @@
 
 <style>
   .stage-root { position: relative; height: 100%; width: 100%; overflow: hidden; background: var(--bg-canvas); }
-  .shell { display: flex; height: 100%; width: 100%; background: var(--bg-canvas); transform-origin: center center; transition: transform 300ms var(--ease-spring-smooth), border-radius 300ms var(--ease-spring-smooth); }
-  .shell.is-recessed { transform: scale(0.991); border-radius: 10px; }
-  .main-pane { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-canvas); background-image: var(--canvas-ambient); }
-  .top-fade, .bottom-fade { position: absolute; left: 0; right: 0; pointer-events: none; z-index: 15; }
-  .top-fade { top: 0; height: 62px; background: var(--canvas-fade-top); }
-  .bottom-fade { bottom: 0; height: 118px; background: var(--canvas-fade-bottom); }
-  .main-chrome { position: absolute; top: 0; left: 0; right: 0; height: var(--chrome-height); padding: 0 16px 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; z-index: 25; user-select: none; transition: padding-left 340ms var(--ease-spring-smooth); }
+  .shell { display: flex; height: 100%; width: 100%; background: var(--bg-canvas); transform-origin: center center; }
+  .main-pane { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-canvas); }
+  .top-fade, .bottom-fade { position: absolute; left: 0; right: 0; pointer-events: none; z-index: var(--z-fade); }
+  .top-fade { top: 0; height: 44px; background: var(--canvas-fade-top); }
+  .bottom-fade { bottom: 0; height: 84px; background: var(--canvas-fade-bottom); }
+  .main-chrome { position: absolute; top: 0; left: 0; right: 0; height: var(--chrome-height); padding: 0 16px 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; z-index: var(--z-chrome); user-select: none; transition: padding-left 340ms var(--ease-spring-smooth); }
   .main-chrome.with-lights { padding-left: 86px; }
   .main-chrome-left { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
   .main-chrome-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
   .collapsed-title { display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; min-width: 0; max-width: min(380px, 100%); padding-left: 4px; }
   .tab-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); white-space: nowrap; }
+  .menu-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 10px 4px; font-size: var(--fs-code); line-height: var(--lh-code); font-variant-numeric: tabular-nums; color: var(--text-faint); white-space: nowrap; }
   .main-chrome :global(.glass-icon-btn) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
   .main-chrome :global(.glass-icon-btn:hover), .main-chrome :global(.glass-icon-btn.is-on) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-pill) { height: 28px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-secondary); gap: 5px; }
   .main-chrome :global(.glass-top-pill:hover) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-preview) { color: var(--green); }
   .more-wrap { position: relative; }
-  .more-menu-wrap { position: absolute; right: 0; top: 38px; z-index: 45; }
-  .more-menu-wrap :global(.more-menu) { min-width: 210px; padding: 5px; border-radius: 14px; display: flex; flex-direction: column; gap: 1px; }
-  .menu-sep { height: 1px; background: var(--border); margin: 4px 7px; }
-  .more-item { width: 100%; padding: 6px 10px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; }
+  .more-menu-wrap { position: absolute; right: 0; top: 38px; z-index: var(--z-popover); }
+  .more-menu-wrap :global(.more-menu) { min-width: 216px; padding: 4px; border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 1px; }
+  .menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+  .more-item { width: 100%; padding: 6px 10px; border-radius: var(--radius-md); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-primary); text-align: left; }
   .more-item:hover:not(:disabled) { background: var(--bg-surface-hover); }
-  .more-kbd { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
-  .error-strip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); width: min(680px, calc(100% - 48px)); padding: 9px 14px; border-radius: 12px; background: var(--bg-error); border: 1px solid var(--red-border); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-  .error-close { color: var(--red); width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
+  .more-kbd { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); }
+  .error-strip { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); width: min(680px, calc(100% - 48px)); padding: 9px 14px; border-radius: var(--radius-lg); background: var(--bg-error-solid); border: 1px solid var(--red-border); box-shadow: var(--shadow-popover); color: var(--red); font-size: var(--fs-ui); line-height: var(--lh-ui); display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: var(--z-floating); }
+  .error-close { color: var(--red); width: 22px; height: 22px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; justify-content: center; }
+  .error-close:hover { background: var(--bg-error); }
   .canvas-body, .canvas-layer { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
   .draft-stage { align-items: center; justify-content: safe center; gap: 16px; padding: var(--chrome-height) 28px; overflow-y: auto; }
-  .draft-title { max-width: 100%; margin: 0; text-align: center; font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 500; color: var(--text-primary); }
-  .draft-project { position: relative; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border-radius: 4px; cursor: pointer; }
+  .draft-title { max-width: 100%; margin: 0; text-align: center; font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 500; letter-spacing: -0.022em; color: var(--text-primary); }
+  .draft-project { position: relative; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border-radius: var(--radius-md); cursor: pointer; }
   .draft-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .draft-title .draft-project { display: inline-block; vertical-align: bottom; text-decoration: underline dotted var(--text-faint); text-underline-offset: 4px; overflow-wrap: anywhere; }
   .draft-title .draft-project span { white-space: normal; }
@@ -1179,13 +1292,14 @@
   .draft-project:focus-within { outline: 2px solid var(--border-focus); outline-offset: 2px; }
   .draft-actions, .draft-prompts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
   .draft-actions { max-width: var(--stream-max-width); color: var(--text-muted); font-size: var(--fs-ui); line-height: var(--lh-ui); }
-  .draft-actions .draft-project, .draft-chip { padding: 4px 8px; }
-  .draft-chip { border-radius: 8px; color: var(--text-secondary); }
-  .draft-chip:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .draft-actions .draft-project, .draft-chip { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-surface); }
+  .draft-actions .draft-project:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); color: var(--text-primary); }
+  .draft-chip { color: var(--text-secondary); }
+  .draft-chip:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); color: var(--text-primary); }
   .draft-prompts.has-text { visibility: hidden; }
-  .zoom-hud-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 120; pointer-events: none; }
+  .zoom-hud-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: var(--z-hud); pointer-events: none; }
   .zoom-hud-wrap :global(.zoom-hud) { padding: 6px 14px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-primary); }
   @media (prefers-reduced-motion: reduce) {
-    .shell, .main-chrome { transition: none; }
+    .main-chrome { transition: none; }
   }
 </style>

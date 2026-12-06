@@ -55,46 +55,30 @@ void main() {
   ) + 1e-5);
 
   float aa = smoothstep(0.6, -0.6, d);
-  float edge = exp(d * 0.62);           // sharp outer Fresnel rim (1..3px)
-  float bevel = exp(d * 0.16) * 0.34;   // soft inner optical bevel band
+  float edge = exp(d * 0.78);           // razor-thin outer Fresnel rim (1px)
+  float bevel = exp(d * 0.24) * 0.16;   // subtle optical inner edge
 
-  // Studio skylight from top-left + subtle bottom bounce
-  vec2 skyDir = normalize(vec2(-0.42, -0.91));
-  float skyRim = pow(max(dot(grad, skyDir), 0.0), 1.45);
-  float bounceRim = pow(max(dot(grad, vec2(0.35, 0.94)), 0.0), 2.2) * 0.28;
+  // Studio skylight from top-left + restrained bottom bounce
+  vec2 skyDir = normalize(vec2(-0.35, -0.94));
+  float skyRim = pow(max(dot(grad, skyDir), 0.0), 1.65);
+  float bounceRim = pow(max(dot(grad, vec2(0.3, 0.95)), 0.0), 2.4) * 0.1;
 
   // Pointer-tracked directional specular caustic along glass edge
   vec2 toPtr = u_pointer - p;
   float ptrDist = length(toPtr);
-  float ptrFalloff = exp(-ptrDist / max(min(u_size.x, u_size.y) * 0.95, 56.0));
+  float ptrFalloff = exp(-ptrDist / max(min(u_size.x, u_size.y) * 0.9, 56.0));
   vec2 ptrDir = toPtr / max(ptrDist, 1.0);
-  float ptrSpec = (0.35 + 0.65 * max(dot(grad, ptrDir), 0.0)) * ptrFalloff * (u_hover + u_press * 0.6);
+  float ptrSpec = (0.25 + 0.75 * max(dot(grad, ptrDir), 0.0)) * ptrFalloff * (u_hover + u_press * 0.5);
 
-  // Subtle top studio inner sheen
-  float topSheen = smoothstep(0.55, -0.5, v_uv.y - 0.5) * (0.055 + 0.03 * u_hover);
+  // Subtle top studio sheen
+  float topSheen = smoothstep(0.55, -0.5, v_uv.y - 0.5) * (0.028 + 0.018 * u_hover);
 
-  // Micro chromatic edge dispersion (restrained neutral glass clarity)
-  float disp = edge * (0.06 + 0.09 * ptrSpec) * (1.0 - u_tinted * 0.6);
-  vec3 tintShift = vec3(
-    1.0 + disp * grad.x * 0.45,
-    1.0 + disp * 0.12,
-    1.0 - disp * grad.x * 0.45
-  );
+  float rimStrength = mix(0.38, 0.1, u_dark) * (1.0 - u_tinted * 0.55);
+  float rim = edge * (0.22 + skyRim * 0.78 + bounceRim + ptrSpec * 0.65) * rimStrength;
+  float innerGlow = (bevel * (0.24 + skyRim * 0.4 + ptrSpec * 0.35) + topSheen) * mix(0.22, 0.06, u_dark);
 
-  float rimStrength = mix(0.72, 0.22, u_dark) * (1.0 - u_tinted * 0.45);
-  float rim = edge * (0.32 + skyRim * 0.95 + bounceRim + ptrSpec * 1.15) * rimStrength;
-  float innerGlow = (bevel * (0.35 + skyRim * 0.55 + ptrSpec * 0.6) + topSheen) * mix(0.38, 0.14, u_dark);
-
-  // Crisp hairline dark outer edge in light mode for architectural definition
-  float outerLine = smoothstep(-1.2, -0.1, d) * smoothstep(0.5, -0.2, d);
-  float alpha = clamp((rim + innerGlow) * aa, 0.0, 0.92);
-  vec3 col = tintShift * (1.0 + u_press * 0.08);
-
-  if (u_dark < 0.5 && u_tinted < 0.5) {
-    float lineA = outerLine * 0.065;
-    col = mix(col, vec3(0.0), lineA / max(alpha + lineA, 1e-4));
-    alpha = clamp(alpha + lineA * (1.0 - alpha), 0.0, 0.94);
-  }
+  float alpha = clamp((rim + innerGlow) * aa, 0.0, 0.75);
+  vec3 col = vec3(1.0 + u_press * 0.05);
 
   fragColor = vec4(col * alpha, alpha);
 }`;

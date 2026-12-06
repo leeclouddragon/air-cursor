@@ -64,6 +64,14 @@
   let showAllProjects = $state(false);
   let renamingId = $state<string | null>(null);
   let renameDraft = $state('');
+  let scrollEl: HTMLDivElement | undefined = $state();
+
+  $effect(() => {
+    void activeTaskId;
+    window.requestAnimationFrame(() => {
+      scrollEl?.querySelector<HTMLElement>('.session-row.active')?.scrollIntoView({ block: 'nearest' });
+    });
+  });
 
   const codexQuotaPct = $derived(
     usage?.providers.find((p) => p.cli_type === 'codex')?.quota?.used_percent ?? null
@@ -119,6 +127,13 @@
     if (next) onRenameTask(id, next);
   }
 
+  function focusSelect(node: HTMLInputElement) {
+    window.requestAnimationFrame(() => {
+      node.focus();
+      node.select();
+    });
+  }
+
   const dotClass = (t: TaskSummary) =>
     t.status === 'running'
       ? 'running'
@@ -153,6 +168,7 @@
 
     {#if renamingId === task.task_id}
       <input
+        use:focusSelect
         class="row-rename"
         type="text"
         bind:value={renameDraft}
@@ -218,8 +234,9 @@
         </button>
 
         {#if showAgentFilter}
-          <div class="filter-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -4, duration: 180 }}>
+          <div class="filter-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -4, duration: 170 }}>
             <GlassSurface
+              variant="menu"
               class="filter-menu"
               shadow="float"
               role="menu"
@@ -259,14 +276,14 @@
     </header>
 
     <div class="sidebar-top-controls">
-      <button class="nav-row {!activeTask && !draftDir.trim() ? 'is-active-draft' : ''}" onclick={() => onStartDraft('', agentFilter ?? undefined)}>
+      <button class="nav-row" onclick={() => onStartDraft('', agentFilter ?? undefined)}>
         <Icon name="plus" size={16} class="nav-ico" />
         <span>{i18n.t.newTask}</span>
         <span class="nav-kbd mono">⌘N</span>
       </button>
     </div>
 
-    <div class="sidebar-scroll">
+    <div class="sidebar-scroll" bind:this={scrollEl}>
       {#if projectGroups.length > 0}
         <section class="side-section">
           <div class="section-head">
@@ -427,8 +444,6 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    -webkit-backdrop-filter: blur(22px) saturate(150%);
-    backdrop-filter: blur(22px) saturate(150%);
   }
   .sidebar-chrome {
     height: 34px;
@@ -452,11 +467,11 @@
   .chrome-btn:hover, .chrome-btn.is-on { background: var(--bg-surface-hover); color: var(--text-primary); }
 
   .filter-wrap { position: relative; flex-shrink: 0; }
-  .filter-menu-wrap { position: absolute; right: 0; top: 32px; z-index: 45; }
+  .filter-menu-wrap { position: absolute; right: 0; top: 32px; z-index: var(--z-popover); }
   .filter-menu-wrap :global(.filter-menu) {
-    min-width: 162px;
-    padding: 5px;
-    border-radius: 12px;
+    min-width: 164px;
+    padding: 4px;
+    border-radius: var(--radius-lg);
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -464,7 +479,7 @@
   .filter-item {
     width: 100%;
     padding: 6px 9px;
-    border-radius: 7px;
+    border-radius: var(--radius-md);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -501,13 +516,13 @@
   .nav-row:hover { background: var(--bg-surface-hover); }
   .nav-row :global(.nav-ico) { color: var(--text-secondary); }
   .nav-row:hover :global(.nav-ico) { color: var(--text-primary); }
-  .nav-row.is-active-draft { background: var(--bg-surface-active); box-shadow: var(--shadow-soft); }
   .nav-kbd { margin-left: auto; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); }
 
   .sidebar-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 8px 10px 26px;
     display: flex;
     flex-direction: column;
@@ -602,6 +617,7 @@
     border-radius: 50%;
     border: 1.5px solid var(--bg-sidebar);
   }
+  .session-row.active .ico-pip { border-color: var(--bg-canvas); }
   .pip-running { background: var(--dot-running); animation: soft-pulse 1.5s ease-in-out infinite; }
   .pip-waiting { background: var(--dot-waiting); }
   .pip-error { background: var(--dot-error); }
@@ -633,6 +649,7 @@
   .row-meta, .row-time-static {
     font-size: var(--fs-code);
     line-height: var(--lh-code);
+    font-variant-numeric: tabular-nums;
     color: var(--text-faint);
     white-space: nowrap;
   }
@@ -665,8 +682,8 @@
     line-height: var(--lh-code);
     color: var(--text-muted);
   }
-  /* Align "Show more" label with the 33px Project/Session text rail (23px margin + 10px padding). */
-  .more-toggle.is-nested { margin-left: 23px; }
+  /* Align "Show more" label with the 34px Project/Session text rail (10px pad + 16px icon + 8px gap = 34px; 24px margin + 10px pad = 34px). */
+  .more-toggle.is-nested { margin-left: 24px; }
   .more-toggle:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
 
   .empty-hint {

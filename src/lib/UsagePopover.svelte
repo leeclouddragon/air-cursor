@@ -63,8 +63,9 @@
   }
 </script>
 
-<div class="usage-pop-wrap" transition:macosPopover={{ origin: 'bottom left', y: 6, duration: 190 }}>
+<div class="usage-pop-wrap" transition:macosPopover={{ origin: 'bottom left', y: 6, duration: 170 }}>
   <GlassSurface
+    variant="menu"
     class="usage-pop"
     shadow="float"
     role="dialog"
@@ -175,11 +176,11 @@
     left: 16px;
     bottom: 58px;
     width: 304px;
-    z-index: 95;
+    z-index: var(--z-popover);
   }
   .usage-pop-wrap :global(.usage-pop) {
-    border-radius: 15px;
-    padding: 13px 15px;
+    border-radius: 14px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -276,7 +277,7 @@
   }
   .usage-track {
     width: 100%;
-    height: 4px;
+    height: 5px;
     border-radius: 999px;
     background: var(--bg-surface-hover);
     overflow: hidden;

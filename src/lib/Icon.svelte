@@ -7,6 +7,7 @@
     | 'compose'
     | 'chevron-right'
     | 'chevron-left'
+    | 'chevron-up'
     | 'chevron-down'
     | 'plus'
     | 'close'
@@ -34,7 +35,8 @@
     | 'list-check'
     | 'circle'
     | 'quote'
-    | 'image';
+    | 'image'
+    | 'alert';
 
   interface Props {
     name: IconName;
@@ -67,6 +69,8 @@
     <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
   {:else if name === 'chevron-left'}
     <path d="M10 4L6 8l4 4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'chevron-up'}
+    <path d="M4 10l4-4 4 4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
   {:else if name === 'chevron-down'}
     <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
   {:else if name === 'plus'}
@@ -133,6 +137,10 @@
     <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" stroke="currentColor" stroke-width="1.35" />
     <circle cx="5.6" cy="6.2" r="1.1" stroke="currentColor" stroke-width="1.35" />
     <path d="M2.8 11.4l3-2.8 2.2 2 2.3-2.4 2.9 3.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  {:else if name === 'alert'}
+    <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.35" />
+    <path d="M8 5.2v3.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+    <circle cx="8" cy="10.8" r="0.7" fill="currentColor" />
   {/if}
 </svg>
 
