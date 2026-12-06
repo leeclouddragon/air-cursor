@@ -17,11 +17,13 @@
   let { path, onClose, onOpenLocalPath }: Props = $props();
   let src = $state<string | null>(null);
   let failed = $state(false);
+  let zoomed = $state(false);
 
   $effect(() => {
     const current = path;
     src = null;
     failed = false;
+    zoomed = false;
     void loadImageDataUrl(current).then((dataUrl) => {
       if (path !== current) return;
       if (dataUrl) src = dataUrl;
@@ -51,7 +53,7 @@
     transition:macosSheet={{ duration: 220 }}
     onclick={(e) => e.stopPropagation()}
   >
-    <GlassSurface class="lightbox-card" shadow="float">
+    <GlassSurface variant="menu" class="lightbox-card" shadow="float">
       <div class="lightbox-head">
         <span class="lightbox-name mono" title={path}>{folderName(path)}</span>
         <div class="lightbox-actions">
@@ -68,14 +70,16 @@
       </div>
       <div class="lightbox-stage">
         {#if src}
-          <img class="lightbox-img" {src} alt={folderName(path)} />
+          <button type="button" class="lightbox-img-wrap {zoomed ? 'is-zoomed' : ''}" onclick={() => (zoomed = !zoomed)}>
+            <img class="lightbox-img" {src} alt={folderName(path)} />
+          </button>
         {:else if failed}
           <div class="lightbox-fallback">
             <Icon name="image" size={16} />
             <span class="mono">{path}</span>
           </div>
         {:else}
-          <div class="lightbox-loading">…</div>
+          <div class="lightbox-loading">{i18n.t.loadingPreview}</div>
         {/if}
       </div>
     </GlassSurface>
@@ -86,10 +90,10 @@
   .lightbox-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 90;
+    z-index: var(--z-lightbox);
     background: var(--scrim);
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -101,7 +105,7 @@
     display: flex;
   }
   .lightbox-shell :global(.lightbox-card) {
-    border-radius: 16px;
+    border-radius: var(--radius-xl);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -161,11 +165,22 @@
   }
   .lightbox-stage {
     padding: 16px;
+    background: var(--bg-code);
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: auto;
+    overscroll-behavior: contain;
     min-height: 200px;
+  }
+  .lightbox-img-wrap {
+    padding: 0;
+    display: inline-flex;
+    cursor: zoom-in;
+    border-radius: var(--radius-md);
+  }
+  .lightbox-img-wrap.is-zoomed {
+    cursor: zoom-out;
   }
   .lightbox-img {
     max-width: 100%;
@@ -173,6 +188,11 @@
     object-fit: contain;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
+    display: block;
+  }
+  .lightbox-img-wrap.is-zoomed .lightbox-img {
+    max-width: none;
+    max-height: none;
   }
   .lightbox-fallback,
   .lightbox-loading {

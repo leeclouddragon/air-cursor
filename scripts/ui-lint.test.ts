@@ -9,9 +9,16 @@ import {
   lintConversationToolIcons,
   lintConversationTraceDiscipline,
   lintCssTokensFile,
+  lintEditorialPolish,
   lintI18nFile,
+  lintNoEllipsisClutter,
+  lintNoGlobalButtonScale,
+  lintNoScrollOnGlassSurface,
+  lintPopoverCraftDiscipline,
   lintSidebarTitleAlignment,
+  lintSingleActiveMenuItem,
   lintSvelteFile,
+  lintZIndexHierarchy,
   runUiLint,
 } from './ui-lint';
 
@@ -239,7 +246,90 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(issues.some((i) => i.file === 'public/icon.svg')).toBe(true);
   });
 
-  test('current AirCursor workspace passes all 21 design-system rules with 0 issues', () => {
+  test('forbids overflow scrolling directly on <GlassSurface> (Rule 22)', () => {
+    const badGlassScroll = `
+<GlassSurface class="slash-menu" shadow="float"><div>item</div></GlassSurface>
+<style>
+  .slash-wrap :global(.slash-menu) { max-height: 260px; overflow-y: auto; }
+</style>`;
+    const issues = lintNoScrollOnGlassSurface('src/lib/Composer.svelte', badGlassScroll);
+    expect(issues.length).toBe(1);
+    expect(issues[0].rule).toBe('surface/no-scroll-on-glass-surface');
+  });
+
+  test('forbids dual hover+active highlights and enforces listbox pointer/scroll sync (Rule 23)', () => {
+    const badMenu = `
+<div role="listbox"><button role="option" class="slash-item active">/new</button></div>
+<style>
+  .slash-item:hover, .slash-item.active { background: var(--bg-surface-hover); }
+</style>`;
+    const issues = lintSingleActiveMenuItem('src/lib/Composer.svelte', badMenu);
+    expect(issues.every((i) => i.rule === 'interaction/single-active-menu-item')).toBe(true);
+    expect(issues.length).toBe(3);
+  });
+
+  test('enforces canonical --z-* ladder and bans ad-hoc hardcoded overlay z-index (Rule 24)', () => {
+    const invertedCss = `:root { --z-fade: 10; --z-jump: 25; --z-chrome: 20; --z-composer: 22; }`;
+    const badComp = [{ file: 'src/lib/UsagePopover.svelte', content: '<style>.usage-pop-wrap { z-index: 95; }</style>' }];
+    const issues = lintZIndexHierarchy(invertedCss, badComp);
+    expect(issues.every((i) => i.rule === 'layout/z-index-layer-hierarchy')).toBe(true);
+    expect(issues.some((i) => i.message.includes('inversion'))).toBe(true);
+    expect(issues.some((i) => i.message.includes('z-index: 95'))).toBe(true);
+  });
+
+  test('enforces opaque-elevated popovers, overscroll containment, integer radii & clean dividers (Rule 25)', () => {
+    const badCss = `:root { --glass-popover-bg: rgba(28, 28, 30, 0.88); }`;
+    const badComp = [
+      {
+        file: 'src/lib/Composer.svelte',
+        content: `
+<GlassSurface class="slash-menu" shadow="float"><div class="menu-scroll"></div></GlassSurface>
+<style>
+  .menu-scroll { overflow-y: auto; border-radius: 5.5px; }
+  .cfg-back { border-radius: 8px; border-bottom: 1px solid var(--border); }
+</style>`,
+      },
+    ];
+    const issues = lintPopoverCraftDiscipline(badCss, badComp);
+    expect(issues.every((i) => i.rule === 'surface/popover-craft-discipline')).toBe(true);
+    expect(issues.length).toBe(5);
+  });
+
+  test('forbids trailing ellipsis clutter in i18n copy and bare … placeholders in markup (Rule 26)', () => {
+    const badCopy = `export const en = { workingHint: 'Working…', thinkingActive: 'Thinking...', ok: 'Ready' };`;
+    const badMarkup = [{ file: 'src/lib/ImageLightbox.svelte', content: `<div class="loading">…</div>` }];
+    const issues = lintNoEllipsisClutter('src/lib/i18n.svelte.ts', badCopy, badMarkup);
+    expect(issues.every((i) => i.rule === 'copy/no-trailing-ellipsis-clutter')).toBe(true);
+    expect(issues.length).toBe(3);
+  });
+
+  test('forbids global button:active wobble and hover scale-up bloat (Rule 27)', () => {
+    const badAppCss = `button:not(.lg-surface):active { transform: scale(0.965); }`;
+    const badGlass = `<style>.lg-act:hover:not(:disabled) { transform: scale(1.022); }</style>`;
+    const issues = lintNoGlobalButtonScale(badAppCss, badGlass);
+    expect(issues.every((i) => i.rule === 'interaction/no-global-button-scale')).toBe(true);
+    expect(issues.length).toBe(2);
+  });
+
+  test('enforces editorial polish: un-underlined H1, vertical find chevrons, tabular-nums & var(--scrim) (Rule 28)', () => {
+    const issues = lintEditorialPolish({
+      markdown: `<style>.md-h1 { border-bottom: 1px solid var(--border); }</style>`,
+      messageList: `
+<GlassSurface class="find-bar"><Icon name="chevron-left" size={12} /><Icon name="chevron-right" size={12} /></GlassSurface>
+<style>
+  .row-wrap.is-find-hit { margin: 0 -10px; }
+  .find-count { color: var(--text-muted); }
+  .steps-ratio { color: var(--text-faint); }
+</style>`,
+      sidebar: `<style>.sidebar { backdrop-filter: blur(22px); } .row-meta { color: var(--text-faint); }</style>`,
+      app: `<div class="shell is-recessed"></div>`,
+      modals: [{ file: 'src/lib/AppearanceModal.svelte', content: `<style>.ap-backdrop { background: rgba(0, 0, 0, 0.24); }</style>` }],
+    });
+    expect(issues.every((i) => i.rule === 'typography/editorial-polish-discipline')).toBe(true);
+    expect(issues.length).toBe(9);
+  });
+
+  test('current AirCursor workspace passes all 28 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });

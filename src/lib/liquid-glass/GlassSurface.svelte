@@ -6,7 +6,7 @@
 
   interface Props {
     as?: 'div' | 'button';
-    variant?: 'card' | 'pill' | 'orb' | 'tinted';
+    variant?: 'card' | 'menu' | 'pill' | 'orb' | 'tinted';
     shadow?: 'card' | 'float' | 'subtle' | 'none';
     interactive?: boolean;
     disabled?: boolean;
@@ -40,13 +40,14 @@
     onkeydown,
   }: Props = $props();
 
+  const useRim = $derived(variant !== 'menu');
   let hostEl: HTMLElement | undefined = $state();
   let canvasEl: HTMLCanvasElement | undefined = $state();
 
   $effect(() => {
     const host = hostEl;
     const canvas = canvasEl;
-    if (!host || !canvas) return;
+    if (!useRim || !host || !canvas) return;
 
     const renderer = getGlassRenderer();
     const target: GlassTarget = {
@@ -121,7 +122,7 @@
     {onmousedown}
     {onkeydown}
   >
-    <canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>
+    {#if useRim}<canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>{/if}
     {@render children?.()}
   </button>
 {:else}
@@ -137,7 +138,7 @@
     {onmousedown}
     {onkeydown}
   >
-    <canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>
+    {#if useRim}<canvas bind:this={canvasEl} class="lg-rim" aria-hidden="true"></canvas>{/if}
     {@render children?.()}
   </div>
 {/if}
@@ -146,19 +147,17 @@
   .lg-surface {
     position: relative;
     isolation: isolate;
-    border: 1px solid var(--glass-fallback-border);
-    -webkit-backdrop-filter: blur(20px) saturate(165%);
-    backdrop-filter: blur(20px) saturate(165%);
+    border: 1px solid var(--border-strong);
   }
 
   .lg-card {
-    background: var(--glass-fallback-bg);
+    background: var(--bg-composer);
   }
 
-  .lg-card.lg-sh-float {
-    background: var(--glass-popover-bg);
-    -webkit-backdrop-filter: blur(26px) saturate(175%);
-    backdrop-filter: blur(26px) saturate(175%);
+  .lg-menu {
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-popover);
+    overflow: hidden;
   }
 
   .lg-pill,
@@ -167,6 +166,9 @@
     align-items: center;
     justify-content: center;
     background: var(--glass-btn-bg);
+    border-color: var(--glass-fallback-border);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    backdrop-filter: blur(18px) saturate(150%);
     user-select: none;
     white-space: nowrap;
   }
@@ -176,26 +178,21 @@
     align-items: center;
     justify-content: center;
     border-color: transparent;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
     user-select: none;
     white-space: nowrap;
   }
 
   .lg-act {
     transition:
-      transform 220ms var(--ease-spring-crisp),
+      transform 180ms var(--ease-spring-crisp),
       background-color 140ms ease,
       color 140ms ease,
-      box-shadow 180ms ease;
-  }
-
-  .lg-act:hover:not(:disabled) {
-    transform: scale(1.022);
+      border-color 140ms ease,
+      box-shadow 160ms ease;
   }
 
   .lg-act:active:not(:disabled) {
-    transform: scale(0.965);
+    transform: scale(0.96);
   }
 
   .lg-sh-card {
@@ -203,7 +200,7 @@
   }
 
   .lg-sh-float {
-    box-shadow: var(--glass-shadow-float);
+    box-shadow: var(--shadow-popover);
   }
 
   .lg-sh-subtle {
@@ -228,7 +225,6 @@
     .lg-act {
       transition: none;
     }
-    .lg-act:hover:not(:disabled),
     .lg-act:active:not(:disabled) {
       transform: none;
     }
