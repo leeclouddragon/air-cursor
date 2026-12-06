@@ -2,6 +2,7 @@
   // 模块定位：Cursor 3.33 居中无框画布 × Codex 折叠活动轨虚拟滚动消息流。
   import { onDestroy, onMount, tick } from 'svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
+  import { i18n } from './i18n.svelte';
   import type { ChatItem, ToolActivityCard } from './types';
 
   interface Props {
@@ -297,14 +298,14 @@
       const diffText = await onLoadFileDiff(snapshotId, filePath);
       openDiffs = {
         ...openDiffs,
-        [key]: { loading: false, text: diffText || '（无文本差异）' },
+        [key]: { loading: false, text: diffText || i18n.t.noTextDiff },
       };
     } catch (err) {
       openDiffs = {
         ...openDiffs,
         [key]: {
           loading: false,
-          error: typeof err === 'string' ? err : err instanceof Error ? err.message : '读取差异失败',
+          error: typeof err === 'string' ? err : err instanceof Error ? err.message : i18n.t.failedDiff,
         },
       };
     }
@@ -339,8 +340,7 @@
     if (running) return running.action_label;
     const failed = tools.filter((t) => t.status === 'failed').length;
     if (tools.length === 1) return tools[0].action_label;
-    if (failed > 0) return `执行了 ${tools.length} 个步骤（${failed} 项异常）`;
-    return `已完成 ${tools.length} 个执行步骤`;
+    return i18n.t.stepsRunning(tools.length, failed);
   }
 
   function groupStatus(tools: ToolActivityCard[]): 'running' | 'done' | 'failed' {
@@ -366,7 +366,7 @@
             {#if onOpenLocalPath}
               <button
                 class="hero-sub hero-sub-btn mono"
-                title="在 Finder 中打开项目文件夹"
+                title={i18n.t.openInFinder}
                 onclick={() => onOpenLocalPath?.(projectDir)}
               >
                 {shortPath(projectDir)}
@@ -383,38 +383,28 @@
         </section>
       {:else}
         <div class="older-bar">
-          <button class="btn-older" onclick={onLoadOlder}>加载更早记录</button>
+          <button class="btn-older" onclick={onLoadOlder}>{i18n.t.loadEarlier}</button>
         </div>
       {/if}
 
       {#if items.length === 0}
         <div class="welcome-prose">
-          <p>直接用人话告诉我你想改什么。我可以帮你：</p>
+          <p>{i18n.t.welcomeLead}</p>
           <ul>
-            <li>快速梳理当前项目结构、排查报错并直接修复</li>
-            <li>拖入或粘贴截图（Cmd+V），按视觉要求直接改界面</li>
-            <li>每轮改动自动存档快照，不满意随时一键退回上一版</li>
+            {#each i18n.t.welcomeBullets as bullet}
+              <li>{bullet}</li>
+            {/each}
           </ul>
           {#if onQuickPrompt}
             <div class="quick-links">
-              <button
-                class="quick-link"
-                onclick={() => onQuickPrompt?.('先帮我梳理这个项目的结构，用人话告诉我现在有哪些功能')}
-              >
-                梳理项目结构 ↗
-              </button>
-              <button
-                class="quick-link"
-                onclick={() => onQuickPrompt?.('检查项目有没有报错或跑不起来的地方，顺手修好')}
-              >
-                排查并修复报错 ↗
-              </button>
-              <button
-                class="quick-link"
-                onclick={() => onQuickPrompt?.('帮我启动本地预览，并把可访问链接发给我')}
-              >
-                启动本地预览 ↗
-              </button>
+              {#each i18n.t.welcomeChips as chip}
+                <button
+                  class="quick-link"
+                  onclick={() => onQuickPrompt?.(chip.prompt)}
+                >
+                  {chip.label}
+                </button>
+              {/each}
             </div>
           {/if}
         </div>
@@ -443,14 +433,14 @@
                       class="turn-act-btn"
                       onclick={() => copyMessage(item.id, item.text)}
                     >
-                      {copiedMsgId === item.id ? '✓ 已复制' : '复制'}
+                      {copiedMsgId === item.id ? i18n.t.copied : i18n.t.copy}
                     </button>
                     {#if onQuickPrompt}
                       <button
                         class="turn-act-btn"
                         onclick={() => onQuickPrompt?.(item.text)}
                       >
-                        重用
+                        {i18n.t.reuse}
                       </button>
                     {/if}
                   </div>
@@ -471,7 +461,7 @@
                     >
                       <span class="dot {isRunning && item.id === lastAssistantId && !item.text ? 'dot-running' : 'dot-think'}"></span>
                       <span class="activity-title">
-                        {isRunning && item.id === lastAssistantId && !item.text ? '正在思考…' : '思考过程'}
+                        {isRunning && item.id === lastAssistantId && !item.text ? i18n.t.thinkingActive : i18n.t.thinkingDone}
                       </span>
                       <span class="activity-chevron">{thinkOpen ? '▾' : '▸'}</span>
                     </button>
@@ -507,17 +497,17 @@
                                 <span class="rail-label">{tool.action_label}</span>
                                 {#if tool.tail_lines.length > 0}
                                   <span class="rail-hint mono">
-                                    {expandedTools[tool.tool_id] ? '收起' : `${tool.tail_lines.length} 行`}
+                                    {expandedTools[tool.tool_id] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}
                                   </span>
                                 {/if}
                               </button>
                               {#if tool.log_file_path && onOpenLocalPath}
                                 <button
                                   class="rail-open-log mono"
-                                  title="打开完整磁盘日志"
+                                  title={i18n.t.openFullLog}
                                   onclick={() => onOpenLocalPath?.(tool.log_file_path!)}
                                 >
-                                  日志 ↗
+                                  {i18n.t.logLink}
                                 </button>
                               {/if}
                             </div>
@@ -540,13 +530,13 @@
                     />
                   </div>
                 {:else if isRunning && item.id === lastAssistantId}
-                  <div class="thinking-hint">正在思考与执行…</div>
+                  <div class="thinking-hint">{i18n.t.workingHint}</div>
                 {/if}
 
                 {#if item.approval}
                   <div class="approval-card">
                     <div class="approval-head">
-                      <span class="approval-badge">需要确认</span>
+                      <span class="approval-badge">{i18n.t.approvalBadge}</span>
                       <span class="approval-reason">{item.approval.reason}</span>
                     </div>
                     <code class="approval-cmd mono">{item.approval.command}</code>
@@ -556,18 +546,18 @@
                           class="btn-allow btn-sm"
                           onclick={() => onApprove(item.approval!.approval_id, true)}
                         >
-                          允许执行
+                          {i18n.t.allowBtn}
                         </button>
                         <button
                           class="btn-danger btn-sm"
                           onclick={() => onApprove(item.approval!.approval_id, false)}
                         >
-                          拒绝
+                          {i18n.t.denyBtn}
                         </button>
                       </div>
                     {:else}
                       <div class="approval-resolved mono">
-                        {item.approval.resolved === 'allowed' ? '✓ 已允许执行' : '× 已拒绝'}
+                        {item.approval.resolved === 'allowed' ? i18n.t.approvedMsg : i18n.t.deniedMsg}
                       </div>
                     {/if}
                   </div>
@@ -584,7 +574,7 @@
                       >
                         <span class="dot dot-done"></span>
                         <span class="summary-count">
-                          改动 {item.turn_summary.changed_files.length} 个文件
+                          {i18n.t.modifiedFiles(item.turn_summary.changed_files.length)}
                         </span>
                         {#if item.turn_summary.changed_files.length > 0}
                           <span class="activity-chevron">{filesOpen ? '▾' : '▸'}</span>
@@ -594,7 +584,7 @@
                       <div class="summary-actions">
                         {#if canRollback && onRollback && item.id === lastAssistantId && !isRunning}
                           <button class="btn-subtle btn-sm" onclick={onRollback}>
-                            退回这轮
+                            {i18n.t.rollbackTurn}
                           </button>
                         {/if}
                         {#if item.turn_summary.preview_url}
@@ -602,7 +592,7 @@
                             class="btn-preview btn-sm"
                             onclick={() => onOpenPreview(item.turn_summary!.preview_url!)}
                           >
-                            打开预览 ↗
+                            {i18n.t.openPreview}
                           </button>
                         {/if}
                       </div>
@@ -620,7 +610,7 @@
                           <div class="file-entry">
                             <button
                               class="file-row"
-                              title={item.turn_summary.snapshot_id ? `点击查看 ${file.path} 改动差异` : file.path}
+                              title={item.turn_summary.snapshot_id ? i18n.t.clickDiffTitle(file.path) : file.path}
                               onclick={() =>
                                 toggleFileDiff(
                                   item.id,
@@ -643,7 +633,7 @@
                             </button>
                             {#if diffState}
                               {#if diffState.loading}
-                                <div class="diff-status">加载差异中…</div>
+                                <div class="diff-status">{i18n.t.loadingDiff}</div>
                               {:else if diffState.error}
                                 <div class="diff-status diff-err">{diffState.error}</div>
                               {:else if diffState.text}
@@ -663,8 +653,8 @@
                     {#if onQuickPrompt}
                       <button
                         class="float-act-btn"
-                        title="引用到输入框"
-                        aria-label="引用到输入框"
+                        title={i18n.t.quoteToComposer}
+                        aria-label={i18n.t.quoteToComposer}
                         onclick={() => onQuickPrompt?.(item.text)}
                       >
                         <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
@@ -674,8 +664,8 @@
                     {/if}
                     <button
                       class="float-act-btn {copiedMsgId === item.id ? 'is-copied' : ''}"
-                      title={copiedMsgId === item.id ? '已复制' : '复制回复'}
-                      aria-label="复制回复"
+                      title={copiedMsgId === item.id ? i18n.t.copiedShort : i18n.t.copyReply}
+                      aria-label={i18n.t.copyReply}
                       onclick={() => copyMessage(item.id, item.text)}
                     >
                       {#if copiedMsgId === item.id}
@@ -703,7 +693,7 @@
 
   {#if showJumpBottom && items.length > 0}
     <button class="jump-bottom" onclick={scrollToBottom}>
-      ↓ 回到底部
+      {i18n.t.jumpBottom}
     </button>
   {/if}
 </div>

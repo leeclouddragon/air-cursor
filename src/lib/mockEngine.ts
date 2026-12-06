@@ -59,37 +59,37 @@ function seed() {
   const now = Date.now();
   const t1: TaskSummary = {
     task_id: 'task-1',
-    title: '落地页改版与价格表对齐',
+    title: 'Align pricing cards & grid',
     project_dir: '~/Projects/landing-v2',
     cli_type: 'codex',
     status: 'idle',
     updated_at: now - 120_000,
     can_rollback: true,
     preview_url: 'http://localhost:5173',
-    last_summary: '已调整三档套餐卡片间距，并修复手机端按钮换行问题。',
+    last_summary: 'Aligned 3-column pricing grid spacing and fixed mobile button wrapping.',
   };
   const t2: TaskSummary = {
     task_id: 'task-2',
-    title: '导出账单 CSV 乱码修复',
+    title: 'Fix UTF-8 BOM on CSV export',
     project_dir: '~/Projects/billing-tool',
     cli_type: 'claude',
     status: 'waiting_approval',
     updated_at: now - 30_000,
     can_rollback: true,
     preview_url: null,
-    last_summary: '定位到 UTF-8 BOM 缺失，等待执行测试脚本确认。',
+    last_summary: 'Added UTF-8 BOM prefix; waiting for permission to run export tests.',
   };
 
   const t3: TaskSummary = {
     task_id: 'task-3',
-    title: '首页 Hero 动效与图标对齐',
+    title: 'Hero icon spacing & contrast',
     project_dir: '~/Projects/landing-v2',
     cli_type: 'agy',
     status: 'running',
     updated_at: now - 12_000,
     can_rollback: false,
     preview_url: null,
-    last_summary: '正在检查 Hero 区域 SVG 尺寸与暗色模式对比度。',
+    last_summary: 'Checking hero SVG dimensions and dark-mode contrast tokens.',
   };
 
   tasks.set(t1.task_id, t1);
@@ -101,24 +101,24 @@ function seed() {
       id: 'm-1',
       seq: 1,
       role: 'user',
-      text: '把首页价格表改成三列等宽，手机屏幕下自动竖排，顺便把主按钮颜色调成深蓝。',
+      text: 'Make the pricing table 3 equal-width columns on desktop, stack vertically on mobile, and update the primary button accent to deep blue.',
       created_at: now - 180_000,
     },
     {
       id: 'm-2',
       seq: 2,
       role: 'assistant',
-      text: `已经改好了价格表布局和按钮配色，具体变更如下：
+      text: `Updated the pricing grid layout and primary button tokens:
 
-### 本轮改动清单
-- [x] 三档套餐改为等宽网格，\`< 768px\` 自动单列竖排
-  - 统一卡片内边距为 \`16px\`
-- [x] 主按钮配色切换为深蓝（支持 *Light / Dark* 双主题）
+### Changes Applied
+- [x] Equal-width 3-column grid, auto-stacking below \`768px\`
+  - Standardized card padding to \`16px\`
+- [x] Updated primary CTA color to deep blue (*Light & Dark* themes)
 
-| 文件 | 改动说明 | 耗时 |
+| File | Summary | Duration |
 | :--- | :--- | ---: |
-| \`PricingGrid.svelte\` | 等宽 3 列网格 + 移动端断点 | 180ms |
-| \`tokens.css\` | 更新 \`--accent\` 主色调 | 160ms |
+| \`PricingGrid.svelte\` | 3-column responsive grid + mobile breakpoint | 180ms |
+| \`tokens.css\` | Updated \`--accent\` primary palette | 160ms |
 
 \`\`\`ts
 // Responsive 3-column grid helper
@@ -127,11 +127,11 @@ export function getColumns(width: number): number {
 }
 \`\`\`
 
-> 你可以直接点右上角 **预览 ↗** 或访问 [http://localhost:5173](http://localhost:5173) 查看实际效果。`,
+> Click **Preview ↗** above or open [http://localhost:5173](http://localhost:5173) to inspect the live page.`,
       tools: [
         {
           tool_id: 'tool-1',
-          action_label: '更新定价组件与响应式样式 (2 个文件)',
+          action_label: 'Updated pricing grid & responsive tokens (2 files)',
           status: 'done',
           tail_lines: [
             'Updated src/components/PricingGrid.svelte',
@@ -142,8 +142,8 @@ export function getColumns(width: number): number {
         },
       ],
       turn_summary: {
-        changed_files: ['src/components/PricingGrid.svelte', 'src/styles/tokens.css'].map((path) => ({ path, additions: null, deletions: null })),
-        plain_summary: '三档套餐改为等宽网格，小于 768px 自动单列排列；主按钮改为深蓝色。',
+        changed_files: ['src/components/PricingGrid.svelte', 'src/styles/tokens.css'].map((path) => ({ path, additions: 28, deletions: 11 })),
+        plain_summary: 'Switched pricing tiers to an equal 3-column grid with mobile stacking and deep-blue primary buttons.',
         snapshot_id: 'snap-01',
         preview_url: 'http://localhost:5173',
       },
@@ -156,18 +156,18 @@ export function getColumns(width: number): number {
       id: 'm-10',
       seq: 1,
       role: 'user',
-      text: '财务反馈导出的 CSV 用 Excel 打开中文全是乱码，帮我修一下。',
+      text: 'Exported CSV files show garbled non-ASCII text in Excel. Please fix the encoding.',
       created_at: now - 60_000,
     },
     {
       id: 'm-11',
       seq: 2,
       role: 'assistant',
-      text: '找到原因了：导出的文件头少了 UTF-8 BOM 字节，Excel 默认按本地编码读就会乱码。我已经补上 BOM，需要跑一次导出测试验证：',
+      text: 'Found the cause: the CSV stream was missing a UTF-8 BOM header, so Excel fell back to the legacy system encoding. I added the BOM prefix and want to run the export test to verify:',
       tools: [
         {
           tool_id: 'tool-10',
-          action_label: '修改 src/exportCsv.ts',
+          action_label: 'Edited src/exportCsv.ts',
           status: 'done',
           tail_lines: ['Added \\uFEFF BOM prefix to CSV stream writer'],
           log_file_path: '~/.air-cursor/logs/task-2/tool-10.log',
@@ -176,7 +176,7 @@ export function getColumns(width: number): number {
       approval: {
         approval_id: 'app-99',
         command: 'bun test tests/export_csv.test.ts',
-        reason: '运行本地导出测试，生成样例 CSV 校验中文编码',
+        reason: 'Run local export test to verify UTF-8 BOM encoding in generated CSV',
         resolved: 'pending',
       },
       created_at: now - 30_000,
@@ -188,14 +188,14 @@ export function getColumns(width: number): number {
       id: 'm-31',
       seq: 1,
       role: 'user',
-      text: '帮我把首页 Hero 区的品牌图标和副标题对齐，顺便检查暗色模式下的对比度。',
+      text: 'Align the hero brand icon with the subtitle and verify contrast in dark mode.',
       created_at: now - 25_000,
     },
     {
       id: 'm-32',
       seq: 2,
       role: 'assistant',
-      text: '正在检查 `Hero.svelte` 里的 SVG 尺寸和主题色变量，马上给出修改结果。',
+      text: 'Inspecting SVG dimensions and contrast variables in `Hero.svelte` now.',
       created_at: now - 12_000,
     },
   ]);

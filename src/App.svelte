@@ -3,6 +3,7 @@
   // 核心工作流：选目录与 CLI → 提需求 → 审权限 → 人话验收 & 浏览器预览 → 一键退回；关任务即毁进程。
   import { onDestroy, onMount } from 'svelte';
   import { ipc } from './lib/ipc';
+  import { i18n } from './lib/i18n.svelte';
   import CliIcon from './lib/CliIcon.svelte';
   import VirtualMessageList from './lib/VirtualMessageList.svelte';
   import type {
@@ -240,7 +241,7 @@
     const all = [
       {
         cmd: '/new',
-        desc: '在当前项目新建任务',
+        desc: i18n.t.slashNew,
         run: () => {
           draftText = '';
           startDraft(currentDir);
@@ -248,7 +249,7 @@
       },
       {
         cmd: '/rollback',
-        desc: '退回上一版快照',
+        desc: i18n.t.slashRollback,
         run: () => {
           draftText = '';
           handleRollback();
@@ -256,7 +257,7 @@
       },
       {
         cmd: '/open',
-        desc: '在 Finder 中打开当前项目目录',
+        desc: i18n.t.slashOpen,
         run: () => {
           draftText = '';
           if (currentDir) handleOpenLocalPath(currentDir);
@@ -264,22 +265,30 @@
       },
       {
         cmd: '/theme',
-        desc: theme === 'light' ? '切换到深色主题' : '切换到浅色主题',
+        desc: theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight,
         run: () => {
           draftText = '';
           toggleTheme();
         },
       },
       {
+        cmd: '/lang',
+        desc: i18n.t.slashLang,
+        run: () => {
+          draftText = '';
+          i18n.toggle();
+        },
+      },
+      {
         cmd: '/folder',
-        desc: '选择本地项目文件夹',
+        desc: i18n.t.slashFolder,
         run: () => {
           draftText = '';
           handlePickFolder();
         },
       },
     ];
-    return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.includes(q));
+    return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q));
   });
 
   const paletteItems = $derived.by((): PaletteItem[] => {
@@ -287,34 +296,41 @@
     const list: PaletteItem[] = [
       {
         id: 'act-new',
-        group: '操作',
-        label: '新建 Agent 任务',
+        group: i18n.t.paletteGroupActions,
+        label: i18n.t.paletteNewTask,
         meta: '⌘N',
         run: () => startDraft(currentDir),
       },
       {
         id: 'act-folder',
-        group: '操作',
-        label: '选择本地项目文件夹…',
+        group: i18n.t.paletteGroupActions,
+        label: i18n.t.palettePickFolder,
         run: () => handlePickFolder(),
       },
       {
+        id: 'act-lang',
+        group: i18n.t.paletteGroupActions,
+        label: i18n.t.paletteSwitchLang,
+        meta: i18n.locale === 'en' ? 'EN → 中' : '中 → EN',
+        run: () => i18n.toggle(),
+      },
+      {
         id: 'act-theme',
-        group: '操作',
-        label: theme === 'light' ? '切换到深色主题' : '切换到浅色主题',
+        group: i18n.t.paletteGroupActions,
+        label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight,
         run: () => toggleTheme(),
       },
       {
         id: 'act-zoom-in',
-        group: '操作',
-        label: `放大界面字体 (当前 ${Math.round(uiZoom * 100)}%)`,
+        group: i18n.t.paletteGroupActions,
+        label: i18n.t.zoomCurrent(Math.round(uiZoom * 100)),
         meta: '⌘+',
         run: () => adjustZoom(0.05),
       },
       {
         id: 'act-zoom-out',
-        group: '操作',
-        label: '缩小界面字体',
+        group: i18n.t.paletteGroupActions,
+        label: i18n.t.zoomOut,
         meta: '⌘-',
         run: () => adjustZoom(-0.05),
       },
@@ -323,7 +339,7 @@
     for (const t of tasks) {
       list.push({
         id: `task-${t.task_id}`,
-        group: '活跃任务',
+        group: i18n.t.paletteGroupTasks,
         label: t.title,
         meta: `${cliShort(t.cli_type)} · ${folderName(t.project_dir)}`,
         run: () => selectTask(t.task_id),
@@ -333,7 +349,7 @@
     for (const r of repos) {
       list.push({
         id: `repo-${r}`,
-        group: '本地项目',
+        group: i18n.t.paletteGroupProjects,
         label: folderName(r),
         meta: r.replace(/^\/Users\/[^/]+/, '~'),
         run: () => startDraft(r),
@@ -386,10 +402,10 @@
 
   $effect(() => {
     const n = waitingTasks.length;
-    document.title = n > 0 ? `(${n} 待确认) AirCursor` : 'AirCursor';
+    document.title = n > 0 ? i18n.t.pendingTitle(n) : 'AirCursor';
   });
 
-  function showError(err: unknown, fallback = '操作失败') {
+  function showError(err: unknown, fallback = i18n.t.errDefault) {
     const msg =
       typeof err === 'string'
         ? err
@@ -419,7 +435,7 @@
 
   function formatRelTime(ts: number): string {
     const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-    if (diffSec < 60) return '刚刚';
+    if (diffSec < 60) return i18n.t.justNow;
     if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
     if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`;
     return `${Math.floor(diffSec / 86400)}d`;
@@ -571,7 +587,7 @@
       unlistenEvents = await ipc.onTaskEventsBatch(enqueueStreamBatch);
       unlistenDrop = await ipc.onFileDrop(handleNativeFileDrop);
     } catch (err) {
-      showError(err, '初始化失败');
+      showError(err, i18n.t.errInit);
     }
 
     window.addEventListener('keydown', handleGlobalShortcuts);
@@ -645,7 +661,7 @@
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (err) {
-      showError(err, '读取历史记录失败');
+      showError(err, i18n.t.errLoadHistory);
     }
   }
 
@@ -675,7 +691,7 @@
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (err) {
-      showError(err, '加载更早记录失败');
+      showError(err, i18n.t.errLoadOlder);
     }
   }
 
@@ -815,7 +831,7 @@
           id: payload.message_id,
           seq: ev.seq,
           role: 'system',
-          text: `执行出错：${payload.error}`,
+          text: `${i18n.t.errExecPrefix}${payload.error}`,
           created_at: ev.timestamp,
         },
       ];
@@ -833,7 +849,7 @@
         startDraft(chosen);
       }
     } catch (err) {
-      showError(err, '无法打开目录选择器');
+      showError(err, i18n.t.errPickFolder);
     }
   }
 
@@ -861,7 +877,7 @@
       }
       await refreshMetrics();
     } catch (err) {
-      showError(err, '关闭任务失败');
+      showError(err, i18n.t.errCloseTask);
     }
   }
 
@@ -875,7 +891,7 @@
       try {
         dir = await ipc.pickDirectory();
       } catch (err) {
-        showError(err, '无法打开目录选择器');
+        showError(err, i18n.t.errPickFolder);
         return;
       }
       if (!dir) return;
@@ -949,7 +965,7 @@
         draftText = text;
         pendingAttachments = attach;
       }
-      showError(error, '发送消息失败');
+      showError(error, i18n.t.errSend);
     } finally {
       sending = false;
     }
@@ -978,7 +994,7 @@
           approval: { ...items[idx].approval!, resolved: prev },
         };
       }
-      showError(err, '发送审批结果失败');
+      showError(err, i18n.t.errApproval);
     }
   }
 
@@ -987,7 +1003,7 @@
     try {
       await ipc.stopTask(activeTask.task_id);
     } catch (err) {
-      showError(err, '停止失败');
+      showError(err, i18n.t.errStop);
     }
   }
 
@@ -1002,7 +1018,7 @@
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (err) {
-      showError(err, '退回上一版失败');
+      showError(err, i18n.t.errRollback);
     }
   }
 
@@ -1010,7 +1026,7 @@
     try {
       await ipc.openExternalUrl(url);
     } catch (err) {
-      showError(err, '打开预览链接失败');
+      showError(err, i18n.t.errOpenPreview);
     }
   }
 
@@ -1018,7 +1034,7 @@
     try {
       await ipc.openLocalPath(path);
     } catch (err) {
-      showError(err, '打开本地路径失败');
+      showError(err, i18n.t.errOpenPath);
     }
   }
 
@@ -1026,7 +1042,7 @@
     snapshotId: string,
     filePath: string
   ): Promise<string> {
-    if (!activeTask) throw new Error('没有活跃任务');
+    if (!activeTask) throw new Error(i18n.t.errNoActiveTask);
     return ipc.getFileDiff(activeTask.task_id, snapshotId, filePath);
   }
 
@@ -1044,7 +1060,7 @@
       const updated = await ipc.renameTask(taskId, nextTitle);
       tasks = tasks.map((t) => (t.task_id === updated.task_id ? updated : t));
     } catch (err) {
-      showError(err, '重命名任务失败');
+      showError(err, i18n.t.errRename);
     }
   }
 
@@ -1059,7 +1075,7 @@
         pendingAttachments = [...pendingAttachments, savedPath];
       }
     } catch (err) {
-      showError(err, '保存附件失败');
+      showError(err, i18n.t.errSaveAttach);
     } finally {
       input.value = '';
     }
@@ -1079,7 +1095,7 @@
           pendingAttachments = [...pendingAttachments, savedPath];
         }
       } catch (err) {
-        showError(err, '粘贴截图失败');
+        showError(err, i18n.t.errPasteAttach);
       }
     }
   }
@@ -1201,8 +1217,8 @@
         <div class="chrome-left">
           <button
             class="chrome-btn"
-            title="收起侧栏 (⌘B)"
-            aria-label="收起侧栏"
+            title={i18n.t.collapseSidebar}
+            aria-label={i18n.t.collapseSidebar}
             onclick={() => (sidebarCollapsed = true)}
           >
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
@@ -1212,8 +1228,8 @@
           </button>
           <button
             class="chrome-btn {showPalette ? 'is-on' : ''}"
-            title="搜索任务、项目与命令 (⌘K)"
-            aria-label="搜索"
+            title={i18n.t.searchTooltip}
+            aria-label={i18n.t.searchAria}
             onclick={openPalette}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1227,8 +1243,8 @@
           <button
             class="chrome-btn"
             disabled={!canGoBack}
-            title="上一个任务"
-            aria-label="上一个任务"
+            title={i18n.t.prevTask}
+            aria-label={i18n.t.prevTask}
             onclick={goBack}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1238,8 +1254,8 @@
           <button
             class="chrome-btn"
             disabled={!canGoForward}
-            title="下一个任务"
-            aria-label="下一个任务"
+            title={i18n.t.nextTask}
+            aria-label={i18n.t.nextTask}
             onclick={goForward}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1259,7 +1275,7 @@
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
               <path d="M13.5 2.5L2.5 6.8l4.5 1.8 1.8 4.5 4.7-10.6z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
             </svg>
-            <span>新建任务</span>
+            <span>{i18n.t.newTask}</span>
             <span class="nav-kbd mono">⌘N</span>
           </button>
 
@@ -1270,7 +1286,7 @@
             >
               <span class="waiting-left">
                 <span class="dot dot-waiting"></span>
-                <span>{waitingTasks.length} 个任务等你点允许</span>
+                <span>{i18n.t.waitingApprovalBanner(waitingTasks.length)}</span>
               </span>
               <span class="mono">→</span>
             </button>
@@ -1284,11 +1300,11 @@
               class="section-toggle"
               onclick={() => (showAgentsSection = !showAgentsSection)}
             >
-              <span>Coding Agents</span>
+              <span>{i18n.t.sectionAgents}</span>
               <span class="section-chev">{showAgentsSection ? '▾' : '▸'}</span>
             </button>
             {#if tasks.length > 0}
-              <span class="section-meta mono">{tasks.length} 活跃</span>
+              <span class="section-meta mono">{i18n.t.activeCount(tasks.length)}</span>
             {/if}
           </div>
 
@@ -1303,10 +1319,10 @@
                     role="button"
                     tabindex="0"
                     title={hasChildren
-                      ? `${group.label} · ${group.tasks.length} 个任务（点击展开/收起）`
+                      ? i18n.t.agentTaskCount(group.label, group.tasks.length)
                       : group.available
-                        ? `用 ${group.label} 新建任务`
-                        : `${group.label} 未安装`}
+                        ? i18n.t.startWithAgent(group.label)
+                        : i18n.t.agentNotInstalled(group.label)}
                     onclick={() => {
                       if (hasChildren) {
                         toggleAgentGroup(group.cliType);
@@ -1329,7 +1345,7 @@
                       {#if group.tasks.length > 0}
                         <span class="group-count mono">{group.tasks.length}</span>
                       {:else if !group.available}
-                        <span class="group-muted">未装</span>
+                        <span class="group-muted">{i18n.t.notInstalled}</span>
                       {:else}
                         <span class="group-muted mono">~{Math.round(group.baselineMb)}M</span>
                       {/if}
@@ -1337,8 +1353,8 @@
                       {#if group.available}
                         <button
                           class="group-plus"
-                          title={`用 ${group.label} 新建任务`}
-                          aria-label={`用 ${group.label} 新建任务`}
+                          title={i18n.t.startWithAgent(group.label)}
+                          aria-label={i18n.t.startWithAgent(group.label)}
                           onclick={(e) => {
                             e.stopPropagation();
                             startDraft(currentDir, group.cliType);
@@ -1357,7 +1373,7 @@
                           <span class="session-dot-slot">
                             <span class="dot dot-draft"></span>
                           </span>
-                          <span class="row-label">新任务（草稿）</span>
+                          <span class="row-label">{i18n.t.draftTitle}</span>
                           <span class="row-pill mono">{folderName(draftDir)}</span>
                         </div>
                       {/if}
@@ -1367,22 +1383,22 @@
                           class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
                           role="button"
                           tabindex="0"
-                          title={`${task.title} · ${group.label} · ${task.project_dir}（双击改名）`}
+                          title={`${task.title} · ${group.label} · ${task.project_dir} (${i18n.t.doubleClickRename})`}
                           onclick={() => selectTask(task.task_id)}
                           ondblclick={(e) => startRename(e, task)}
                           onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
                         >
                           <span class="session-dot-slot">
                             {#if task.status === 'running'}
-                              <span class="dot dot-running" title="运行中"></span>
+                              <span class="dot dot-running" title={i18n.t.statusRunning}></span>
                             {:else if task.status === 'waiting_approval'}
-                              <span class="dot dot-waiting" title="等你确认权限"></span>
+                              <span class="dot dot-waiting" title={i18n.t.statusWaiting}></span>
                             {:else if task.status === 'error'}
-                              <span class="dot dot-error" title="出错"></span>
+                              <span class="dot dot-error" title={i18n.t.statusError}></span>
                             {:else if unreadTaskIds[task.task_id]}
-                              <span class="dot dot-unread" title="后台已完成"></span>
+                              <span class="dot dot-unread" title={i18n.t.statusUnread}></span>
                             {:else}
-                              <span class="dot dot-idle" title="就绪"></span>
+                              <span class="dot dot-idle" title={i18n.t.statusIdle}></span>
                             {/if}
                           </span>
 
@@ -1406,8 +1422,8 @@
 
                           <button
                             class="row-close"
-                            title="关闭任务并立即销毁对应 CLI 进程"
-                            aria-label="关闭任务"
+                            title={i18n.t.closeTaskTitle}
+                            aria-label={i18n.t.closeTaskAria}
                             onclick={(e) => handleCloseTask(e, task.task_id)}
                           >
                             ×
@@ -1429,13 +1445,13 @@
               class="section-toggle"
               onclick={() => (showProjectsSection = !showProjectsSection)}
             >
-              <span>按项目</span>
+              <span>{i18n.t.sectionProjects}</span>
               <span class="section-chev">{showProjectsSection ? '▾' : '▸'}</span>
             </button>
             <button
               class="section-add"
-              title="选择本地项目文件夹"
-              aria-label="选择本地项目文件夹"
+              title={i18n.t.pickProjectFolder}
+              aria-label={i18n.t.pickProjectFolder}
               onclick={handlePickFolder}
             >
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1454,7 +1470,7 @@
                     class="group-head"
                     role="button"
                     tabindex="0"
-                    title={`${proj.dir}（点击展开/收起）`}
+                    title={i18n.t.toggleProject(proj.dir)}
                     onclick={() => toggleProjectGroup(proj.dir)}
                     onkeydown={(e) => e.key === 'Enter' && toggleProjectGroup(proj.dir)}
                   >
@@ -1471,8 +1487,8 @@
                       {/if}
                       <button
                         class="group-plus"
-                        title={`在 ${proj.name} 新建任务`}
-                        aria-label={`在 ${proj.name} 新建任务`}
+                        title={i18n.t.newTaskInProject(proj.name)}
+                        aria-label={i18n.t.newTaskInProject(proj.name)}
                         onclick={(e) => {
                           e.stopPropagation();
                           startDraft(proj.dir);
@@ -1490,7 +1506,7 @@
                           <span class="session-agent-ico">
                             <CliIcon type={selectedCli} size={13.5} />
                           </span>
-                          <span class="row-label">新任务（草稿）</span>
+                          <span class="row-label">{i18n.t.draftTitle}</span>
                           <span class="cli-tag mono">{cliShort(selectedCli)}</span>
                         </div>
                       {/if}
@@ -1500,7 +1516,7 @@
                           class="session-row {task.task_id === activeTaskId ? 'active' : ''}"
                           role="button"
                           tabindex="0"
-                          title={`${task.title} · ${cliGroupName(task.cli_type)} · ${formatRelTime(task.updated_at)}（双击改名）`}
+                          title={`${task.title} · ${cliGroupName(task.cli_type)} · ${formatRelTime(task.updated_at)} (${i18n.t.doubleClickRename})`}
                           onclick={() => selectTask(task.task_id)}
                           ondblclick={(e) => startRename(e, task)}
                           onkeydown={(e) => e.key === 'Enter' && selectTask(task.task_id)}
@@ -1538,8 +1554,8 @@
 
                           <button
                             class="row-close"
-                            title="关闭任务并立即销毁对应 CLI 进程"
-                            aria-label="关闭任务"
+                            title={i18n.t.closeTaskTitle}
+                            aria-label={i18n.t.closeTaskAria}
                             onclick={(e) => handleCloseTask(e, task.task_id)}
                           >
                             ×
@@ -1556,7 +1572,7 @@
                   {#each visibleIdleRepos as repo (repo)}
                     <button
                       class="repo-row"
-                      title={`在 ${repo} 新建任务`}
+                      title={i18n.t.newTaskInProject(repo)}
                       onclick={() => startDraft(repo)}
                     >
                       <span class="group-ico">
@@ -1574,7 +1590,7 @@
                       class="repo-more"
                       onclick={() => (showAllIdleRepos = !showAllIdleRepos)}
                     >
-                      {showAllIdleRepos ? '收起' : `还有 ${idleRepos.length - 5} 个目录…`}
+                      {showAllIdleRepos ? i18n.t.showLess : i18n.t.moreFolders(idleRepos.length - 5)}
                     </button>
                   {/if}
                 </div>
@@ -1595,19 +1611,19 @@
             onkeydown={(e) => e.key === 'Escape' && (showMetricsPopover = false)}
           >
             <div class="mp-row mp-head">
-              <span>实时物理内存</span>
+              <span>{i18n.t.memPopoverTitle}</span>
               <span class="mp-green">{metrics.total_mb} MB</span>
             </div>
             <div class="mp-row">
-              <span>壳 / CLI({metrics.active_clis})</span>
+              <span>{i18n.t.memShellCli(metrics.active_clis)}</span>
               <span>{metrics.app_mb}M + {metrics.cli_mb}M</span>
             </div>
             <div class="mp-row">
-              <span>对比 Codex 1503M</span>
-              <span class="mp-green">省 {savedPercent}%</span>
+              <span>{i18n.t.memVsCodex}</span>
+              <span class="mp-green">{i18n.t.memSavedPct(savedPercent)}</span>
             </div>
             <div class="mp-row">
-              <span>挂载 DOM 行</span>
+              <span>{i18n.t.memDomRows}</span>
               <span>{mountedDomRows} / {totalCount || items.length}</span>
             </div>
           </div>
@@ -1615,7 +1631,7 @@
 
         <button
           class="mem-status"
-          title="点击查看实时物理内存与 DOM 节点详情（关掉任务立降内存）"
+          title={i18n.t.memStatusTitle}
           onclick={(e) => {
             e.stopPropagation();
             showMetricsPopover = !showMetricsPopover;
@@ -1623,26 +1639,37 @@
         >
           <span class="dot dot-unread"></span>
           <span class="mem-num mono">{Math.round(metrics.total_mb)} MB</span>
-          <span class="mem-saved mono">省 {savedPercent}%</span>
+          <span class="mem-saved mono">{i18n.t.memSavedShort(savedPercent)}</span>
         </button>
 
-        <button
-          class="chrome-btn"
-          title={theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}
-          aria-label="切换明暗主题"
-          onclick={toggleTheme}
-        >
-          {#if theme === 'light'}
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-            </svg>
-          {:else}
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-              <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
-              <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-            </svg>
-          {/if}
-        </button>
+        <div class="footer-actions">
+          <button
+            class="chrome-btn lang-btn mono"
+            title={i18n.t.langToggleTitle}
+            aria-label={i18n.t.langToggleTitle}
+            onclick={() => i18n.toggle()}
+          >
+            {i18n.t.langBadge}
+          </button>
+
+          <button
+            class="chrome-btn"
+            title={theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}
+            aria-label={i18n.t.toggleThemeAria}
+            onclick={toggleTheme}
+          >
+            {#if theme === 'light'}
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <path d="M12.6 9.7A5.2 5.2 0 0 1 6.3 3.4a5.3 5.3 0 1 0 6.3 6.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                <circle cx="8" cy="8" r="2.9" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              </svg>
+            {/if}
+          </button>
+        </div>
       </footer>
     </aside>
   {/if}
@@ -1654,8 +1681,8 @@
         {#if sidebarCollapsed}
           <button
             class="chrome-btn"
-            title="展开侧栏 (⌘B)"
-            aria-label="展开侧栏"
+            title={i18n.t.expandSidebar}
+            aria-label={i18n.t.expandSidebar}
             onclick={() => (sidebarCollapsed = false)}
           >
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
@@ -1680,22 +1707,22 @@
         {#if activeTask}
           <button
             class="top-btn"
-            title="一键退回上一版快照 (⌘⇧Z)"
+            title={i18n.t.rollbackTooltip}
             disabled={!activeTask.can_rollback || activeTask.status === 'running'}
             onclick={handleRollback}
           >
-            退回上一版
+            {i18n.t.rollback}
           </button>
 
           {#if activeTask.preview_url}
             <button
               class="top-btn top-btn-preview"
-              title="在系统浏览器打开预览"
+              title={i18n.t.openPreviewTooltip}
               onclick={() =>
                 activeTask?.preview_url &&
                 handleOpenPreview(activeTask.preview_url)}
             >
-              打开预览 ↗
+              {i18n.t.openPreview}
             </button>
           {/if}
         {/if}
@@ -1703,8 +1730,8 @@
         <div class="more-wrap">
           <button
             class="chrome-btn {showMoreMenu ? 'is-on' : ''}"
-            title="更多操作"
-            aria-label="更多操作"
+            title={i18n.t.moreActions}
+            aria-label={i18n.t.moreActions}
             onclick={(e) => {
               e.stopPropagation();
               showMoreMenu = !showMoreMenu;
@@ -1733,7 +1760,7 @@
                   if (currentDir) handleOpenLocalPath(currentDir);
                 }}
               >
-                <span>在 Finder 打开项目目录</span>
+                <span>{i18n.t.openInFinder}</span>
               </button>
               <button
                 class="more-item"
@@ -1742,7 +1769,7 @@
                   openPalette();
                 }}
               >
-                <span>命令面板</span>
+                <span>{i18n.t.commandPalette}</span>
                 <span class="mono more-kbd">⌘K</span>
               </button>
               <button
@@ -1752,7 +1779,7 @@
                   adjustZoom(0.05);
                 }}
               >
-                <span>放大字号</span>
+                <span>{i18n.t.zoomIn}</span>
                 <span class="mono more-kbd">⌘+</span>
               </button>
               <button
@@ -1762,8 +1789,18 @@
                   adjustZoom(-0.05);
                 }}
               >
-                <span>缩小字号</span>
+                <span>{i18n.t.zoomOut}</span>
                 <span class="mono more-kbd">⌘-</span>
+              </button>
+              <button
+                class="more-item"
+                onclick={() => {
+                  showMoreMenu = false;
+                  i18n.toggle();
+                }}
+              >
+                <span>{i18n.t.switchLangLabel}</span>
+                <span class="mono more-kbd">{i18n.locale === 'en' ? '中文' : 'EN'}</span>
               </button>
               <button
                 class="more-item"
@@ -1772,7 +1809,7 @@
                   toggleTheme();
                 }}
               >
-                <span>{theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}</span>
+                <span>{theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight}</span>
               </button>
             </div>
           {/if}
@@ -1783,7 +1820,7 @@
     {#if errorNotice}
       <div class="error-strip" role="alert">
         <span>{errorNotice}</span>
-        <button class="error-close" onclick={clearError} aria-label="关闭">×</button>
+        <button class="error-close" onclick={clearError} aria-label={i18n.t.closeError}>×</button>
       </div>
     {/if}
 
@@ -1814,15 +1851,15 @@
               <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none">
                 <path d="M2.2 4.5A1.5 1.5 0 0 1 3.7 3h2.6l1.3 1.4h4.7A1.5 1.5 0 0 1 13.8 5.9v5.6a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5z" stroke="currentColor" stroke-width="1.2" />
               </svg>
-              <span>{draftDir ? folderName(draftDir) : '选择项目文件夹'}</span>
+              <span>{draftDir ? folderName(draftDir) : i18n.t.selectFolder}</span>
               <span class="chev">⌄</span>
             </button>
           </div>
 
-          <h1 class="draft-title">今天想让 Agent 干什么？</h1>
+          <h1 class="draft-title">{i18n.t.draftHeadline}</h1>
 
           <!-- Multi-CLI Engine Picker: First-Class AirCursor Control -->
-          <div class="cli-pills" role="radiogroup" aria-label="选择底层 CLI 引擎">
+          <div class="cli-pills" role="radiogroup" aria-label={i18n.t.selectCliAria}>
             {#each clis.filter((c) => c.cli_type !== 'grok_build') as c}
               <button
                 class="cli-pill {selectedCli === c.cli_type ? 'selected' : ''}"
@@ -1832,34 +1869,21 @@
                 <CliIcon type={c.cli_type} size={15} />
                 <span class="cli-pill-name">{c.label}</span>
                 <span class="cli-pill-mb mono">
-                  {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
+                  {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
                 </span>
               </button>
             {/each}
           </div>
 
           <div class="draft-prompts">
-            <button
-              class="draft-chip"
-              onclick={() =>
-                handleQuickPrompt('先用人话告诉我这个项目现在有什么功能，顺便看看有没有明显问题')}
-            >
-              用人话梳理项目现状 ↗
-            </button>
-            <button
-              class="draft-chip"
-              onclick={() =>
-                handleQuickPrompt('检查项目有没有报错或跑不起来的地方，直接修好并验证')}
-            >
-              排查报错并直接修好 ↗
-            </button>
-            <button
-              class="draft-chip"
-              onclick={() =>
-                handleQuickPrompt('帮我启动本地开发预览，并把可以直接点开的网址发给我')}
-            >
-              启动本地预览发我链接 ↗
-            </button>
+            {#each i18n.t.draftChips as chip}
+              <button
+                class="draft-chip"
+                onclick={() => handleQuickPrompt(chip.prompt)}
+              >
+                {chip.label}
+              </button>
+            {/each}
           </div>
         </div>
       </div>
@@ -1889,7 +1913,7 @@
                 <span>{folderName(att)}</span>
                 <button
                   class="att-remove"
-                  aria-label="移除"
+                  aria-label={i18n.t.removeAria}
                   onclick={() =>
                     (pendingAttachments = pendingAttachments.filter(
                       (_, i) => i !== idx
@@ -1919,16 +1943,16 @@
             onpaste={handlePaste}
             onkeydown={handleKeydown}
             placeholder={currentDir
-              ? '用人话交代要改什么（支持 Cmd+V 贴截图，输入 / 查看快捷命令）…'
-              : '先选一个项目文件夹，再交代要改什么…'}
+              ? i18n.t.composerPlaceholderReady
+              : i18n.t.composerPlaceholderNoDir}
           ></textarea>
 
           <div class="pill-toolbar">
             <div class="pill-left">
               <button
                 class="pill-plus"
-                title="附图或选择文件（也支持 Cmd+V 粘贴截图）"
-                aria-label="添加附件"
+                title={i18n.t.attachTitle}
+                aria-label={i18n.t.attachAria}
                 onclick={() => fileInputEl?.click()}
               >
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1938,13 +1962,13 @@
 
               <button
                 class="dir-chip mono"
-                title={activeTask ? '在 Finder 中打开当前目录' : '切换项目文件夹'}
+                title={activeTask ? i18n.t.openDirInFinder : i18n.t.switchProjectFolder}
                 onclick={() =>
                   activeTask
                     ? handleOpenLocalPath(activeTask.project_dir)
                     : handlePickFolder()}
               >
-                {currentDir ? folderName(currentDir) : '选择目录'}
+                {currentDir ? folderName(currentDir) : i18n.t.chooseDir}
                 {#if !activeTask}<span class="chev">⌄</span>{/if}
               </button>
             </div>
@@ -1954,8 +1978,8 @@
                 <button
                   class="cli-select-btn"
                   title={activeTask
-                    ? '切换引擎将在同一项目新建任务'
-                    : '切换底层 CLI 引擎'}
+                    ? i18n.t.switchEngineNewTask
+                    : i18n.t.switchEngineDraft}
                   onclick={(e) => {
                     e.stopPropagation();
                     showCliMenu = !showCliMenu;
@@ -1987,7 +2011,7 @@
                           <span>{c.label}</span>
                         </span>
                         <span class="mono cli-mb">
-                          {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : '未装'}
+                          {c.available ? `~${Math.round(c.baseline_cli_mb)}M` : i18n.t.notInstalled}
                         </span>
                       </button>
                     {/each}
@@ -1998,8 +2022,8 @@
               {#if activeTask?.status === 'running'}
                 <button
                   class="pill-send pill-stop"
-                  title="停止执行"
-                  aria-label="停止"
+                  title={i18n.t.stopTitle}
+                  aria-label={i18n.t.stopTitle}
                   onclick={handleStop}
                 >
                   <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
@@ -2009,8 +2033,8 @@
               {:else}
                 <button
                   class="pill-send"
-                  title={sending ? '正在启动…' : '发送 (Enter)'}
-                  aria-label="发送"
+                  title={sending ? i18n.t.sendStarting : i18n.t.sendTitle}
+                  aria-label={i18n.t.sendTitle}
                   disabled={sending || !draftText.trim()}
                   onclick={handleSend}
                 >
@@ -2035,7 +2059,7 @@
       <div
         class="palette-box"
         role="dialog"
-        aria-label="快速切换与命令面板"
+        aria-label={i18n.t.paletteAria}
         tabindex="-1"
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => {
@@ -2060,11 +2084,11 @@
           type="text"
           bind:value={paletteQuery}
           oninput={() => (paletteIndex = 0)}
-          placeholder="搜索活跃任务、本地项目或快捷操作…"
+          placeholder={i18n.t.palettePlaceholder}
         />
         <div class="palette-list">
           {#if paletteItems.length === 0}
-            <div class="palette-empty">没有匹配项</div>
+            <div class="palette-empty">{i18n.t.paletteEmpty}</div>
           {:else}
             {#each paletteItems as item, idx (item.id)}
               <button
@@ -2628,6 +2652,18 @@
   .mem-saved {
     font-size: 11.5px;
     color: var(--green);
+  }
+
+  .footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .lang-btn {
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
   }
 
   .metrics-popover {

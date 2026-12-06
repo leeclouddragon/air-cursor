@@ -7,6 +7,7 @@
     type ListBlock,
     type MdBlock,
   } from './markdown';
+  import { i18n } from './i18n.svelte';
 
   interface Props {
     text: string;
@@ -134,7 +135,7 @@
             class="btn-copy {copiedIdx === offset + idx ? 'is-copied' : ''}"
             onclick={() => copyCode(offset + idx, b.code)}
           >
-            {copiedIdx === offset + idx ? '✓ 已复制' : '复制'}
+            {copiedIdx === offset + idx ? i18n.t.copied : i18n.t.copy}
           </button>
         </div>
         <pre class="md-pre mono"><code>{#each highlighted as lineSpans, lIdx}{#if lIdx > 0}{'\n'}{/if}{#if lineSpans.length === 1 && (lineSpans[0].cls === 'add' || lineSpans[0].cls === 'del' || lineSpans[0].cls === 'hunk')}<span class="hl-line hl-{lineSpans[0].cls}">{lineSpans[0].text}</span>{:else}{#each lineSpans as sp}{#if sp.cls}<span class="hl-{sp.cls}">{sp.text}</span>{:else}{sp.text}{/if}{/each}{/if}{/each}</code></pre>
