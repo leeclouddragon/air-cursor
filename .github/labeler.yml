@@ -1,0 +1,43 @@
+"area: ui":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/**
+          - index.html
+          - public/**
+          - src-tauri/icons/**
+          - scripts/ui-lint*
+
+"area: rust":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src-tauri/src/**
+          - src-tauri/Cargo.toml
+          - src-tauri/Cargo.lock
+          - src-tauri/tauri.conf.json
+          - src-tauri/build.rs
+
+"area: sessions":
+  - changed-files:
+      - any-glob-to-any-file:
+          - src-tauri/src/cli_sessions.rs
+          - src-tauri/src/process/**
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - scripts/**
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.md"
+          - docs/**
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - package.json
+          - bun.lock
+          - src-tauri/Cargo.toml
+          - src-tauri/Cargo.lock

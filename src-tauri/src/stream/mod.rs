@@ -56,17 +56,20 @@ impl FixedTailSpiller {
         if bytes.is_empty() {
             return Ok(());
         }
-        if self.writer.is_none() {
-            if let Some(parent) = self.log_path.parent() {
-                fs::create_dir_all(parent)?;
+        let writer = match self.writer.as_mut() {
+            Some(w) => w,
+            None => {
+                if let Some(parent) = self.log_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.log_path)?;
+                self.writer.insert(BufWriter::with_capacity(65536, file))
             }
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.log_path)?;
-            self.writer = Some(BufWriter::with_capacity(65536, file));
-        }
-        self.writer.as_mut().unwrap().write_all(bytes)?;
+        };
+        writer.write_all(bytes)?;
 
         // Earlier lines in the same write can never appear in a snapshot.
         let end = bytes.len() - usize::from(bytes.ends_with(b"\n"));

@@ -35,6 +35,7 @@ pub fn list_tasks(state: State<'_, AppState>, cursor: Option<u64>, limit: Option
 }
 
 #[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_task(
     state: State<'_, AppState>,
     project_dir: String,
@@ -252,7 +253,7 @@ pub fn list_workspace_repos() -> Vec<String> {
             break;
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found.into_iter().take(24).map(|(_, p)| p).collect()
 }
 
@@ -476,7 +477,7 @@ pub async fn list_local_skills(project_dir: Option<String>) -> Result<Vec<LocalS
             scan_skills_dir(&home.join(".gemini/config/skills"), "agy", &mut seen, &mut out);
             scan_skills_dir(&home.join(".codex/prompts"), "codex", &mut seen, &mut out);
         }
-        out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        out.sort_by_key(|a| a.name.to_ascii_lowercase());
         out.truncate(80);
         out
     })
@@ -563,4 +564,103 @@ pub async fn read_local_image_data_url(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn encode_base64_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode_base64(&[0x89, 0x50, 0x4e, 0x47]), "iVBORw==");
+    }
+
+    #[test]
+    fn fuzzy_rank_file_prioritizes_basename_prefix_over_subsequence() {
+        let prefix = fuzzy_rank_file("src/lib/Composer.svelte", "comp").unwrap();
+        let mid_name = fuzzy_rank_file("src/lib/MyComposer.svelte", "comp").unwrap();
+        let path_hit = fuzzy_rank_file("components/Button.svelte", "comp").unwrap();
+        let subseq = fuzzy_rank_file("src/c_o_m_p.ts", "comp").unwrap();
+        assert!(prefix < mid_name);
+        assert!(mid_name < path_hit);
+        assert!(path_hit < subseq);
+        assert!(fuzzy_rank_file("src/App.svelte", "zzzz").is_none());
+    }
+
+    #[test]
+    fn walk_project_files_skips_ignored_dirs_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::create_dir_all(root.join("AirCursor.app/Contents")).unwrap();
+        fs::write(root.join("src/App.svelte"), "ok").unwrap();
+        fs::write(root.join(".DS_Store"), "junk").unwrap();
+        fs::write(root.join("node_modules/pkg/index.js"), "skip").unwrap();
+        fs::write(root.join(".git/objects/abc"), "skip").unwrap();
+        fs::write(root.join("target/debug/bin"), "skip").unwrap();
+        fs::write(root.join("AirCursor.app/Contents/Info.plist"), "skip").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("src/App.svelte"), root.join("src/link.svelte")).unwrap();
+
+        let mut out = Vec::new();
+        walk_project_files(root, root, 0, &mut out, 100);
+        assert_eq!(out, vec!["src/App.svelte"]);
+    }
+
+    #[test]
+    fn parse_skill_markdown_and_scan_handle_frontmatter_utf8_truncation_and_dedup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("deploy")).unwrap();
+        let long_cn = "这是一个非常长的中文技能说明，用来验证超过九十六个字符时按字符边界安全截断而绝不会在多字节编码中间触发崩溃。".repeat(3);
+        fs::write(
+            root.join("deploy/SKILL.md"),
+            format!("---\nname: \"deploy-prod\"\ndescription: '{long_cn}'\n---\n# Body\n"),
+        )
+        .unwrap();
+        fs::write(root.join("README.md"), "# Ignore me\n").unwrap();
+        fs::write(root.join("quick.md"), "# Heading\nFirst useful description line.\n").unwrap();
+        // Duplicate name with different casing should be ignored
+        fs::write(root.join("dup.md"), "---\nname: DEPLOY-PROD\ndescription: dup\n---\n").unwrap();
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        scan_skills_dir(root, "project", &mut seen, &mut out);
+        out.sort_by_key(|a| a.name.clone());
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].name, "deploy-prod");
+        assert!(out[0].description.ends_with('…'));
+        assert!(out[0].description.chars().count() <= 96);
+        assert_eq!(out[1].name, "quick");
+        assert_eq!(out[1].description, "First useful description line.");
+    }
+
+    #[test]
+    fn external_url_and_attachment_guards_reject_unsafe_inputs() {
+        assert!(open_external_url("file:///etc/passwd".into()).is_err());
+        assert!(open_external_url("javascript:alert(1)".into()).is_err());
+        assert!(open_external_url("ssh://host".into()).is_err());
+
+        let oversized = vec![0u8; 25 * 1024 * 1024 + 1];
+        assert!(save_clipboard_attachment("big.png".into(), oversized).is_err());
+    }
+
+    #[test]
+    fn expand_home_path_strips_file_scheme_and_rejects_blank() {
+        assert!(expand_home_path("   ").is_none());
+        assert_eq!(
+            expand_home_path("file:///tmp/demo.png"),
+            Some(PathBuf::from("/tmp/demo.png"))
+        );
+    }
 }

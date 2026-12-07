@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast pre-push reliability gate (~4s): catches lint, Svelte/TS types, IPC contract & unit test regressions
+# before they ever reach GitHub Actions. Install once with: ./scripts/setup-hooks.sh
+# Bypass only for emergency WIP pushes: git push --no-verify
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# Skip checks when pushing binary-only screenshot branch `pr-assets`
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [ "$BRANCH" = "pr-assets" ]; then
+  exit 0
+fi
+
+echo "[pre-push] Running AirCursor fast quality gates..."
+bun run check
+bun test
+echo "[pre-push] All frontend & IPC contract checks passed."

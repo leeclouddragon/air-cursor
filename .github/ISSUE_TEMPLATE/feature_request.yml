@@ -1,0 +1,34 @@
+name: Feature Request
+description: Propose a new capability or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or friction
+      description: What workflow is missing or feels slow right now?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how it should work while keeping AirCursor minimal and fast.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Conversation stream
+        - Composer & shortcuts
+        - Sidebar & session discovery
+        - Multi-CLI runtime / usage
+        - Performance & memory
+        - Other
+    validations:
+      required: true

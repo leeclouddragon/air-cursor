@@ -2,13 +2,10 @@
 - 
 
 ## Screenshots
-<!-- Required for every new feature / UI change. Upload images to the `pr-assets` branch and embed raw GitHub URLs below. -->
-| View | Screenshot |
-| --- | --- |
-| Feature preview | ![Preview](https://raw.githubusercontent.com/leeclouddragon/air-cursor/pr-assets/<pr-slug>/<file>.png) |
+<!-- Required by PR Policy Guard whenever UI files (`src/`, `public/`, `index.html`, `src-tauri/icons/`) change.
+     Upload PNGs to the orphan `pr-assets` branch and embed raw GitHub URLs below.
+     Never link local `/Users/...` paths. Add the `skip-screenshots` label only for non-visual refactors. -->
 
 ## Verification
-- [ ] `bun run check` (`ui-lint` 20 rules + `tsc --noEmit`)
-- [ ] `bun test`
-- [ ] `bun run build` (`dist/assets/*.js` < 220 KB raw JS)
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml`
+- [ ] `bun run verify` (`ui-lint` + `svelte-check` + `tsc` + `bun test` / IPC contract + `<= 220 KB` JS budget + `cargo clippy -D warnings` + `--features custom-protocol` + `cargo test`)
+- [ ] CI `Browser E2E Smoke (Chromium)` green (0 `pageerror`, 0 `console.error`, 0 overflow)
