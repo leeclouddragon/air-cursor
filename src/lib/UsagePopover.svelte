@@ -58,8 +58,21 @@
   function cachePct(p: ProviderUsage): number | null {
     const w = range === 'today' ? p.today : p.week;
     const denom = w.input_tokens + w.cache_tokens;
-    if (denom <= 0 || w.cache_tokens <= 0) return null;
-    return Math.round((w.cache_tokens / denom) * 100);
+    return denom > 0 && w.cache_tokens > 0 ? Math.round((w.cache_tokens / denom) * 100) : null;
+  }
+
+  function subLine(p: ProviderUsage): string {
+    if (p.quota) {
+      const base = i18n.t.usageQuota(Math.round(p.quota.used_percent), fmtWindow(p.quota.window_minutes));
+      return p.quota.resets_at_ms ? `${base} · ${i18n.t.usageResetsIn(fmtResetEta(p.quota.resets_at_ms))}` : base;
+    }
+    const w = range === 'today' ? p.today : p.week;
+    if (w.total_tokens <= 0) return i18n.t.usageUnused;
+    const parts = [i18n.t.usageChats(w.session_count)];
+    if (w.output_tokens > 0) parts.push(`${fmtTokens(w.output_tokens)} out`);
+    const cached = cachePct(p);
+    if (cached !== null) parts.push(i18n.t.usageCached(cached));
+    return parts.join(' · ');
   }
 </script>
 
@@ -102,49 +115,18 @@
       <div class="usage-list">
         {#each providers as p (p.cli_type)}
           {@const win = range === 'today' ? p.today : p.week}
-          {@const pct = barPct(p)}
-          {@const cached = cachePct(p)}
           {@const warnTone = p.quota && p.quota.used_percent >= 90 ? 'is-red' : p.quota && p.quota.used_percent >= 75 ? 'is-amber' : ''}
           <div class="usage-item">
             <div class="usage-item-top">
               <span class="usage-item-name">
                 <CliIcon type={p.cli_type} size={16} />
                 <span>{cliGroupName(p.cli_type)}</span>
-                {#if p.quota?.plan_type}
-                  <span class="usage-plan">{p.quota.plan_type}</span>
-                {/if}
+                {#if p.quota?.plan_type}<span class="usage-plan">{p.quota.plan_type}</span>{/if}
               </span>
-              <span class="usage-item-total mono">
-                {win.total_tokens > 0 ? fmtTokens(win.total_tokens) : '—'}
-              </span>
+              <span class="usage-item-total mono">{win.total_tokens > 0 ? fmtTokens(win.total_tokens) : '—'}</span>
             </div>
-
-            <div class="usage-track">
-              <div class="usage-fill {warnTone}" style="width: {pct.toFixed(1)}%"></div>
-            </div>
-
-            <div class="usage-item-sub">
-              {#if p.quota}
-                <span>
-                  {i18n.t.usageQuota(Math.round(p.quota.used_percent), fmtWindow(p.quota.window_minutes))}
-                  {#if p.quota.resets_at_ms}
-                    · {i18n.t.usageResetsIn(fmtResetEta(p.quota.resets_at_ms))}
-                  {/if}
-                </span>
-              {:else if win.total_tokens > 0}
-                <span>
-                  {i18n.t.usageChats(win.session_count)}
-                  {#if win.output_tokens > 0}
-                    · {fmtTokens(win.output_tokens)} out
-                  {/if}
-                  {#if cached !== null}
-                    · {i18n.t.usageCached(cached)}
-                  {/if}
-                </span>
-              {:else}
-                <span>{i18n.t.usageUnused}</span>
-              {/if}
-            </div>
+            <div class="usage-track"><div class="usage-fill {warnTone}" style="width: {barPct(p).toFixed(1)}%"></div></div>
+            <div class="usage-item-sub"><span>{subLine(p)}</span></div>
           </div>
         {/each}
       </div>

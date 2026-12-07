@@ -81,20 +81,11 @@
     { id: 'general', label: i18n.t.settingsTabGeneral },
   ]);
 
-  const modeLabel = (m: ThemeMode) =>
-    ({ system: i18n.t.appearanceModeSystem, light: i18n.t.appearanceModeLight, dark: i18n.t.appearanceModeDark })[m];
-  const presetLabel = (p: ThemePreset) =>
-    ({ cursor: i18n.t.appearancePresetCursor, codex: i18n.t.appearancePresetCodex, antigravity: i18n.t.appearancePresetAntigravity })[p];
+  const modeLabel = (m: ThemeMode) => (m === 'system' ? i18n.t.appearanceModeSystem : m === 'light' ? i18n.t.appearanceModeLight : i18n.t.appearanceModeDark);
+  const presetLabel = (p: ThemePreset) => (p === 'cursor' ? i18n.t.appearancePresetCursor : p === 'codex' ? i18n.t.appearancePresetCodex : i18n.t.appearancePresetAntigravity);
   const accentLabel = (a: ThemeAccent) =>
-    ({
-      default: i18n.t.appearanceAccentDefault,
-      orange: i18n.t.appearanceAccentOrange,
-      graphite: i18n.t.appearanceAccentGraphite,
-      emerald: i18n.t.appearanceAccentEmerald,
-      indigo: i18n.t.appearanceAccentIndigo,
-    })[a];
-  const widthLabel = (w: StreamWidth) =>
-    ({ compact: i18n.t.widthCompact, standard: i18n.t.widthStandard, wide: i18n.t.widthWide })[w];
+    a === 'orange' ? i18n.t.appearanceAccentOrange : a === 'graphite' ? i18n.t.appearanceAccentGraphite : a === 'emerald' ? i18n.t.appearanceAccentEmerald : a === 'indigo' ? i18n.t.appearanceAccentIndigo : i18n.t.appearanceAccentDefault;
+  const widthLabel = (w: StreamWidth) => (w === 'compact' ? i18n.t.widthCompact : w === 'wide' ? i18n.t.widthWide : i18n.t.widthStandard);
 
   const currentWidth = $derived<StreamWidth>(value.width ?? 'standard');
   const notifyEnabled = $derived(value.notifications !== false);
@@ -217,17 +208,8 @@
                   onclick={() => update({ preset: p })}
                 >
                   <div class="ap-preview" data-theme={resolvedTheme} data-preset={p}>
-                    <div class="ap-prev-side">
-                      <span class="ap-prev-bar is-short"></span>
-                      <span class="ap-prev-bar"></span>
-                      <span class="ap-prev-bar is-dim"></span>
-                    </div>
-                    <div class="ap-prev-main">
-                      <span class="ap-prev-bubble"></span>
-                      <span class="ap-prev-line"></span>
-                      <span class="ap-prev-line is-short"></span>
-                      <span class="ap-prev-dot"></span>
-                    </div>
+                    <div class="ap-prev-side"></div>
+                    <div class="ap-prev-main"><span class="ap-prev-dot"></span></div>
                   </div>
                   <span class="ap-preset-name">{presetLabel(p)}</span>
                 </button>
@@ -281,7 +263,7 @@
                   <button class="ap-cust-row" title={item.path} onclick={() => onOpenLocalPath?.(item.path)}>
                     <span class="ap-cust-main">
                       <span class="ap-cust-name">{item.name}</span>
-                      {#if item.description}<span class="ap-cust-desc">{item.description}</span>{/if}
+                      <span class="ap-cust-desc">{item.description ?? ''}</span>
                     </span>
                     <span class="ap-cust-tag mono">{item.source}</span>
                   </button>
@@ -357,7 +339,7 @@
                   <div class="ap-cli-left">
                     <CliIcon type={c.cli_type} size={16} />
                     <span class="ap-cust-name">{cliGroupName(c.cli_type)}</span>
-                    {#if c.version}<span class="ap-cust-tag mono">{c.version}</span>{/if}
+                    <span class="ap-cust-tag mono">{c.version ?? ''}</span>
                   </div>
                   <span class="ap-cli-path mono">{c.available ? (c.binary_path ?? 'OK') : i18n.t.notInstalled}</span>
                 </div>
@@ -437,14 +419,11 @@
   .ap-preset-card:hover { border-color: var(--border-strong); background: var(--bg-surface-hover); }
   .ap-preset-card.is-active { border-color: var(--accent); background: var(--bg-active); }
   .ap-preview { width: 100%; height: 58px; border-radius: var(--radius-md); overflow: hidden; display: grid; grid-template-columns: 32% 68%; border: 1px solid var(--border); background: var(--bg-canvas); }
-  .ap-prev-side { background: var(--bg-sidebar); border-right: 1px solid var(--border); padding: 8px 6px; display: flex; flex-direction: column; gap: 5px; }
-  .ap-prev-bar { height: 4px; width: 100%; border-radius: 999px; background: var(--text-muted); opacity: 0.45; }
-  .ap-prev-bar.is-short { width: 65%; opacity: 0.72; }
-  .ap-prev-bar.is-dim { width: 82%; opacity: 0.28; }
-  .ap-prev-main { position: relative; padding: 8px; display: flex; flex-direction: column; gap: 5px; background: var(--bg-canvas); }
-  .ap-prev-bubble { align-self: flex-end; width: 48%; height: 10px; border-radius: var(--radius-sm); background: var(--bg-user-bubble); border: 1px solid var(--border); }
-  .ap-prev-line { width: 82%; height: 4px; border-radius: 999px; background: var(--text-primary); opacity: 0.55; }
-  .ap-prev-line.is-short { width: 54%; opacity: 0.32; }
+  .ap-prev-side { position: relative; background: var(--bg-sidebar); border-right: 1px solid var(--border); }
+  .ap-prev-side::before { content: ''; position: absolute; left: 6px; top: 8px; width: 55%; height: 4px; border-radius: 999px; background: var(--text-muted); opacity: 0.55; box-shadow: 0 9px 0 var(--text-muted), 0 18px 0 var(--text-faint); }
+  .ap-prev-main { position: relative; background: var(--bg-canvas); }
+  .ap-prev-main::before { content: ''; position: absolute; right: 8px; top: 8px; width: 44%; height: 10px; border-radius: var(--radius-sm); background: var(--bg-user-bubble); border: 1px solid var(--border); }
+  .ap-prev-main::after { content: ''; position: absolute; left: 8px; top: 24px; width: 72%; height: 4px; border-radius: 999px; background: var(--text-primary); opacity: 0.45; box-shadow: 0 9px 0 var(--text-muted); }
   .ap-prev-dot { position: absolute; right: 7px; bottom: 7px; width: 14px; height: 5px; border-radius: 999px; background: var(--accent); }
   .ap-preset-name { font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-primary); }
 
@@ -465,6 +444,7 @@
   .ap-cust-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .ap-cust-name { font-size: var(--fs-ui); line-height: var(--lh-ui); font-weight: 500; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ap-cust-desc { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ap-cust-desc:empty, .ap-cust-tag:empty { display: none; }
   .ap-cust-tag { font-size: var(--fs-code); line-height: var(--lh-code); padding: 1px 6px; border-radius: var(--radius-xs); background: var(--bg-elevated-subtle); color: var(--text-secondary); flex-shrink: 0; }
 
   .ap-auto-form { display: flex; flex-direction: column; gap: 7px; padding: 10px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg-surface); }

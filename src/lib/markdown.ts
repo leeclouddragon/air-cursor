@@ -87,19 +87,13 @@ function tableAligns(line: string): ('left' | 'center' | 'right')[] {
 function listMatch(line: string) {
   const m = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/.exec(line);
   if (!m) return null;
-  let body = m[4];
-  let checked: boolean | undefined;
-  const task = /^\[([ xX])\]\s+(.*)$/.exec(body);
-  if (task) {
-    checked = task[1].toLowerCase() === 'x';
-    body = task[2];
-  }
+  const task = /^\[([ xX])\]\s+(.*)$/.exec(m[4]);
   return {
     indent: m[1].replace(/\t/g, '  ').length,
     ordered: Boolean(m[3]),
     start: m[3] ? Number(m[3]) : 1,
-    checked,
-    body,
+    checked: task ? task[1].toLowerCase() === 'x' : undefined,
+    body: task ? task[2] : m[4],
   };
 }
 
@@ -322,7 +316,10 @@ function parseCore(norm: string): MdBlock[] {
 const KEYWORDS = new Set(
   'async await break case catch class const continue default def defer delete do elif else enum export extends extern false finally fn for from func function go if impl import in interface let loop match mod mut new nil none null package private pub public raise ref return self Self static struct super switch this throw trait true try type typeof undefined unsafe use var void where while yield None True False SELECT FROM WHERE INSERT UPDATE DELETE CREATE TABLE ORDER BY LIMIT AND OR NOT'.split(' ')
 );
-const HASH_LANGS = new Set(['py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml']);
+const HASH_LANGS = new Set('py python sh bash zsh shell yaml yml toml'.split(' '));
+const CODE_TAIL = `|("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)|\\b(\\d+(?:\\.\\d+)?)\\b|\\b([A-Za-z_]\\w*)\\b`;
+const HASH_RE = new RegExp(`(#.*$)${CODE_TAIL}`, 'g');
+const SLASH_RE = new RegExp(`(\\/\\/.*$|\\/\\*.*?\\*\\/)${CODE_TAIL}`, 'g');
 
 export function highlightCodeLines(code: string, lang: string): HighlightSpan[][] {
   const key = `${lang}\0${code}`;
@@ -334,15 +331,10 @@ export function highlightCodeLines(code: string, lang: string): HighlightSpan[][
   let res: HighlightSpan[][];
   if (lower === 'diff' || lower === 'patch') {
     res = raw.map((l) => [
-      {
-        cls: /^(?:\+\+\+|---|@@|diff )/.test(l) ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '',
-        text: l,
-      },
+      { cls: /^(?:\+\+\+|---|@@|diff )/.test(l) ? 'hunk' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '', text: l },
     ]);
   } else {
-    const re = HASH_LANGS.has(lower)
-      ? /(#.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g
-      : /(\/\/.*$|\/\*.*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+    const re = HASH_LANGS.has(lower) ? HASH_RE : SLASH_RE;
     res = raw.map((line) => {
       if (!line) return [{ cls: '', text: '' }];
       const spans: HighlightSpan[] = [];
@@ -350,20 +342,20 @@ export function highlightCodeLines(code: string, lang: string): HighlightSpan[][
       re.lastIndex = 0;
       for (let m: RegExpExecArray | null; (m = re.exec(line)) !== null; ) {
         if (m.index > last) spans.push({ cls: '', text: line.slice(last, m.index) });
-        if (m[1] !== undefined) spans.push({ cls: 'com', text: m[1] });
-        else if (m[2] !== undefined) spans.push({ cls: 'str', text: m[2] });
-        else if (m[3] !== undefined) spans.push({ cls: 'num', text: m[3] });
-        else if (m[4] !== undefined) {
-          const w = m[4];
-          const cls: HighlightSpan['cls'] = KEYWORDS.has(w)
-            ? 'kw'
-            : /^[A-Z][A-Za-z0-9_]*$/.test(w)
-              ? 'typ'
-              : line[re.lastIndex] === '('
-                ? 'fn'
-                : '';
-          spans.push({ cls, text: w });
-        }
+        const cls: HighlightSpan['cls'] = m[1]
+          ? 'com'
+          : m[2]
+            ? 'str'
+            : m[3]
+              ? 'num'
+              : KEYWORDS.has(m[4])
+                ? 'kw'
+                : /^[A-Z]/.test(m[4])
+                  ? 'typ'
+                  : line[re.lastIndex] === '('
+                    ? 'fn'
+                    : '';
+        spans.push({ cls, text: m[0] });
         last = re.lastIndex;
       }
       if (last < line.length) spans.push({ cls: '', text: line.slice(last) });

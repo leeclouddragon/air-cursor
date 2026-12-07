@@ -50,7 +50,7 @@
         <div class="lightbox-actions">
           {#if onOpenLocalPath && !path.startsWith('data:')}
             <button class="lightbox-btn" onclick={() => onOpenLocalPath?.(path)}>
-              <span>{i18n.t.openOriginal}</span>
+              <span>{i18n.t.openInFinder}</span>
               <Icon name="arrow-up-right" size={12} />
             </button>
           {/if}

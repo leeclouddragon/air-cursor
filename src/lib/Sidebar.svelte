@@ -168,7 +168,7 @@
 {#snippet draftRow()}
   <div class="session-row active is-draft-row">
     <span class="ico-slot"><CliIcon type={selectedCli} size={16} /></span>
-    <span class="row-label">{i18n.t.draftTitle}</span>
+    <span class="row-label">{i18n.t.newTask}</span>
     <span class="row-time-static">{i18n.t.justNow}</span>
   </div>
 {/snippet}
@@ -290,29 +290,19 @@
               onclick={(e) => e.stopPropagation()}
               onkeydown={(e) => e.key === 'Escape' && onShowAgentFilter(false)}
             >
-              <button
-                class="filter-item {agentFilter === null ? 'is-selected' : ''}"
-                onclick={() => {
-                  onAgentFilter(null);
-                  onShowAgentFilter(false);
-                }}
-              >
-                <span>{i18n.t.filterAllAgents}</span>
-                {#if agentFilter === null}<Icon name="check" size={12} />{/if}
-              </button>
-              {#each filterableClis as c (c.cli_type)}
+              {#each [null, ...filterableClis.map((c) => c.cli_type)] as opt (opt ?? 'all')}
                 <button
-                  class="filter-item {agentFilter === c.cli_type ? 'is-selected' : ''}"
+                  class="filter-item {agentFilter === opt ? 'is-selected' : ''}"
                   onclick={() => {
-                    onAgentFilter(agentFilter === c.cli_type ? null : c.cli_type);
+                    onAgentFilter(opt && agentFilter === opt ? null : opt);
                     onShowAgentFilter(false);
                   }}
                 >
                   <span class="filter-item-left">
-                    <CliIcon type={c.cli_type} size={16} />
-                    <span>{cliGroupName(c.cli_type)}</span>
+                    {#if opt}<CliIcon type={opt} size={16} />{/if}
+                    <span>{opt ? cliGroupName(opt) : i18n.t.filterAllAgents}</span>
                   </span>
-                  {#if agentFilter === c.cli_type}<Icon name="check" size={12} />{/if}
+                  {#if agentFilter === opt}<Icon name="check" size={12} />{/if}
                 </button>
               {/each}
             </GlassSurface>
