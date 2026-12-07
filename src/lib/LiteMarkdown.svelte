@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { highlightCodeLines, parseMarkdown, type InlineToken, type ListBlock, type MdBlock } from './markdown';
+  import { highlightCodeHtml, parseMarkdown, type InlineToken, type ListBlock, type MdBlock } from './markdown';
   import { i18n } from './i18n.svelte';
+  import { copyClipboard } from './helpers';
   import { loadImageDataUrl } from './ipc';
   import { GlassSwap } from './liquid-glass';
   import Icon from './Icon.svelte';
@@ -61,14 +62,9 @@
   });
 
   async function copyCode(idx: number, code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
+    if (await copyClipboard(code)) {
       copiedIdx = idx;
-      window.setTimeout(() => {
-        if (copiedIdx === idx) copiedIdx = null;
-      }, 1500);
-    } catch {
-      // ignore
+      setTimeout(() => { if (copiedIdx === idx) copiedIdx = null; }, 1500);
     }
   }
 
@@ -79,18 +75,8 @@
       else window.open(href, '_blank', 'noopener,noreferrer');
       return;
     }
-    let path = href;
-    if (href.startsWith('file://')) {
-      path = href.slice(7);
-      try {
-        path = decodeURIComponent(path);
-      } catch {
-        // Use the original path if a filename contains a literal percent sign.
-      }
-    } else if (!href.startsWith('/') && !href.startsWith('~/')) {
-      return;
-    }
-    onOpenLocalPath?.(path.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, ''));
+    if (!href.startsWith('file://') && !href.startsWith('/') && !href.startsWith('~/')) return;
+    onOpenLocalPath?.(cleanLocalHref(href));
   }
 </script>
 
@@ -157,7 +143,6 @@
 {#snippet renderBlocks(list: MdBlock[], offset: number)}
   {#each list as b, idx (offset + idx)}
     {#if b.kind === 'code'}
-      {@const highlighted = highlightCodeLines(b.code, b.lang)}
       <div class="md-code-wrap">
         <div class="md-code-bar mono">
           <span class="md-code-lang">{b.lang || 'text'}</span>
@@ -168,7 +153,7 @@
             <GlassSwap text={copiedIdx === offset + idx ? i18n.t.copied : i18n.t.copy} />
           </button>
         </div>
-        <pre class="md-pre mono"><code>{#each highlighted as lineSpans, lIdx}{#if lIdx > 0}{'\n'}{/if}{#if lineSpans.length === 1 && (lineSpans[0].cls === 'add' || lineSpans[0].cls === 'del' || lineSpans[0].cls === 'hunk')}<span class="hl-line hl-{lineSpans[0].cls}">{lineSpans[0].text}</span>{:else}{#each lineSpans as sp}{#if sp.cls}<span class="hl-{sp.cls}">{sp.text}</span>{:else}{sp.text}{/if}{/each}{/if}{/each}</code></pre>
+        <pre class="md-pre mono"><code>{@html highlightCodeHtml(b.code, b.lang)}</code></pre>
       </div>
     {:else if b.kind === 'heading'}
       <div class="md-h md-h{b.level}">{@render renderInline(b.content)}</div>
@@ -208,11 +193,11 @@
 <div class="md">{@render renderBlocks(blocks, 0)}</div>
 
 <style>
-  .md { display: flex; flex-direction: column; gap: 10px; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); font-weight: 400; }
+  .md { display: flex; flex-direction: column; gap: 11px; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); letter-spacing: -0.01em; font-weight: 400; }
   .md-p { white-space: pre-wrap; word-break: break-word; }
   .md-h { font-weight: 600; color: var(--text-primary); font-size: var(--fs-content); line-height: var(--lh-content); margin-top: 8px; }
-  .md-h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); letter-spacing: -0.02em; margin-top: 14px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-  .md-h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); letter-spacing: -0.015em; margin-top: 12px; }
+  .md-h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); letter-spacing: -0.022em; margin-top: 14px; }
+  .md-h2 { font-size: var(--fs-h2); line-height: var(--lh-h2); letter-spacing: -0.018em; margin-top: 13px; }
   .md-h4, .md-h5, .md-h6 { color: var(--text-secondary); }
   .md-hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
   .md-list { padding-left: 20px; display: flex; flex-direction: column; gap: 5px; }
@@ -220,37 +205,27 @@
   .md-list :global(.md-list) { margin-top: 4px; padding-left: 18px; }
   .md-task-item { list-style: none; margin-left: -20px; display: flex; align-items: flex-start; gap: 9px; }
   .md-task-body { flex: 1; min-width: 0; }
-  .md-check { width: 15px; height: 15px; margin-top: 5px; border-radius: 4.5px; border: 1px solid var(--border-strong); background: var(--bg-code); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--on-solid); }
+  .md-check { width: 15px; height: 15px; margin-top: 5px; border-radius: 4px; border: 1px solid var(--border-strong); background: var(--bg-code); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--on-solid); }
   .md-check.is-checked { background: var(--text-primary); border-color: var(--text-primary); color: var(--bg-canvas); }
   .md-quote { border-left: 2px solid var(--border-strong); padding: 2px 0 2px 14px; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; }
-  .md-link { color: inherit; text-decoration: underline; text-underline-offset: 0.15em; cursor: pointer; }
-  .md-link:hover { color: var(--accent); }
-  .md-img-btn { display: inline-flex; margin: 4px 4px 4px 0; padding: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-surface); vertical-align: middle; }
-  .md-img-btn:hover { border-color: var(--border-focus); }
+  .md-link { color: inherit; text-decoration: underline; text-underline-offset: 0.16em; text-decoration-color: var(--border-focus); cursor: pointer; transition: color 120ms ease, text-decoration-color 120ms ease; }
+  .md-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
+  .md-img-btn { display: inline-flex; margin: 4px 4px 4px 0; padding: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-code); vertical-align: middle; transition: border-color 140ms ease, box-shadow 160ms ease; }
+  .md-img-btn:hover { border-color: var(--border-focus); box-shadow: var(--glass-shadow-subtle); }
   .md-img { display: block; max-width: 280px; max-height: 180px; object-fit: cover; }
   .md-img-placeholder { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
-  .md-inline-code { padding: 1.5px 6px; border-radius: 5.5px; background: var(--bg-inline-code); color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
-  .md-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); }
+  .md-inline-code { padding: 1px 5px; border-radius: var(--radius-xs); border: 1px solid var(--border); background: var(--bg-inline-code); color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
+  .md-table-wrap { width: 100%; overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); }
   .md-table { width: 100%; border-collapse: collapse; font-size: var(--fs-ui); line-height: var(--lh-ui); }
-  .md-table th, .md-table td { padding: 10px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  .md-table th { font-weight: 500; background: var(--bg-surface); color: var(--text-secondary); white-space: nowrap; }
+  .md-table th, .md-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .md-table th { font-weight: 500; background: var(--bg-elevated-subtle); color: var(--text-secondary); white-space: nowrap; }
   .md-table tbody tr:last-child td { border-bottom: none; }
   .md-table tbody tr:hover td { background: var(--bg-surface); }
-  .md-code-wrap { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); overflow: hidden; margin: 3px 0; }
-  .md-code-bar { display: flex; justify-content: space-between; align-items: center; padding: 7px 11px 7px 14px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: var(--fs-code); line-height: var(--lh-code); }
+  .md-code-wrap { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-code); overflow: hidden; margin: 2px 0; }
+  .md-code-bar { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px 6px 13px; border-bottom: 1px solid var(--border); background: var(--bg-elevated-subtle); color: var(--text-muted); font-size: var(--fs-code); line-height: var(--lh-code); }
   .md-code-lang { text-transform: lowercase; letter-spacing: 0.02em; }
-  .btn-copy { padding: 2px 8px; border-radius: 6px; font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
+  .btn-copy { padding: 2px 7px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
   .btn-copy:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
   .btn-copy.is-copied { color: var(--green); }
-  .md-pre { padding: 13px 15px; overflow-x: auto; white-space: pre; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
-  .hl-kw { color: var(--syn-kw); font-weight: 500; }
-  .hl-str { color: var(--syn-str); }
-  .hl-num { color: var(--syn-num); }
-  .hl-com { color: var(--syn-com); font-style: italic; }
-  .hl-typ { color: var(--syn-typ); }
-  .hl-fn { color: var(--syn-fn); }
-  .hl-line { display: inline-block; min-width: 100%; margin: 0 -15px; padding: 0 15px; }
-  .hl-add { background: var(--diff-add-bg); color: var(--green); }
-  .hl-del { background: var(--diff-del-bg); color: var(--red); }
-  .hl-hunk { color: var(--accent); background: var(--diff-hunk-bg); }
+  .md-pre { padding: 12px 14px; overflow-x: auto; overscroll-behavior-x: contain; white-space: pre; color: var(--text-primary); font-size: var(--fs-code); line-height: var(--lh-code); }
 </style>

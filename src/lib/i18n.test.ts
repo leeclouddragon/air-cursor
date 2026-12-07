@@ -41,6 +41,8 @@ describe('i18n EN / ZH dictionary parity', () => {
       agentTaskCount: ['Codex', 2],
       agentNotInstalled: ['Claude'],
       newTaskInProject: ['air-cursor'],
+      autoEvery: [60],
+      showArchived: [2],
       memShellCli: [2],
       memSavedPct: [92],
       usageChats: [3],

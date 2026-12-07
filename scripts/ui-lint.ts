@@ -2,7 +2,7 @@
 /**
  * AirCursor UI Design-System Linter (`bun run lint`)
  *
- * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (21 rules):
+ * Enforces the Codex Desktop 5-step typography, Cursor 3-tier icon grid & macOS Tahoe UI spec (30 rules):
  *  1. typography/no-raw-font-size      — All component font-size values must use canonical `var(--fs-*)`
  *  2. typography/canonical-scale       — Only canonical `--fs-*` / `--lh-*` tokens may be used
  *  3. typography/min-12px-floor        — No `--fs-*` definition below 12px (zero illegible 10/11px text)
@@ -24,6 +24,15 @@
  * 19. conversation/steps-and-media-discipline — Enforce dot-free Steps checklist, image thumbnails + lightbox, Quote, Retry & ⌘F find
  * 20. composer/agent-surface-parity           — Enforce @ file mentions, / local Skills, running Queue, Mode selector & ↑ prompt history
  * 21. brand/macos-dock-icon-hig-grid          — Enforce Apple 824/1024 macOS Dock squircle grid, tight web favicon crop & exact PNG/ICNS assets
+ * 22. surface/no-scroll-on-glass-surface      — Forbid overflow scrolling directly on <GlassSurface> (prevents scrolling .lg-rim double-border & text clipping)
+ * 23. interaction/single-active-menu-item     — Forbid dual :hover + .active/.selected highlight rules & enforce onmouseenter + scrollIntoView in listboxes
+ * 24. layout/z-index-layer-hierarchy          — Enforce canonical --z-* ladder & monotonic overlay stacking (jump < chrome < composer < floating < popover < modal < lightbox < hud)
+ * 25. surface/popover-craft-discipline        — Enforce opaque-elevated variant="menu" popovers, overscroll-behavior: contain, integer radii & clean dividers
+ * 26. copy/no-trailing-ellipsis-clutter       — Forbid trailing … / ... on status, loading, placeholder & action copy and bare … placeholders in markup
+ * 27. interaction/no-global-button-scale      — Forbid global button:active scale wobble & hover scale-up bloat on GlassSurface buttons
+ * 28. typography/editorial-polish-discipline  — Enforce un-underlined chat H1, vertical find chevrons, tabular-nums counters, var(--scrim) & zero window-recess blur
+ * 29. inspector/drawer-and-diff-discipline    — Enforce InspectorDrawer overscroll containment, tabular-nums diff stats, syntax-highlighted unified diff & two-step discard guard
+ * 30. agy/feature-parity-surface-gate         — Enforce Antigravity 2.0 parity surface: Inspector (Changes/Logs/Artifacts), 4-tab Settings (Customizations/Automations/Width/Notifications), Pin/Archive/Fork & grouped @ mentions
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -430,7 +439,7 @@ export function lintSvelteFile(file: string, content: string): LintIssue[] {
         message: `Icon registry default size=${defMatch[1]} must be 12, 14, or 16.`,
       });
     }
-    for (const m of templateOnly.matchAll(/\bstroke-width="([^"]+)"/g)) {
+    for (const m of content.matchAll(/\bstroke-width="([^"]+)"/g)) {
       if (!ALLOWED_ICON_STROKES.has(m[1])) {
         issues.push({
           file,
@@ -1045,7 +1054,12 @@ export function lintConversationStepsAndMedia(
 
   // 1. Steps checklist structure: flush-left .steps-rail with 14px outline icons (check/close/circle) + shimmer on in_progress
   const stepIco = msgTpl.match(/<span\b[^>]*class="[^"]*\bstep-ico\b[^"]*"[^>]*>([\s\S]*?)<\/span>/);
-  if (!stepIco || !/<Icon\b[^>]*name="check"[^>]*size=\{\s*14\s*\}/.test(stepIco[1]) || !/<Icon\b[^>]*name="circle"[^>]*size=\{\s*14\s*\}/.test(stepIco[1])) {
+  const hasStepIcons =
+    stepIco &&
+    /<Icon\b[^>]*size=\{\s*14\s*\}/.test(stepIco[1]) &&
+    /['"]check['"]/.test(stepIco[1]) &&
+    /['"]circle['"]/.test(stepIco[1]);
+  if (!hasStepIcons) {
     issues.push({
       file: msgFile,
       line: 1,
@@ -1255,6 +1269,519 @@ export function lintBrandIconGrid(
   return issues;
 }
 
+/** Rule 22: Forbid overflow-y/overflow scroll directly on <GlassSurface> (prevents scrolling .lg-rim over menu rows and clipping text). */
+export function lintNoScrollOnGlassSurface(file: string, content: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const tpl = stripTemplateRegions(content);
+  const { css, offset } = extractCssBody(content);
+
+  if (file.endsWith('GlassSurface.svelte')) {
+    if (!/\bvariant\s*!==\s*['"]menu['"]/.test(content) || !/\.lg-menu\s*\{/.test(css)) {
+      issues.push({
+        file,
+        line: 1,
+        rule: 'surface/no-scroll-on-glass-surface',
+        message: 'GlassSurface.svelte must support opaque-elevated variant="menu" without mounting the WebGL <canvas class="lg-rim">.',
+      });
+    }
+    return issues;
+  }
+
+  const glassClasses = new Set<string>();
+  for (const m of tpl.matchAll(/<GlassSurface\b[^>]*\bclass="([^"]+)"[^>]*>/gi)) {
+    const raw = m[1].replace(/\{[^}]*\}/g, ' ');
+    for (const cls of raw.split(/\s+/)) {
+      if (cls && /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cls)) glassClasses.add(cls);
+    }
+  }
+  if (!glassClasses.size || !css) return issues;
+
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+    const sel = m[1];
+    const body = m[2];
+    if (!/\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)\b/i.test(body)) continue;
+    for (const cls of glassClasses) {
+      if (new RegExp(`\\.${cls}(?![a-zA-Z0-9_-])`).test(sel)) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, offset + (m.index ?? 0)),
+          rule: 'surface/no-scroll-on-glass-surface',
+          message: `Class ".${cls}" is mounted on <GlassSurface> and must not set overflow auto/scroll directly (causes scrolling .lg-rim double-border & clipped rows). Wrap scrollable items in an inner scroll container.`,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 23: Prevent dual simultaneous hover + active/selected highlights in menus & enforce listbox pointer/scroll sync. */
+export function lintSingleActiveMenuItem(file: string, content: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const tpl = stripTemplateRegions(content);
+  const { css, offset } = extractCssBody(content);
+
+  if (css) {
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      const sel = m[1];
+      const body = m[2];
+      if (!/\bbackground(?:-color)?\s*:/i.test(body)) continue;
+      // Detect selectors combining :hover with .active or .selected on the same menu item class
+      for (const itemMatch of sel.matchAll(/\.([a-z0-9_-]+):hover\b/gi)) {
+        const cls = itemMatch[1];
+        const hasActiveOrSelected = new RegExp(`\\.${cls}\\.(?:active|selected)\\b`).test(sel);
+        if (hasActiveOrSelected) {
+          issues.push({
+            file,
+            line: lineOfOffset(content, offset + (m.index ?? 0)),
+            rule: 'interaction/single-active-menu-item',
+            message: `Selector combines ".${cls}:hover" with ".${cls}.active/.selected" on the same background rule — causes two menu rows to highlight simultaneously. Sync active index via onmouseenter and highlight only ".active" (or use checkmark-only ".selected").`,
+          });
+        }
+      }
+    }
+  }
+
+  if (/\brole="listbox"/.test(tpl) || /\brole="option"/.test(tpl)) {
+    if (!/\bonmouseenter\s*=/.test(tpl)) {
+      issues.push({
+        file,
+        line: 1,
+        rule: 'interaction/single-active-menu-item',
+        message: 'Keyboard-navigable listbox menus must sync active index on pointer hover via onmouseenter.',
+      });
+    }
+    if (!/\bscrollIntoView\s*\(/.test(content)) {
+      issues.push({
+        file,
+        line: 1,
+        rule: 'interaction/single-active-menu-item',
+        message: 'Keyboard-navigable listbox menus must call scrollIntoView({ block: "nearest" }) so ArrowUp/ArrowDown never moves selection off-screen.',
+      });
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 24: Enforce canonical --z-* layer ladder and monotonic overlay stacking across app surfaces. */
+export function lintZIndexHierarchy(
+  appCssText: string,
+  componentSources: Array<{ file: string; content: string }>
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const cleanCss = stripCssComments(appCssText);
+  const expectedOrder = [
+    '--z-fade',
+    '--z-jump',
+    '--z-chrome',
+    '--z-composer',
+    '--z-floating',
+    '--z-popover',
+    '--z-modal',
+    '--z-lightbox',
+    '--z-hud',
+  ];
+  const zVals = new Map<string, number>();
+  for (const m of cleanCss.matchAll(/(--z-[a-z0-9-]+)\s*:\s*(\d+)\s*;/gi)) {
+    zVals.set(m[1], Number(m[2]));
+  }
+  for (let i = 0; i < expectedOrder.length; i++) {
+    const tok = expectedOrder[i];
+    if (!zVals.has(tok)) {
+      issues.push({
+        file: 'src/app.css',
+        line: 1,
+        rule: 'layout/z-index-layer-hierarchy',
+        message: `Missing canonical z-index token "${tok}" in src/app.css.`,
+      });
+    } else if (i > 0) {
+      const prev = expectedOrder[i - 1];
+      if (zVals.has(prev) && zVals.get(tok)! <= zVals.get(prev)!) {
+        issues.push({
+          file: 'src/app.css',
+          line: 1,
+          rule: 'layout/z-index-layer-hierarchy',
+          message: `Z-index inversion: "${tok}" (${zVals.get(tok)}) must be strictly greater than "${prev}" (${zVals.get(prev)}).`,
+        });
+      }
+    }
+  }
+
+  for (const { file, content } of componentSources) {
+    const { css, offset } = extractCssBody(content);
+    if (!css) continue;
+    for (const m of css.matchAll(/\bz-index\s*:\s*(\d+)\s*;/gi)) {
+      const n = Number(m[1]);
+      if (n >= 10) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, offset + (m.index ?? 0)),
+          rule: 'layout/z-index-layer-hierarchy',
+          message: `Hardcoded overlay "z-index: ${n}" is forbidden; use a canonical var(--z-*) token from src/app.css to prevent layer collisions.`,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 25: Enforce opaque-elevated popover craft (variant="menu", overscroll containment, integer radii, clean dividers). */
+export function lintPopoverCraftDiscipline(
+  appCssText: string,
+  componentSources: Array<{ file: string; content: string }>
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const cleanCss = stripCssComments(appCssText);
+
+  for (const m of cleanCss.matchAll(/--glass-popover-bg\s*:\s*rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)/gi)) {
+    const alpha = Number(m[1]);
+    if (alpha < 0.96) {
+      issues.push({
+        file: 'src/app.css',
+        line: lineOfOffset(appCssText, m.index ?? 0),
+        rule: 'surface/popover-craft-discipline',
+        message: `--glass-popover-bg alpha (${alpha}) is too translucent (< 0.96) and bleeds background text/buttons through floating menus.`,
+      });
+    }
+  }
+
+  const menuClasses = new Set([
+    'slash-menu',
+    'mention-menu',
+    'cfg-popover',
+    'more-menu',
+    'filter-menu',
+    'usage-pop',
+    'palette-box',
+    'ap-card',
+    'lightbox-card',
+    'find-bar',
+  ]);
+  const scrollListClasses = new Set(['menu-scroll', 'cfg-sublist', 'palette-list', 'sidebar-scroll', 'rail-log']);
+
+  for (const { file, content } of componentSources) {
+    const tpl = stripTemplateRegions(content);
+    const { css, offset } = extractCssBody(content);
+
+    for (const m of tpl.matchAll(/<GlassSurface\b([^>]*)>/gi)) {
+      const attrs = m[1];
+      const clsMatch = attrs.match(/\bclass="([^"]+)"/);
+      if (!clsMatch) continue;
+      const tokens = clsMatch[1].split(/\s+/);
+      const hit = tokens.find((t) => menuClasses.has(t));
+      if (hit && !/\bvariant="menu"/.test(attrs)) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, m.index ?? 0),
+          rule: 'surface/popover-craft-discipline',
+          message: `Floating surface ".${hit}" on <GlassSurface> must use variant="menu" for crisp opaque elevation without WebGL rim bleed.`,
+        });
+      }
+    }
+
+    if (!css) continue;
+    for (const m of css.matchAll(/\bborder-radius\s*:\s*(\d+\.\d+)px/gi)) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, offset + (m.index ?? 0)),
+        rule: 'surface/popover-craft-discipline',
+        message: `Half-pixel border-radius "${m[1]}px" is forbidden; use canonical integer radius tokens.`,
+      });
+    }
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      const sel = m[1];
+      const body = m[2];
+      for (const sc of scrollListClasses) {
+        if (new RegExp(`\\.${sc}(?![a-zA-Z0-9_-])`).test(sel) && /\boverflow(?:-y)?\s*:\s*auto\b/i.test(body)) {
+          if (!/\boverscroll-behavior(?:-y)?\s*:\s*contain\b/i.test(body)) {
+            issues.push({
+              file,
+              line: lineOfOffset(content, offset + (m.index ?? 0)),
+              rule: 'surface/popover-craft-discipline',
+              message: `Scrollable menu/pane ".${sc}" must set "overscroll-behavior: contain" so wheel scroll never leaks behind it.`,
+            });
+          }
+        }
+      }
+      if (/\.cfg-back(?![a-zA-Z0-9_-])/.test(sel) && /\bborder-bottom\s*:/i.test(body)) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, offset + (m.index ?? 0)),
+          rule: 'surface/popover-craft-discipline',
+          message: 'Do not place border-bottom directly on rounded ".cfg-back"; separate with a dedicated ".cfg-divider".',
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 26: Forbid trailing ellipsis clutter (… / ...) in UI copy and bare … placeholders in markup. */
+export function lintNoEllipsisClutter(
+  i18nFile: string,
+  i18nContent: string,
+  svelteSources: Array<{ file: string; content: string }> = []
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  for (const m of i18nContent.matchAll(/(['"`])([^'"`\n]*?(?:…|\.{3}))\1/g)) {
+    issues.push({
+      file: i18nFile,
+      line: lineOfOffset(i18nContent, m.index ?? 0),
+      rule: 'copy/no-trailing-ellipsis-clutter',
+      message: `Trailing ellipsis in UI copy (${m[0]}) is forbidden; use crisp Tier-1 status/action labels without trailing dots (pair active states with .shimmer-text).`,
+    });
+  }
+  for (const { file, content } of svelteSources) {
+    const tpl = stripTemplateRegions(content);
+    for (const m of tpl.matchAll(/>\s*(?:…|\.{3})\s*</g)) {
+      issues.push({
+        file,
+        line: lineOfOffset(content, m.index ?? 0),
+        rule: 'copy/no-trailing-ellipsis-clutter',
+        message: `Bare ellipsis placeholder "${m[0].trim()}" is forbidden in component markup; use clean localized loading copy.`,
+      });
+    }
+  }
+  return issues;
+}
+
+/** Rule 27: Forbid global button:active scale wobble in app.css and hover scale-up bloat in GlassSurface.svelte. */
+export function lintNoGlobalButtonScale(appCssText: string, glassSurfaceText: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const cleanApp = stripCssComments(appCssText);
+  for (const m of cleanApp.matchAll(/(?:^|[}\s])button[^{]*:active\s*\{([^}]+)\}/gi)) {
+    if (/\btransform\s*:\s*scale\(/i.test(m[1])) {
+      issues.push({
+        file: 'src/app.css',
+        line: lineOfOffset(appCssText, m.index ?? 0),
+        rule: 'interaction/no-global-button-scale',
+        message: 'Global "button:active { transform: scale(...) }" causes full-width menu rows & toggles to wobble on click; scope press scale to compact icon/pill buttons only.',
+      });
+    }
+  }
+  const { css, offset } = extractCssBody(glassSurfaceText);
+  for (const m of css.matchAll(/([^{}]*:hover[^{}]*)\{([^}]+)\}/gi)) {
+    if (/\btransform\s*:\s*scale\(\s*1\.\d+/i.test(m[2])) {
+      issues.push({
+        file: 'src/lib/liquid-glass/GlassSurface.svelte',
+        line: lineOfOffset(glassSurfaceText, offset + (m.index ?? 0)),
+        rule: 'interaction/no-global-button-scale',
+        message: 'Hover scale-up bloat ("transform: scale(1.0...)") is forbidden on GlassSurface controls; keep hover states calm and native.',
+      });
+    }
+  }
+  return issues;
+}
+
+/** Rule 28: Enforce editorial typography & modal scrim polish across chat, sidebar, find bar, and modals. */
+export function lintEditorialPolish(files: {
+  markdown: string;
+  messageList: string;
+  sidebar: string;
+  app: string;
+  modals: Array<{ file: string; content: string }>;
+}): LintIssue[] {
+  const issues: LintIssue[] = [];
+
+  const mdCss = extractCssBody(files.markdown);
+  const h1Rule = mdCss.css.match(/(?:^|[\s}])\.md-h1\s*\{([^}]+)\}/);
+  if (h1Rule && /\bborder-bottom\s*:/i.test(h1Rule[1])) {
+    issues.push({
+      file: 'src/lib/LiteMarkdown.svelte',
+      line: lineOfOffset(files.markdown, mdCss.offset + (h1Rule.index ?? 0)),
+      rule: 'typography/editorial-polish-discipline',
+      message: '".md-h1" in chat prose must not render a GitHub-style border-bottom underline.',
+    });
+  }
+
+  const msgTpl = stripTemplateRegions(files.messageList);
+  const findSection = msgTpl.match(/class="find-bar"[\s\S]*?<\/GlassSurface>/);
+  if (findSection) {
+    if (!findSection[0].includes('name="chevron-up"') || !findSection[0].includes('name="chevron-down"')) {
+      issues.push({
+        file: 'src/lib/VirtualMessageList.svelte',
+        line: lineOfOffset(files.messageList, findSection.index ?? 0),
+        rule: 'typography/editorial-polish-discipline',
+        message: 'Vertical in-conversation ".find-bar" must use "chevron-up" and "chevron-down" icons, not left/right chevrons.',
+      });
+    }
+  }
+  const msgCss = extractCssBody(files.messageList);
+  const hitRule = msgCss.css.match(/\.row-wrap\.is-find-hit\s*\{([^}]+)\}/);
+  if (hitRule && /\bmargin\s*:\s*[^;]*-\d+px/i.test(hitRule[1])) {
+    issues.push({
+      file: 'src/lib/VirtualMessageList.svelte',
+      line: lineOfOffset(files.messageList, msgCss.offset + (hitRule.index ?? 0)),
+      rule: 'typography/editorial-polish-discipline',
+      message: '".row-wrap.is-find-hit" must not use negative horizontal margins (causes layout shift); use box-shadow accent highlight.',
+    });
+  }
+  for (const counterCls of ['.find-count', '.steps-ratio']) {
+    const r = msgCss.css.match(new RegExp(`(?:^|[\\s}])${counterCls.replace('.', '\\.')}\\s*\\{([^}]+)\\}`));
+    if (r && !/\bfont-variant-numeric\s*:\s*tabular-nums\b/i.test(r[1])) {
+      issues.push({
+        file: 'src/lib/VirtualMessageList.svelte',
+        line: lineOfOffset(files.messageList, msgCss.offset + (r.index ?? 0)),
+        rule: 'typography/editorial-polish-discipline',
+        message: `Counter "${counterCls}" must set "font-variant-numeric: tabular-nums" to prevent horizontal digit jitter.`,
+      });
+    }
+  }
+
+  const sideCss = extractCssBody(files.sidebar);
+  const sideRule = sideCss.css.match(/(?:^|[\s}])\.sidebar\s*\{([^}]+)\}/);
+  if (sideRule && /\bbackdrop-filter\s*:/i.test(sideRule[1])) {
+    issues.push({
+      file: 'src/lib/Sidebar.svelte',
+      line: lineOfOffset(files.sidebar, sideCss.offset + (sideRule.index ?? 0)),
+      rule: 'typography/editorial-polish-discipline',
+      message: 'Opaque ".sidebar" must not set redundant backdrop-filter (wasted GPU compositing layer).',
+    });
+  }
+  const metaRule = sideCss.css.match(/\.row-meta[^{]*\{([^}]+)\}/);
+  if (metaRule && !/\bfont-variant-numeric\s*:\s*tabular-nums\b/i.test(metaRule[1])) {
+    issues.push({
+      file: 'src/lib/Sidebar.svelte',
+      line: lineOfOffset(files.sidebar, sideCss.offset + (metaRule.index ?? 0)),
+      rule: 'typography/editorial-polish-discipline',
+      message: 'Sidebar timestamp ".row-meta" must set "font-variant-numeric: tabular-nums".',
+    });
+  }
+
+  if (/\bis-recessed\b/.test(files.app)) {
+    issues.push({
+      file: 'src/App.svelte',
+      line: 1,
+      rule: 'typography/editorial-polish-discipline',
+      message: 'Whole-window ".is-recessed" scale-down transform causes desktop font blur and is forbidden; use calm var(--scrim) modals.',
+    });
+  }
+
+  for (const { file, content } of files.modals) {
+    const mCss = extractCssBody(content);
+    for (const m of mCss.css.matchAll(/([^{}]*-backdrop[^{}]*)\{([^}]+)\}/gi)) {
+      if (/\bbackground\s*:\s*rgba\(/i.test(m[2])) {
+        issues.push({
+          file,
+          line: lineOfOffset(content, mCss.offset + (m.index ?? 0)),
+          rule: 'typography/editorial-polish-discipline',
+          message: `Modal backdrop "${m[1].trim()}" must use "background: var(--scrim)" instead of a hardcoded rgba() overlay.`,
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 29: Enforce InspectorDrawer scroll discipline, tabular-nums stats, diff highlighter & guarded two-step revert. */
+export function lintInspectorDrawerDiscipline(inspectorText: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const file = 'src/lib/InspectorDrawer.svelte';
+  const { css, offset } = extractCssBody(inspectorText);
+
+  for (const sel of ['.insp-body', '.insp-file-list', '.diff-pre', '.insp-log-pre']) {
+    const escaped = sel.replace('.', '\\.');
+    const m = css.match(new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]+)\\}`));
+    if (!m || !/\boverscroll-behavior\s*:\s*contain\b/.test(m[1])) {
+      issues.push({
+        file,
+        line: m ? lineOfOffset(inspectorText, offset + (m.index ?? 0)) : 1,
+        rule: 'inspector/drawer-and-diff-discipline',
+        message: `Inspector scroll pane "${sel}" must declare "overscroll-behavior: contain".`,
+      });
+    }
+  }
+
+  for (const sel of ['.git-totals', '.insp-file-stats']) {
+    const escaped = sel.replace('.', '\\.');
+    const m = css.match(new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]+)\\}`));
+    if (!m || !/\bfont-variant-numeric\s*:\s*tabular-nums\b/.test(m[1])) {
+      issues.push({
+        file,
+        line: m ? lineOfOffset(inspectorText, offset + (m.index ?? 0)) : 1,
+        rule: 'inspector/drawer-and-diff-discipline',
+        message: `Inspector counter "${sel}" must declare "font-variant-numeric: tabular-nums".`,
+      });
+    }
+  }
+
+  if (!/highlightCode(?:Html|Lines)\([^)]*['"]diff['"]/.test(inspectorText)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'inspector/drawer-and-diff-discipline',
+      message: 'InspectorDrawer must highlight Git unified diffs using highlightCodeHtml(..., "diff") or highlightCodeLines(..., "diff").',
+    });
+  }
+
+  if (!/confirmDiscard/.test(inspectorText) || !/gitDiscardFile/.test(inspectorText)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'inspector/drawer-and-diff-discipline',
+      message: 'InspectorDrawer must guard gitDiscardFile behind an explicit two-step confirmation state ("confirmDiscard").',
+    });
+  }
+
+  return issues;
+}
+
+/** Rule 30: Enforce Antigravity 2.0 feature-parity surface (Inspector, 4-tab Settings, Pin/Archive/Fork, grouped @ mentions, IPC bridge). */
+export function lintAgyFeatureParity(files: {
+  app: string;
+  sidebar: string;
+  composer: string;
+  appearance: string;
+  ipc: string;
+}): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const check = (file: string, content: string, patterns: Array<[RegExp, string]>) => {
+    for (const [re, msg] of patterns) {
+      if (!re.test(content)) {
+        issues.push({ file, line: 1, rule: 'agy/feature-parity-surface-gate', message: msg });
+      }
+    }
+  };
+
+  check('src/App.svelte', files.app, [
+    [/<InspectorDrawer\b/, 'App.svelte must mount <InspectorDrawer> for Changes, Logs & Artifacts inspection.'],
+    [/--stream-max-width/, 'App.svelte must apply configurable conversation width via "--stream-max-width".'],
+    [/sendDesktopNotification/, 'App.svelte must dispatch desktop notifications for background completion & approvals.'],
+    [/onAutomationRan/, 'App.svelte must subscribe to background automation runs via ipc.onAutomationRan.'],
+  ]);
+
+  check('src/lib/Sidebar.svelte', files.sidebar, [
+    [/onTogglePin/, 'Sidebar must support pinning conversations to the top Pinned section.'],
+    [/onToggleArchive/, 'Sidebar must support archiving and viewing archived conversations.'],
+    [/onForkTask/, 'Sidebar must support forking a conversation into a new branch.'],
+  ]);
+
+  check('src/lib/Composer.svelte', files.composer, [
+    [/mentionTasks/, 'Composer @ mentions must support referencing other conversations ("mentionTasks").'],
+    [/customizations/, 'Composer @ mentions must support referencing local Rules & Skills ("customizations").'],
+  ]);
+
+  check('src/lib/AppearanceModal.svelte', files.appearance, [
+    [/customizations/, 'Settings modal must include the Customizations (Rules, MCP Servers, Skills) tab.'],
+    [/automations/, 'Settings modal must include the Automations scheduled-tasks tab.'],
+    [/StreamWidth|widthCompact/, 'Settings modal must expose Conversation Width (Compact / Standard / Wide).'],
+    [/genNotifyLabel/, 'Settings modal General tab must expose the Desktop Notifications toggle.'],
+  ]);
+
+  check('src/lib/ipc.ts', files.ipc, [
+    [/getGitStatus/, 'ipc.ts must expose getGitStatus for live Git change inspection.'],
+    [/listCustomizations/, 'ipc.ts must expose listCustomizations for Rules, MCP & Skills discovery.'],
+    [/listAutomations/, 'ipc.ts must expose listAutomations for scheduled tasks.'],
+    [/sendDesktopNotification/, 'ipc.ts must expose sendDesktopNotification for native macOS alerts.'],
+  ]);
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -1274,12 +1801,18 @@ export function runUiLint(rootDir: string): LintIssue[] {
   issues.push(...lintCssTokensFile(relative(rootDir, appCssPath), appCssText));
 
   const i18nPath = join(srcDir, 'lib/i18n.svelte.ts');
-  issues.push(...lintI18nFile(relative(rootDir, i18nPath), readFileSync(i18nPath, 'utf8')));
+  const i18nText = readFileSync(i18nPath, 'utf8');
+  issues.push(...lintI18nFile(relative(rootDir, i18nPath), i18nText));
 
   const svelteFiles = collectFiles(srcDir, '.svelte');
+  const svelteSources: Array<{ file: string; content: string }> = [];
   for (const absPath of svelteFiles) {
+    const rel = relative(rootDir, absPath);
     const text = readFileSync(absPath, 'utf8');
-    issues.push(...lintSvelteFile(relative(rootDir, absPath), text));
+    svelteSources.push({ file: rel, content: text });
+    issues.push(...lintSvelteFile(rel, text));
+    issues.push(...lintNoScrollOnGlassSurface(rel, text));
+    issues.push(...lintSingleActiveMenuItem(rel, text));
   }
 
   const tauriConfText = readFileSync(join(rootDir, 'src-tauri/tauri.conf.json'), 'utf8');
@@ -1289,6 +1822,7 @@ export function runUiLint(rootDir: string): LintIssue[] {
     .join('\n');
   issues.push(...lintChromeAxisAlignment(tauriConfText, appCssText, chromeSources));
 
+  const appText = readFileSync(join(srcDir, 'App.svelte'), 'utf8');
   const composerText = readFileSync(join(srcDir, 'lib/Composer.svelte'), 'utf8');
   const markdownText = readFileSync(join(srcDir, 'lib/LiteMarkdown.svelte'), 'utf8');
   const messageListText = readFileSync(join(srcDir, 'lib/VirtualMessageList.svelte'), 'utf8');
@@ -1307,6 +1841,43 @@ export function runUiLint(rootDir: string): LintIssue[] {
   const faviconSvg = readFileSync(join(rootDir, 'public/icon.svg'), 'utf8');
   issues.push(...lintBrandIconGrid(desktopIconSvg, faviconSvg, rootDir));
 
+  // Rules 24-28: Architectural surface, z-index, microcopy, tactile interaction & editorial craft gates
+  issues.push(...lintZIndexHierarchy(appCssText, svelteSources));
+  issues.push(...lintPopoverCraftDiscipline(appCssText, svelteSources));
+  issues.push(...lintNoEllipsisClutter(relative(rootDir, i18nPath), i18nText, svelteSources));
+  const glassSurfaceText = readFileSync(join(srcDir, 'lib/liquid-glass/GlassSurface.svelte'), 'utf8');
+  issues.push(...lintNoGlobalButtonScale(appCssText, glassSurfaceText));
+  issues.push(
+    ...lintEditorialPolish({
+      markdown: markdownText,
+      messageList: messageListText,
+      sidebar: sidebarText,
+      app: appText,
+      modals: svelteSources.filter(
+        (s) =>
+          s.file.endsWith('AppearanceModal.svelte') ||
+          s.file.endsWith('CommandPalette.svelte') ||
+          s.file.endsWith('ImageLightbox.svelte')
+      ),
+    })
+  );
+
+  const inspectorText = readFileSync(join(srcDir, 'lib/InspectorDrawer.svelte'), 'utf8');
+  const appearanceText = readFileSync(join(srcDir, 'lib/AppearanceModal.svelte'), 'utf8');
+  const ipcText = readFileSync(join(srcDir, 'lib/ipc.ts'), 'utf8');
+
+  // Rules 29-30: Right Inspector Drawer craft & Antigravity 2.0 feature-parity gates
+  issues.push(...lintInspectorDrawerDiscipline(inspectorText));
+  issues.push(
+    ...lintAgyFeatureParity({
+      app: appText,
+      sidebar: sidebarText,
+      composer: composerText,
+      appearance: appearanceText,
+      ipc: ipcText,
+    })
+  );
+
   return issues;
 }
 
@@ -1314,7 +1885,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (21 design-system rules passed)');
+    console.log('ui-lint: 0 issues (30 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {

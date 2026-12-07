@@ -20,6 +20,45 @@ export interface LocalSkill {
   source: string;
 }
 
+export interface GitFileChange {
+  path: string;
+  status: string;
+  staged: boolean;
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface GitRepoStatus {
+  is_repo: boolean;
+  branch: string;
+  ahead: number;
+  behind: number;
+  files: GitFileChange[];
+}
+
+export type CustomizationKind = 'skill' | 'rule' | 'mcp';
+
+export interface CustomizationItem {
+  name: string;
+  kind: CustomizationKind;
+  description: string;
+  source: string;
+  path: string;
+}
+
+export interface AutomationJob {
+  id: string;
+  name: string;
+  prompt: string;
+  project_dir: string;
+  cli_type: CliType;
+  interval_minutes: number;
+  enabled: boolean;
+  last_run_at: number | null;
+  last_task_id: string | null;
+  created_at: number;
+}
+
 export interface QueuedMessage {
   id: string;
   text: string;

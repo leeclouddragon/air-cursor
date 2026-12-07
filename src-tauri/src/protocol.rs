@@ -79,6 +79,55 @@ pub struct LocalSkill {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitFileChange {
+    pub path: String,
+    pub status: String,
+    pub staged: bool,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GitRepoStatus {
+    pub is_repo: bool,
+    pub branch: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub files: Vec<GitFileChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomizationKind {
+    Skill,
+    Rule,
+    Mcp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomizationItem {
+    pub name: String,
+    pub kind: CustomizationKind,
+    pub description: String,
+    pub source: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationJob {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub project_dir: String,
+    pub cli_type: CliType,
+    pub interval_minutes: u32,
+    pub enabled: bool,
+    pub last_run_at: Option<u64>,
+    pub last_task_id: Option<String>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub task_id: String,
     pub title: String,
