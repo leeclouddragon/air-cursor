@@ -106,9 +106,7 @@
                 onclick={() => runItem(item)}
               >
                 <span class="palette-label">{item.label}</span>
-                {#if item.meta}
-                  <span class="palette-meta mono">{item.meta}</span>
-                {/if}
+                <span class="palette-meta mono">{item.meta ?? ''}</span>
               </button>
             {/each}
           {/if}
@@ -137,5 +135,6 @@
   .palette-item.active { background: var(--bg-surface-hover); }
   .palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .palette-meta { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-faint); flex-shrink: 0; }
+  .palette-meta:empty { display: none; }
   .palette-item.active .palette-meta { color: var(--text-muted); }
 </style>

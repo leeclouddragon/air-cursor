@@ -5,7 +5,7 @@
   import { i18n } from './lib/i18n.svelte';
   import { cliShort, copyClipboard, folderName, shortPath, sortByUrgency, store } from './lib/helpers';
   import CliIcon from './lib/CliIcon.svelte';
-  import Icon from './lib/Icon.svelte';
+  import Icon, { type IconName } from './lib/Icon.svelte';
   import Sidebar from './lib/Sidebar.svelte';
   import Composer, { type SlashCmd } from './lib/Composer.svelte';
   import CommandPalette, { type PaletteItem } from './lib/CommandPalette.svelte';
@@ -67,28 +67,28 @@
     return {};
   }
 
+  const DEF_APP: AppearanceState = { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
+
   function loadInitialAppearance(): AppearanceState {
     try {
       const saved = store.get(K_APPEARANCE);
       if (saved) {
         const p = JSON.parse(saved) as Partial<AppearanceState>;
         return {
-          mode: (['light', 'dark', 'system'] as const).includes(p.mode as 'light') ? p.mode! : 'system',
-          preset: (['cursor', 'codex', 'antigravity'] as const).includes(p.preset as 'cursor') ? p.preset! : 'cursor',
-          accent: (['default', 'orange', 'graphite', 'emerald', 'indigo'] as const).includes(p.accent as 'default') ? p.accent! : 'default',
+          mode: p.mode === 'light' || p.mode === 'dark' || p.mode === 'system' ? p.mode : 'system',
+          preset: p.preset === 'cursor' || p.preset === 'codex' || p.preset === 'antigravity' ? p.preset : 'cursor',
+          accent: p.accent === 'orange' || p.accent === 'graphite' || p.accent === 'emerald' || p.accent === 'indigo' ? p.accent : 'default',
           contrast: p.contrast === 'strong' ? 'strong' : 'default',
           width: p.width === 'compact' || p.width === 'wide' ? p.width : 'standard',
           notifications: p.notifications !== false,
         };
       }
       const legacy = store.get(K_THEME);
-      if (legacy === 'light' || legacy === 'dark') {
-        return { mode: legacy, preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
-      }
+      if (legacy === 'light' || legacy === 'dark') return { ...DEF_APP, mode: legacy };
     } catch {
       // ignore corrupt appearance cache
     }
-    return { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
+    return { ...DEF_APP };
   }
 
   function loadInitialCli(): CliType {
@@ -235,35 +235,39 @@
     const trimmed = draftText.trimStart();
     if (!trimmed.startsWith('/') || /[\n ]/.test(trimmed)) return [];
     const q = trimmed.slice(1).toLowerCase();
-    const sc = (cmd: string, desc: string, fn: () => void): SlashCmd => ({
+    const sc = (cmd: string, label: string, desc: string, icon: IconName, fn: () => void, hasSubmenu = false): SlashCmd => ({
       cmd,
+      label,
       desc,
+      icon,
+      hasSubmenu,
       run: () => {
         draftText = '';
         fn();
       },
     });
     const all: SlashCmd[] = [
-      sc('/new', i18n.t.slashNew, () => startDraft(currentDir)),
-      sc('/inspect', i18n.t.slashInspect, () => toggleInspector('changes')),
-      ...(activeTask ? [sc('/fork', i18n.t.slashFork, () => void handleForkTask(activeTask.task_id))] : []),
-      sc('/open', i18n.t.slashOpen, () => currentDir && openLocal(currentDir)),
-      sc('/plan', i18n.t.modePlanDesc, () => void setModeWithHud('plan')),
-      sc('/auto', i18n.t.modeAutoDesc, () => void setModeWithHud('auto')),
-      sc('/ask', i18n.t.modeDefaultDesc, () => void setModeWithHud('default')),
-      sc('/find', i18n.t.slashFind, () => activeTask && messageListRef?.openFind()),
-      sc('/copy', i18n.t.slashCopy, () => void copyLastReply()),
-      sc('/export', i18n.t.slashExport, () => void exportConversationMarkdown()),
-      sc('/automations', i18n.t.slashAutomations, () => openSettings('automations')),
-      sc('/customizations', i18n.t.slashCustomizations, () => openSettings('customizations')),
-      sc('/usage', i18n.t.usageTitle, () => { showUsage = true; void refreshUsage(false); }),
-      sc('/appearance', i18n.t.slashAppearance, () => openSettings('appearance')),
-      sc('/theme', theme === 'light' ? i18n.t.slashThemeDark : i18n.t.slashThemeLight, toggleTheme),
-      sc('/lang', i18n.t.slashLang, () => i18n.toggle()),
-      sc('/folder', i18n.t.slashFolder, handlePickFolder),
-      ...(activeTask?.status === 'running' ? [sc('/stop', i18n.t.slashStop, () => void stopWithHud())] : []),
+      ...(activeTask ? [sc('/archive', i18n.t.archiveTask, i18n.t.slashArchiveDesc, 'archive', () => toggleArchive(activeTask.task_id))] : []),
+      ...(activeTask ? [sc('/fork /branch', i18n.t.cmdBranch, i18n.t.slashFork, 'fork', () => void handleForkTask(activeTask.task_id), true)] : []),
+      sc('/review /inspect', i18n.t.cmdReview, i18n.t.slashInspect, 'git-branch', () => toggleInspector('changes'), true),
+      ...(activeCliInfo?.supports_fast ? [sc('/fast', i18n.t.popFast, i18n.t.slashFastDesc, 'bolt', () => void applyConfig({ fast_mode: !currentFastMode }))] : []),
+      sc('/plan', i18n.t.modePlan, i18n.t.modePlanDesc, 'file', () => void setModeWithHud('plan')),
+      sc('/auto', i18n.t.modeAuto, i18n.t.modeAutoDesc, 'sparkles', () => void setModeWithHud('auto')),
+      sc('/init', i18n.t.cmdInit, i18n.t.slashInitDesc, 'compose', () => {
+        draftText = 'Create or update AGENTS.md with concise architecture, commands, and engineering conventions for this repository.';
+        composerRef?.focus();
+      }),
+      sc('/mcp /customizations', i18n.t.cmdMcp, i18n.t.slashCustomizations, 'code', () => openSettings('customizations'), true),
+      sc('/model', i18n.t.popModel, i18n.t.switchEngine, 'settings', () => composerRef?.openModelMenu(), true),
+      sc('/schedule /automations', i18n.t.cmdSchedule, i18n.t.slashAutomations, 'clock', () => openSettings('automations'), true),
+      ...(activeTask ? [sc('/find', i18n.t.cmdFind, i18n.t.findPlaceholder, 'search', () => messageListRef?.openFind())] : []),
+      ...(items.length ? [sc('/export', i18n.t.cmdExport, i18n.t.slashExport, 'copy', () => void exportConversationMarkdown())] : []),
+      sc('/usage', i18n.t.usageLabel, i18n.t.usageTitle, 'bar-chart', () => { showUsage = true; void refreshUsage(false); }, true),
+      sc('/appearance /theme', i18n.t.settingsTabAppearance, i18n.t.slashAppearance, theme === 'light' ? 'moon' : 'sun', () => openSettings('appearance'), true),
+      sc('/new', i18n.t.newTask, i18n.t.slashNew, 'plus', () => startDraft(currentDir)),
+      ...(activeTask?.status === 'running' ? [sc('/stop', i18n.t.stopTitle, i18n.t.slashStop, 'stop', () => void stopWithHud())] : []),
     ];
-    return all.filter((c) => c.cmd.slice(1).includes(q) || c.desc.toLowerCase().includes(q));
+    return all.filter((c) => c.cmd.includes(q) || c.label.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q));
   });
 
   const paletteItems = $derived.by((): PaletteItem[] => {
@@ -276,10 +280,10 @@
       run,
     });
     const list: PaletteItem[] = [
-      act('act-new', i18n.t.paletteNewTask, () => startDraft(''), '⌘N'),
+      act('act-new', i18n.t.newTask, () => startDraft(''), '⌘N'),
       act('act-insp', i18n.t.inspChanges, () => toggleInspector(), '⌘I'),
       ...(activeTask ? [act('act-fork', i18n.t.forkTask, () => void handleForkTask(activeTask.task_id))] : []),
-      ...(activeTask ? [act('act-find', i18n.t.findInChat, () => messageListRef?.openFind(), '⌘F')] : []),
+      ...(activeTask ? [act('act-find', i18n.t.findPlaceholder, () => messageListRef?.openFind(), '⌘F')] : []),
       ...(items.some((m) => m.role === 'assistant' && m.text.trim()) ? [act('act-copy', i18n.t.copyLastReply, () => void copyLastReply(), '⌘⇧C')] : []),
       ...(items.length > 0 ? [act('act-export', i18n.t.exportMarkdown, () => void exportConversationMarkdown())] : []),
       act('act-cust', i18n.t.settingsTabCustomizations, () => openSettings('customizations')),
@@ -291,8 +295,8 @@
       act('act-lang', i18n.t.paletteSwitchLang, () => i18n.toggle(), i18n.locale === 'en' ? 'EN / 中' : '中 / EN'),
       act('act-zi', i18n.t.zoomCurrent(Math.round(uiZoom * 100)), () => adjustZoom(0.05), '⌘+'),
       act('act-zo', i18n.t.zoomOut, () => adjustZoom(-0.05), '⌘-'),
-      ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.paletteGroupTasks, label: t.title, meta: `${cliShort(t.cli_type)} · ${t.project_dir ? folderName(t.project_dir) : i18n.t.noProject}`, run: () => selectTask(t.task_id) })),
-      ...repos.map((r) => ({ id: `r-${r}`, group: i18n.t.paletteGroupProjects, label: folderName(r), meta: shortPath(r), run: () => startDraft(r) })),
+      ...tasks.map((t) => ({ id: `t-${t.task_id}`, group: i18n.t.sectionConversations, label: t.title, meta: `${cliShort(t.cli_type)} · ${t.project_dir ? folderName(t.project_dir) : i18n.t.noProject}`, run: () => selectTask(t.task_id) })),
+      ...repos.map((r) => ({ id: `r-${r}`, group: i18n.t.sectionProjects, label: folderName(r), meta: shortPath(r), run: () => startDraft(r) })),
     ];
     const filtered = q ? list.filter((i) => i.label.toLowerCase().includes(q) || (i.meta?.toLowerCase().includes(q) ?? false)) : list;
     return filtered.slice(0, 18);
@@ -373,10 +377,18 @@
     void setModeWithHud(next);
   }
 
+  const runSafe = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      showError(err);
+    }
+  };
+
   async function copyLastReply() {
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i].role === 'assistant' && items[i].text.trim()) {
-        if (await copyClipboard(items[i].text)) showHud(i18n.t.hudCopied);
+        if (await copyClipboard(items[i].text)) showHud(i18n.t.copied);
         return;
       }
     }
@@ -506,35 +518,16 @@
     }
   }
 
-  async function handleSaveAutomation(job: AutomationJob) {
-    try {
-      await ipc.saveAutomation(job);
-      await refreshAutomations();
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function handleDeleteAutomation(id: string) {
-    try {
-      await ipc.deleteAutomation(id);
-      automations = automations.filter((a) => a.id !== id);
-    } catch (err) {
-      showError(err);
-    }
-  }
-
-  async function handleRunAutomation(id: string) {
-    try {
+  const handleSaveAutomation = (job: AutomationJob) => runSafe(async () => { await ipc.saveAutomation(job); await refreshAutomations(); });
+  const handleDeleteAutomation = (id: string) => runSafe(async () => { await ipc.deleteAutomation(id); automations = automations.filter((a) => a.id !== id); });
+  const handleRunAutomation = (id: string) =>
+    runSafe(async () => {
       const task = await ipc.runAutomationNow(id);
       tasks = [task, ...tasks.filter((t) => t.task_id !== task.task_id)];
       showAppearance = false;
       await selectTask(task.task_id);
       void refreshAutomations();
-    } catch (err) {
-      showError(err);
-    }
-  }
+    });
 
   function maybeNotify(taskId: string, body: string) {
     if (appearance.notifications === false) return;
@@ -597,7 +590,7 @@
         maybeNotify(task.task_id, task.title);
       });
     } catch (err) {
-      showError(err, i18n.t.errInit);
+      showError(err);
     }
 
     window.addEventListener('keydown', onGlobalKey);
@@ -681,20 +674,18 @@
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
     } catch (err) {
-      showError(err, i18n.t.errLoadHistory);
+      showError(err);
     }
   }
 
   async function loadOlder() {
     if (!activeTaskId || nextCursor === null) return;
-    try {
-      const page = await ipc.getMessages(activeTaskId, nextCursor, 80);
+    await runSafe(async () => {
+      const page = await ipc.getMessages(activeTaskId!, nextCursor, 80);
       items = [...page.items, ...items];
       nextCursor = page.next_cursor;
       totalCount = page.total_count;
-    } catch (err) {
-      showError(err, i18n.t.errLoadOlder);
-    }
+    });
   }
 
   function enqueueBatch(batch: TaskEventEnvelope[]) {
@@ -781,15 +772,13 @@
 
   async function handlePickFolder() {
     clearError();
-    try {
+    await runSafe(async () => {
       const dir = await ipc.pickDirectory();
       if (dir) {
         if (!repos.includes(dir)) repos = [dir, ...repos];
         startDraft(dir);
       }
-    } catch (err) {
-      showError(err, i18n.t.errPickFolder);
-    }
+    });
   }
 
   async function applyConfig(patch: { model?: string | null; effort?: string | null; fast_mode?: boolean; execution_mode?: ExecutionMode }) {
@@ -802,31 +791,24 @@
 
     cliPrefs = {
       ...cliPrefs,
-      [currentCliType]: {
-        ...(cliPrefs[currentCliType] ?? {}),
-        model: nextModel ?? undefined,
-        effort: nextEff ?? undefined,
-        fast_mode: nextFast,
-        execution_mode: nextMode,
-      },
+      [currentCliType]: { ...(cliPrefs[currentCliType] ?? {}), model: nextModel ?? undefined, effort: nextEff ?? undefined, fast_mode: nextFast, execution_mode: nextMode },
     };
     store.set(K_PREFS, JSON.stringify(cliPrefs));
     if (!activeTask) return;
     const tid = activeTask.task_id;
-    patchTask(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode });
-    try {
-      const updated = await ipc.updateTaskConfig(tid, { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode });
+    const cfg = { model: nextModel, effort: nextEff, fast_mode: nextFast, execution_mode: nextMode };
+    patchTask(tid, cfg);
+    await runSafe(async () => {
+      const updated = await ipc.updateTaskConfig(tid, cfg);
       patchTask(updated.task_id, updated);
-    } catch (err) {
-      showError(err, i18n.t.errUpdateConfig);
-    }
+    });
   }
 
   async function handleCloseTask(e: MouseEvent, taskId: string) {
     e.stopPropagation();
     streamSmoother.clear(taskId);
     clearError();
-    try {
+    await runSafe(async () => {
       await ipc.closeTask(taskId);
       const closed = tasks.find((t) => t.task_id === taskId);
       tasks = tasks.filter((t) => t.task_id !== taskId);
@@ -835,9 +817,7 @@
         else startDraft(closed?.project_dir ?? '');
       }
       refreshMetrics();
-    } catch (err) {
-      showError(err, i18n.t.errCloseTask);
-    }
+    });
   }
 
   async function sendPayload(rawText: string, attach: string[], targetOverride?: TaskSummary | null) {
@@ -895,7 +875,7 @@
         draftText = text;
         pendingAttachments = attach;
       }
-      showError(err, i18n.t.errSend);
+      showError(err);
     } finally {
       sending = false;
     }
@@ -995,42 +975,26 @@
       await ipc.respondApproval(activeTask.task_id, approvalId, allow);
     } catch (err) {
       if (idx >= 0 && items[idx].approval && prev) items[idx] = { ...items[idx], approval: { ...items[idx].approval!, resolved: prev } };
-      showError(err, i18n.t.errApproval);
+      showError(err);
     }
   }
 
   async function handleStop() {
     if (!activeTask) return;
     streamSmoother.flush(activeTask.task_id);
-    try {
-      await ipc.stopTask(activeTask.task_id);
-    } catch (err) {
-      showError(err, i18n.t.errStop);
-    }
+    await runSafe(() => ipc.stopTask(activeTask!.task_id));
   }
 
-  const openPreview = (url: string) => void ipc.openExternalUrl(url).catch((e) => showError(e, i18n.t.errOpenPreview));
-  const openLocal = (path: string) => void ipc.openLocalPath(path).catch((e) => showError(e, i18n.t.errOpenPath));
-
-  async function handleRename(taskId: string, title: string) {
-    try {
-      const updated = await ipc.renameTask(taskId, title);
-      patchTask(updated.task_id, updated);
-    } catch (err) {
-      showError(err, i18n.t.errRename);
-    }
-  }
-
-  async function saveFiles(files: FileList, fallbackErr: string) {
-    try {
+  const openPreview = (url: string) => void ipc.openExternalUrl(url).catch((e) => showError(e));
+  const openLocal = (path: string) => void ipc.openLocalPath(path).catch((e) => showError(e));
+  const handleRename = (taskId: string, title: string) => runSafe(async () => { const u = await ipc.renameTask(taskId, title); patchTask(u.task_id, u); });
+  const saveFiles = (files: FileList) =>
+    runSafe(async () => {
       for (const f of Array.from(files)) {
         const saved = await ipc.saveClipboardAttachment(f.name || 'paste.png', new Uint8Array(await f.arrayBuffer()));
         pendingAttachments = [...pendingAttachments, saved];
       }
-    } catch (err) {
-      showError(err, fallbackErr);
-    }
-  }
+    });
 
   function onNativeDrop(paths: string[]) {
     if (!paths.length) return;
@@ -1135,7 +1099,7 @@
         dragDepth = 0;
         if (e.dataTransfer?.files?.length) {
           e.preventDefault();
-          void saveFiles(e.dataTransfer.files, i18n.t.errSaveAttach);
+          void saveFiles(e.dataTransfer.files);
         }
       }}
     >
@@ -1179,9 +1143,7 @@
             >
               <Icon name="git-branch" size={12} />
               <span class="git-pill-branch mono">{gitStatus.branch}</span>
-              {#if gitStatus.files.length > 0}
-                <span class="git-pill-count mono">{gitStatus.files.length}</span>
-              {/if}
+              <span class="git-pill-count mono">{gitStatus.files.length || ''}</span>
             </GlassSurface>
           {/if}
 
@@ -1221,7 +1183,7 @@
                 { label: i18n.t.inspChanges, kbd: '⌘I', run: () => toggleInspector() },
                 { label: i18n.t.settingsTabCustomizations, run: () => openSettings('customizations') },
                 { label: i18n.t.settingsTabAutomations, run: () => openSettings('automations') },
-                ...(activeTask ? [{ label: i18n.t.findInChat, kbd: '⌘F', run: () => messageListRef?.openFind() }] : []),
+                ...(activeTask ? [{ label: i18n.t.findPlaceholder, kbd: '⌘F', run: () => messageListRef?.openFind() }] : []),
                 ...(items.length > 0 ? [{ label: i18n.t.exportMarkdown, run: () => void exportConversationMarkdown() }] : []),
                 { sep: true },
                 { label: i18n.t.zoomIn, kbd: '⌘+', run: () => adjustZoom(0.05) },
@@ -1238,7 +1200,7 @@
                       <div class="menu-sep"></div>
                     {:else}
                       <button class="more-item" disabled={row.disabled} onclick={() => { showMoreMenu = false; row.run(); }}>
-                        <span>{row.label}</span>{#if row.kbd}<span class="mono more-kbd">{row.kbd}</span>{/if}
+                        <span>{row.label}</span><span class="mono more-kbd">{row.kbd ?? ''}</span>
                       </button>
                     {/if}
                   {/each}
@@ -1357,8 +1319,8 @@
             selectedCli = cli;
             if (activeTask && activeTask.cli_type !== cli) startDraft(activeTask.project_dir, cli);
           }}
-          onAttachFiles={(files) => saveFiles(files, i18n.t.errSaveAttach)}
-          onPasteFiles={(files) => saveFiles(files, i18n.t.errPasteAttach)}
+          onAttachFiles={saveFiles}
+          onPasteFiles={saveFiles}
           onPreviewImage={(p) => (lightboxPath = p)}
           onCycleMode={cycleExecutionMode}
           isDragOver={dragDepth > 0}
@@ -1445,7 +1407,7 @@
   .shell { display: flex; height: 100%; width: 100%; background: var(--bg-canvas); transform-origin: center center; }
   .main-pane { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-canvas); }
   .top-fade, .bottom-fade { position: absolute; left: 0; right: 0; pointer-events: none; z-index: var(--z-fade); }
-  .top-fade { top: 0; height: 44px; background: var(--canvas-fade-top); }
+  .top-fade { top: 0; height: 60px; background: var(--canvas-fade-top); }
   .bottom-fade { bottom: 0; height: 84px; background: var(--canvas-fade-bottom); }
   .main-chrome { position: absolute; top: 0; left: 0; right: 0; height: var(--chrome-height); padding: 0 16px 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; z-index: var(--z-chrome); user-select: none; transition: padding-left 340ms var(--ease-spring-smooth); }
   .main-chrome.with-lights { padding-left: 86px; }
@@ -1490,6 +1452,7 @@
   .draft-prompts.has-text { visibility: hidden; }
   .zoom-hud-wrap { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: var(--z-hud); pointer-events: none; }
   .zoom-hud-wrap :global(.zoom-hud) { padding: 6px 14px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-primary); }
+  .git-pill-count:empty, .more-kbd:empty { display: none; }
   @media (prefers-reduced-motion: reduce) {
     .main-chrome { transition: none; }
   }

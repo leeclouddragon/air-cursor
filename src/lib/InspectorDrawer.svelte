@@ -198,7 +198,7 @@
   }
 </script>
 
-{#snippet expandCard(ico: IconName, label: string, mono: boolean, isOpen: boolean, onToggle: () => void, body: import('svelte').Snippet)}
+  {#snippet expandCard(ico: IconName, label: string, mono: boolean, isOpen: boolean, onToggle: () => void, body: import('svelte').Snippet)}
   <div class="insp-log-card">
     <button class="insp-log-head" onclick={onToggle}>
       <Icon name={ico} size={14} class="insp-log-ico" />
@@ -216,7 +216,7 @@
         {#each tabs as t (t.id)}
           <button role="tab" aria-selected={tab === t.id} class="insp-tab {tab === t.id ? 'is-active' : ''}" onclick={() => onTab(t.id)}>
             <span>{t.label}</span>
-            {#if t.count > 0}<span class="insp-count mono">{t.count}</span>{/if}
+            <span class="insp-count mono">{t.count || ''}</span>
           </button>
         {/each}
       </div>
@@ -242,8 +242,8 @@
             <span class="git-branch mono">
               <Icon name="git-branch" size={14} />
               <span>{gitStatus.branch}</span>
-              {#if gitStatus.ahead > 0}<span class="git-ab">+{gitStatus.ahead}</span>{/if}
-              {#if gitStatus.behind > 0}<span class="git-ab">-{gitStatus.behind}</span>{/if}
+              <span class="git-ab">{gitStatus.ahead > 0 ? `+${gitStatus.ahead}` : ''}</span>
+              <span class="git-ab">{gitStatus.behind > 0 ? `-${gitStatus.behind}` : ''}</span>
             </span>
             {#if gitStatus.files.length > 0}
               <span class="git-totals mono">
@@ -262,8 +262,8 @@
                   <span class="git-code mono code-{f.status}">{f.status}</span>
                   <span class="insp-file-name" title={f.path}>{folderName(f.path)}</span>
                   <span class="insp-file-stats mono">
-                    {#if f.additions !== null}<span class="stat-add">+{f.additions}</span>{/if}
-                    {#if f.deletions !== null && f.deletions > 0}<span class="stat-del">-{f.deletions}</span>{/if}
+                    <span class="stat-add">{f.additions !== null ? `+${f.additions}` : ''}</span>
+                    <span class="stat-del">{f.deletions ? `-${f.deletions}` : ''}</span>
                   </span>
                 </button>
               {/each}
@@ -340,11 +340,7 @@
               {#each artifacts.docs as docPath (docPath)}
                 {#snippet docContent()}
                   <div class="art-md-body">
-                    {#if artLoading}
-                      <div class="insp-empty">{i18n.t.loadingPreview}</div>
-                    {:else}
-                      <LiteMarkdown text={artMd} {onOpenLocalPath} {onPreviewImage} />
-                    {/if}
+                    {#if artLoading}<div class="insp-empty">{i18n.t.loadingPreview}</div>{:else}<LiteMarkdown text={artMd} {onOpenLocalPath} {onPreviewImage} />{/if}
                   </div>
                 {/snippet}
                 {@render expandCard('file', folderName(docPath), false, selectedArtPath === docPath, () => void openDocArtifact(docPath), docContent)}
@@ -467,6 +463,7 @@
   .art-img-btn { aspect-ratio: 16 / 10; padding: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border-strong); background: var(--bg-code); display: flex; align-items: center; justify-content: center; color: var(--text-muted); }
   .art-img-btn:hover { border-color: var(--border-focus); }
   .art-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .insp-count:empty, .git-ab:empty, .stat-add:empty, .stat-del:empty { display: none; }
   .art-md-body { padding: 10px 12px; border-top: 1px solid var(--border); max-height: 360px; overflow: auto; overscroll-behavior: contain; }
 
   @media (prefers-reduced-motion: reduce) {

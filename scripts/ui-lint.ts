@@ -894,7 +894,11 @@ export function lintConversationTraceDiscipline(messageListText: string): LintIs
 }
 
 /** Rule 18: Enforce 14px monochrome outline icons for all 6 ToolKinds, valid Icon.svelte names, and Edit regex coverage. */
-export function lintConversationToolIcons(messageListText: string, iconRegistryText?: string): LintIssue[] {
+export function lintConversationToolIcons(
+  messageListText: string,
+  iconRegistryText?: string,
+  toolFormatText?: string
+): LintIssue[] {
   const file = 'src/lib/VirtualMessageList.svelte';
   const issues: LintIssue[] = [];
   const templateOnly = stripTemplateRegions(messageListText);
@@ -988,14 +992,18 @@ export function lintConversationToolIcons(messageListText: string, iconRegistryT
     });
   }
 
-  // 3. Verify TOOL_RULES 'edit' regex accurately classifies Edit / Edited / Write / Update / Updated labels
-  const editRule = messageListText.match(/\[\s*['"]edit['"]\s*,\s*\/((?:\\.|[^/\\])+)\/([a-z]*)\s*\]/);
+  // 3. Verify TOOL_RULES / toolFormat 'edit' regex accurately classifies Edit / Edited / Write / Update / Updated labels
+  const editRule =
+    messageListText.match(/\[\s*['"]edit['"]\s*,\s*\/((?:\\.|[^/\\])+)\/([a-z]*)\s*\]/) ??
+    toolFormatText?.match(/\bEDIT_RE\s*=\s*\/((?:\\.|[^/\\])+)\/([a-z]*)/);
+  const editSource = messageListText.includes('TOOL_RULES') ? messageListText : (toolFormatText ?? messageListText);
+  const editFile = messageListText.includes('TOOL_RULES') ? file : 'src/lib/toolFormat.ts';
   if (!editRule) {
     issues.push({
       file,
       line: 1,
       rule: 'conversation/tool-rail-monochrome-icons',
-      message: 'Missing TOOL_RULES "edit" regex classifier.',
+      message: 'Missing TOOL_RULES / EDIT_RE "edit" regex classifier.',
     });
   } else {
     try {
@@ -1003,8 +1011,8 @@ export function lintConversationToolIcons(messageListText: string, iconRegistryT
       for (const sample of ['Edit App.svelte', 'Edited App.svelte', 'Write main.rs', 'Update styles.css', 'Updated styles.css']) {
         if (!re.test(sample)) {
           issues.push({
-            file,
-            line: lineOfOffset(messageListText, editRule.index ?? 0),
+            file: editFile,
+            line: lineOfOffset(editSource, editRule.index ?? 0),
             rule: 'conversation/tool-rail-monochrome-icons',
             message: `TOOL_RULES "edit" regex failed to match "${sample}".`,
           });
@@ -1012,8 +1020,8 @@ export function lintConversationToolIcons(messageListText: string, iconRegistryT
       }
     } catch {
       issues.push({
-        file,
-        line: lineOfOffset(messageListText, editRule.index ?? 0),
+        file: editFile,
+        line: lineOfOffset(editSource, editRule.index ?? 0),
         rule: 'conversation/tool-rail-monochrome-icons',
         message: 'TOOL_RULES "edit" regex failed to compile.',
       });
@@ -1782,6 +1790,117 @@ export function lintAgyFeatureParity(files: {
   return issues;
 }
 
+/** Rule 31: Enforce Codex Desktop / Cursor editorial tool rail (semantic distillation, collapsed-by-default, zero per-row Log/lines spam, mini-terminal expand, opaque jump-bottom & top fade). */
+export function lintEditorialToolRail(
+  messageListText: string,
+  toolFormatText: string,
+  appCssText: string
+): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const msgFile = 'src/lib/VirtualMessageList.svelte';
+  const tpl = stripTemplateRegions(messageListText);
+
+  if (/\brail-hint\b/.test(tpl) || /\brail-open-log\b/.test(tpl)) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/editorial-tool-rail-discipline',
+      message: 'Unexpanded tool rows must not display noisy ".rail-hint" ("3 lines") or ".rail-open-log" ("Log ↗") spam; keep rows calm Verb + Target with click-to-expand ".rail-term".',
+    });
+  }
+
+  if (!messageListText.includes('formatToolStep') || !toolFormatText.includes('export function formatToolStep')) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/editorial-tool-rail-discipline',
+      message: 'Conversation tool rail must distill raw shell commands semantically via formatToolStep (src/lib/toolFormat.ts).',
+    });
+  }
+
+  const groupOpenDef = messageListText.match(/const\s+isGroupOpen\s*=[\s\S]{0,180};/);
+  if (groupOpenDef && /status\s*===\s*['"]failed['"]/.test(groupOpenDef[0])) {
+    issues.push({
+      file: msgFile,
+      line: lineOfOffset(messageListText, groupOpenDef.index ?? 0),
+      rule: 'conversation/editorial-tool-rail-discipline',
+      message: 'isGroupOpen must keep completed tool groups collapsed by default (never auto-expand entire bash dumps just because one grep/check returned non-zero).',
+    });
+  }
+
+  if (!tpl.includes('rail-term') || !messageListText.includes('TOOL_CAP')) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/editorial-tool-rail-discipline',
+      message: 'Expanded tool rail must support click-to-expand ".rail-term" mini-terminal inspection and "TOOL_CAP" pagination.',
+    });
+  }
+
+  const jumpTag = tpl.match(/<GlassSurface\b[^>]*\bclass="[^"]*\bjump-bottom\b[^"]*"[^>]*>/)?.[0] ?? '';
+  if (jumpTag && !/\bvariant="menu"/.test(jumpTag)) {
+    issues.push({
+      file: msgFile,
+      line: 1,
+      rule: 'conversation/editorial-tool-rail-discipline',
+      message: 'Floating ".jump-bottom" button must use variant="menu" (opaque elevation) so scrolled conversation text never bleeds through.',
+    });
+  }
+
+  const cleanCss = stripCssComments(appCssText);
+  for (const m of cleanCss.matchAll(/--canvas-fade-top\s*:\s*linear-gradient\(([^;]+)\)/gi)) {
+    if (!/var\(--bg-canvas\)\s+(?:5\d|6\d|7\d)%/.test(m[1])) {
+      issues.push({
+        file: 'src/app.css',
+        line: lineOfOffset(appCssText, m.index ?? 0),
+        rule: 'conversation/editorial-tool-rail-discipline',
+        message: '--canvas-fade-top must keep an opaque var(--bg-canvas) stop (>= 50%) behind topbar chrome so scrolled messages never bleed through.',
+      });
+    }
+  }
+
+  return issues;
+}
+
+/** Rule 32: Enforce Codex Desktop / AGY `/` slash command menu craft (16px monochrome icon, proportional sans-serif title, right chevron, generous 36px rows). */
+export function lintCodexSlashMenuCraft(composerText: string): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const file = 'src/lib/Composer.svelte';
+  const tpl = stripTemplateRegions(composerText);
+  const { css, offset } = extractCssBody(composerText);
+
+  if (/\bslash-cmd\s+mono\b|\bmono\s+slash-cmd\b/.test(tpl)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'composer/codex-slash-menu-craft',
+      message: 'Slash command titles (".slash-cmd") must use proportional --font-sans (Codex/AGY editorial rhythm), not ".mono".',
+    });
+  }
+
+  if (!/<Icon\b[^>]*class=[^>]*slash-ico/.test(tpl) || !/<Icon\b[^>]*name="chevron-right"[^>]*class="slash-chev"/.test(tpl)) {
+    issues.push({
+      file,
+      line: 1,
+      rule: 'composer/codex-slash-menu-craft',
+      message: 'Slash menu rows must render monochrome <Icon class="...slash-ico" /> and submenu <Icon name="chevron-right" class="slash-chev" />.',
+    });
+  }
+
+  const itemRule = css.match(/(?:^|[\s}])\.slash-item\s*\{([^}]+)\}/);
+  const minH = itemRule?.[1].match(/\bmin-height\s*:\s*(\d+)px/i);
+  if (!minH || Number(minH[1]) < 36) {
+    issues.push({
+      file,
+      line: itemRule ? lineOfOffset(composerText, offset + (itemRule.index ?? 0)) : 1,
+      rule: 'composer/codex-slash-menu-craft',
+      message: '".slash-item" must set "min-height: 36px" (or higher) for airy Codex Desktop / AGY row rhythm.',
+    });
+  }
+
+  return issues;
+}
+
 function collectFiles(dir: string, ext: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -1832,8 +1951,9 @@ export function runUiLint(rootDir: string): LintIssue[] {
   issues.push(...lintSidebarTitleAlignment(sidebarText));
 
   const iconRegistryText = readFileSync(join(srcDir, 'lib/Icon.svelte'), 'utf8');
+  const toolFormatText = readFileSync(join(srcDir, 'lib/toolFormat.ts'), 'utf8');
   issues.push(...lintConversationTraceDiscipline(messageListText));
-  issues.push(...lintConversationToolIcons(messageListText, iconRegistryText));
+  issues.push(...lintConversationToolIcons(messageListText, iconRegistryText, toolFormatText));
   issues.push(...lintConversationStepsAndMedia(messageListText, composerText));
   issues.push(...lintComposerAgentParity(composerText));
 
@@ -1878,6 +1998,10 @@ export function runUiLint(rootDir: string): LintIssue[] {
     })
   );
 
+  // Rules 31-32: Codex Desktop editorial tool rail & slash command menu craft gates
+  issues.push(...lintEditorialToolRail(messageListText, toolFormatText, appCssText));
+  issues.push(...lintCodexSlashMenuCraft(composerText));
+
   return issues;
 }
 
@@ -1885,7 +2009,7 @@ if (import.meta.main) {
   const rootDir = process.cwd();
   const issues = runUiLint(rootDir);
   if (issues.length === 0) {
-    console.log('ui-lint: 0 issues (30 design-system rules passed)');
+    console.log('ui-lint: 0 issues (32 design-system rules passed)');
     process.exit(0);
   }
   for (const issue of issues) {
