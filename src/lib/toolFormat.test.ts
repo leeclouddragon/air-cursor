@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { formatToolStep } from './toolFormat';
+
+// Stub Svelte 5 $state rune for transitive helpers -> i18n.svelte.ts import in standalone bun test.
+(globalThis as Record<string, unknown>).$state = <T>(v: T) => v;
+
+const { formatToolStep } = await import('./toolFormat');
 
 describe('formatToolStep (Codex Desktop semantic tool labels)', () => {
   test('distills noisy bash file reads, searches, git checks, ssh & python heredocs into calm editorial rows', () => {
