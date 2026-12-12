@@ -2,7 +2,7 @@
   // 120Hz virtualized conversation stream styled after Cursor, Codex & Antigravity:
   // zero status dots, live/historical Steps checklist, inline image thumbnails + lightbox,
   // text-selection Quote, error Retry, thinking duration, and ⌘F conversation search.
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Icon, { type IconName } from './Icon.svelte';
   import LiteMarkdown from './LiteMarkdown.svelte';
   import { i18n, type StepCounts } from './i18n.svelte';
@@ -14,7 +14,6 @@
 
   interface Props {
     items: ChatItem[];
-    taskId?: string;
     hasOlder: boolean;
     taskTitle?: string;
     projectDir?: string;
@@ -31,7 +30,6 @@
 
   let {
     items,
-    taskId = '',
     hasOlder,
     taskTitle = '',
     projectDir = '',
@@ -87,8 +85,7 @@
   let findQuery = $state('');
   let findCursor = $state(0);
 
-  let seenIds = new Set<string>();
-  let lastTaskId = '';
+  let lastTail: string | undefined;
   const measuredHeights = new Map<string, number>();
   const elementToId = new WeakMap<Element, string>();
   let resizeObserver: ResizeObserver | null = null;
@@ -263,15 +260,13 @@
         const id = elementToId.get(entry.target);
         if (!id) continue;
         const h = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
-        if (h <= 0 || measuredHeights.get(id) === h) continue;
-        if (!stickToBottom && !springScroll.isActive) {
-          const idx = idToIndex.get(id);
-          if (idx !== undefined) {
-            const prevH = measuredHeights.get(id) ?? estimateRowHeight(items[idx]);
-            if (curOffsets[idx] + prevH <= curScroll + 2) pendingAnchorDelta += h - prevH;
-          }
-        }
+        const idx = rows.index.get(id);
+        if (idx === undefined || h <= 0 || rows.heights[idx] === h) continue;
+        const prevH = rows.heights[idx];
+        if (!stickToBottom && !springScroll.isActive && curOffsets[idx] + prevH <= curScroll + 2)
+          pendingAnchorDelta += h - prevH;
         measuredHeights.set(id, h);
+        rows.heights[idx] = h;
         changed = true;
       }
       if (changed && pendingHeightRaf === null) {
@@ -318,12 +313,23 @@
     };
   }
 
-  const idToIndex = $derived(new Map(items.map((m, i) => [m.id, i])));
+  // Rebuild the index only when rows change. ResizeObserver handles live text growth.
+  const rows = $derived.by(() => {
+    const index = new Map<string, number>();
+    const heights = new Float64Array(items.length);
+    items.forEach((item, i) => {
+      index.set(item.id, i);
+      heights[i] = measuredHeights.get(item.id) ?? untrack(() => estimateRowHeight(item));
+    });
+    return { index, heights };
+  });
+
   const layout = $derived.by(() => {
     void heightVersion;
-    const offsets = new Float64Array(items.length + 1);
-    for (let i = 0; i < items.length; i++) offsets[i + 1] = offsets[i] + (measuredHeights.get(items[i].id) ?? estimateRowHeight(items[i]));
-    return { offsets, totalHeight: offsets[items.length] ?? 0 };
+    const { heights } = rows;
+    const offsets = new Float64Array(heights.length + 1);
+    for (let i = 0; i < heights.length; i++) offsets[i + 1] = offsets[i] + heights[i];
+    return { offsets, totalHeight: offsets[heights.length] };
   });
 
   const visibleRange = $derived.by(() => {
@@ -381,53 +387,37 @@
     }
   });
 
+  // The parent keys this component by task. Prepending history leaves the tail unchanged.
   $effect(() => {
-    if (taskId !== lastTaskId) {
-      lastTaskId = taskId;
-      springScroll.cancel();
-      stickToBottom = true;
-      showJumpBottom = false;
-      quotePop = null;
-      closeFind();
-      seenIds = new Set(items.map((m) => m.id));
-      liveEnteringIds = {};
+    const last = items.at(-1);
+    if (!last) return;
+    const previous = lastTail;
+    lastTail = last.id;
+    if (!previous) {
       tick().then(() => {
-        if (viewportEl) {
+        if (viewportEl && stickToBottom) {
           viewportEl.scrollTop = viewportEl.scrollHeight;
           scrollTop = viewportEl.scrollTop;
         }
       });
+    } else if (previous !== last.id) {
+      const tail = items.slice(-3);
+      const pivot = tail.findIndex((item) => item.id === previous);
+      if (pivot < 0) return;
+      for (const item of tail.slice(pivot + 1)) {
+        liveEnteringIds[item.id] = true;
+        setTimeout(() => delete liveEnteringIds[item.id], 360);
+      }
     }
   });
 
   $effect(() => {
-    const len = items.length;
-    const last = items[len - 1];
-    void last?.text.length;
-    void last?.thinking?.length;
+    const last = items.at(-1);
+    void last?.text;
+    void last?.thinking;
     void last?.tools?.length;
     void last?.steps?.length;
-    if (len && seenIds.size) {
-      const added: string[] = [];
-      for (let i = Math.max(0, len - 3); i < len; i++) {
-        if (!seenIds.has(items[i].id)) { seenIds.add(items[i].id); added.push(items[i].id); }
-      }
-      if (added.length && added.length <= 2) {
-        const next = { ...liveEnteringIds };
-        for (const id of added) next[id] = true;
-        liveEnteringIds = next;
-        setTimeout(() => {
-          const clean = { ...liveEnteringIds };
-          for (const id of added) delete clean[id];
-          liveEnteringIds = clean;
-        }, 360);
-      } else if (len > seenIds.size) {
-        for (const m of items) seenIds.add(m.id);
-      }
-    } else if (len) {
-      for (const m of items) seenIds.add(m.id);
-    }
-    if (stickToBottom && viewportEl) tick().then(() => viewportEl && stickToBottom && springScroll.chaseBottom());
+    if (last && stickToBottom && viewportEl) tick().then(() => viewportEl && stickToBottom && springScroll.chaseBottom());
   });
 
   function handleScroll(e: Event) {

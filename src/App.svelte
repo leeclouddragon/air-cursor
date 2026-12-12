@@ -140,7 +140,7 @@
   let selectedCli = $state<CliType>(loadInitialCli());
   let items = $state<ChatItem[]>([]);
   let nextCursor = $state<number | null>(null);
-  let totalCount = $state(0);
+  let historyRequest: symbol | null = null;
   let unreadTaskIds = $state<Record<string, boolean>>({});
   let metrics = $state<SystemMetrics>({ app_mb: 92.4, cli_mb: 0, total_mb: 92.4, active_clis: 0, swap_used_mb: 0 });
 
@@ -176,26 +176,8 @@
   const streamSmoother = createStreamSmoother((entries) => {
     for (const e of entries) {
       if (e.taskId !== activeTaskId) continue;
-      const idx = findMsgTail(e.messageId);
-      if (idx >= 0) {
-        items[idx] =
-          e.field === 'thinking'
-            ? { ...items[idx], thinking: (items[idx].thinking ?? '') + e.delta }
-            : { ...items[idx], text: items[idx].text + e.delta };
-      } else {
-        totalCount++;
-        items = [
-          ...items,
-          {
-            id: e.messageId,
-            seq: e.seq,
-            role: 'assistant',
-            text: e.field === 'text' ? e.delta : '',
-            thinking: e.field === 'thinking' ? e.delta : undefined,
-            created_at: e.timestamp,
-          },
-        ];
-      }
+      const item = assistantMessage(e.messageId, e.seq, e.timestamp);
+      item[e.field] = (item[e.field] ?? '') + e.delta;
     }
   });
 
@@ -406,10 +388,17 @@
   }
 
   const adjustZoom = (d: number) => setZoomTarget(Math.round((uiZoom + d) * 20) / 20, true);
-  const findMsgTail = (id: string) => {
-    for (let i = items.length - 1; i >= 0; i--) if (items[i].id === id) return i;
-    return -1;
-  };
+  function findMessage(id: string) {
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].id === id) return items[i];
+  }
+
+  function assistantMessage(id: string, seq: number, created_at: number) {
+    const item = findMessage(id);
+    if (item) return item;
+    items.push({ id, seq, role: 'assistant', text: '', created_at });
+    return items[items.length - 1];
+  }
+
   const refreshMetrics = () => void ipc.getMetrics().then((m) => (metrics = m)).catch(() => {});
 
   async function refreshUsage(force = false) {
@@ -657,14 +646,18 @@
     draftDir = dir.trim();
     items = [];
     nextCursor = null;
-    totalCount = 0;
+    historyRequest = null;
     restoreDraftFor('__draft__');
     composerRef?.focus();
   }
 
   async function selectTask(taskId: string) {
-    if (activeTaskId !== taskId) saveCurrentDraft();
     streamSmoother.flush();
+    if (activeTaskId !== taskId) {
+      saveCurrentDraft();
+      items = [];
+      nextCursor = null;
+    }
     clearError();
     activeTaskId = taskId;
     restoreDraftFor(taskId);
@@ -674,27 +667,26 @@
       unreadTaskIds = next;
     }
     store.set(K_TASK, taskId);
+    await loadHistory(taskId);
+  }
+
+  async function loadHistory(taskId: string, cursor: number | null = null) {
+    const request = historyRequest = Symbol();
     try {
-      const page = await ipc.getMessages(taskId, null, 80);
-      if (activeTaskId !== taskId) return;
-      items = page.items;
+      const page = await ipc.getMessages(taskId, cursor, 80);
+      if (historyRequest !== request || activeTaskId !== taskId) return;
+      items = cursor === null ? page.items : [...page.items, ...items];
       nextCursor = page.next_cursor;
-      totalCount = page.total_count;
     } catch (err) {
-      showError(err, i18n.t.errLoadHistory);
+      if (historyRequest === request && activeTaskId === taskId)
+        showError(err, cursor === null ? i18n.t.errLoadHistory : i18n.t.errLoadOlder);
+    } finally {
+      if (historyRequest === request) historyRequest = null;
     }
   }
 
-  async function loadOlder() {
-    if (!activeTaskId || nextCursor === null) return;
-    try {
-      const page = await ipc.getMessages(activeTaskId, nextCursor, 80);
-      items = [...page.items, ...items];
-      nextCursor = page.next_cursor;
-      totalCount = page.total_count;
-    } catch (err) {
-      showError(err, i18n.t.errLoadOlder);
-    }
+  function loadOlder() {
+    if (activeTaskId && nextCursor !== null && !historyRequest) void loadHistory(activeTaskId, nextCursor);
   }
 
   function enqueueBatch(batch: TaskEventEnvelope[]) {
@@ -741,10 +733,7 @@
       return;
     }
     if (payload.kind === 'text_delta' && !payload.delta) {
-      if (findMsgTail(payload.message_id) < 0) {
-        totalCount++;
-        items = [...items, { id: payload.message_id, seq: ev.seq, role: 'assistant', text: '', created_at: ev.timestamp }];
-      }
+      assistantMessage(payload.message_id, ev.seq, ev.timestamp);
       return;
     }
     if (payload.kind === 'thinking_delta' || payload.kind === 'text_delta') {
@@ -752,30 +741,24 @@
       return;
     }
     streamSmoother.flush(task_id);
-    if (payload.kind === 'tool_activity') {
-      const idx = findMsgTail(payload.message_id);
-      if (idx >= 0) {
-        const list = items[idx].tools ?? [];
-        const ti = list.findIndex((x) => x.tool_id === payload.tool.tool_id);
-        items[idx] = { ...items[idx], tools: ti >= 0 ? list.map((x, i) => (i === ti ? payload.tool : x)) : [...list, payload.tool] };
-      }
-    } else if (payload.kind === 'steps_updated') {
-      const idx = findMsgTail(payload.message_id);
-      if (idx >= 0) items[idx] = { ...items[idx], steps: payload.steps };
+    const item = findMessage(payload.message_id);
+    if (payload.kind === 'tool_activity' && item) {
+      item.tools ??= [];
+      const index = item.tools.findIndex((tool) => tool.tool_id === payload.tool.tool_id);
+      item.tools[index < 0 ? item.tools.length : index] = payload.tool;
+    } else if (payload.kind === 'steps_updated' && item) {
+      item.steps = payload.steps;
     } else if (payload.kind === 'approval_required') {
-      const idx = findMsgTail(payload.message_id);
-      if (idx >= 0) items[idx] = { ...items[idx], approval: payload.approval };
+      if (item) item.approval = payload.approval;
       patchTask(task_id, { status: 'waiting_approval' });
       maybeNotify(task_id, payload.approval.reason || payload.approval.command || i18n.t.approvalBadge);
     } else if (payload.kind === 'turn_completed') {
-      const idx = findMsgTail(payload.message_id);
-      if (idx >= 0) items[idx] = { ...items[idx], turn_summary: payload.summary };
+      if (item) item.turn_summary = payload.summary;
       tasks = tasks.map((t) => (t.task_id === task_id ? { ...t, last_summary: payload.summary.plain_summary, preview_url: payload.summary.preview_url ?? t.preview_url } : t));
       maybeNotify(task_id, payload.summary.plain_summary || i18n.t.workingHint);
       void refreshGit();
     } else if (payload.kind === 'error') {
-      totalCount++;
-      items = [...items, { id: payload.message_id, seq: ev.seq, role: 'system', text: `${i18n.t.errExecPrefix}${payload.error}`, created_at: ev.timestamp }];
+      items.push({ id: payload.message_id, seq: ev.seq, role: 'system', text: `${i18n.t.errExecPrefix}${payload.error}`, created_at: ev.timestamp });
     }
   }
 
@@ -851,7 +834,7 @@
     const pendingId = crypto.randomUUID();
     const isActiveTarget = !target || target.task_id === activeTaskId;
     if (isActiveTarget) {
-      items = [...items, { id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user', text, attachments: attach.length ? attach : undefined, created_at: Date.now() }];
+      items.push({ id: pendingId, seq: (items.at(-1)?.seq ?? 0) + 1, role: 'user', text, attachments: attach.length ? attach : undefined, created_at: Date.now() });
     }
     sending = true;
     let created = false;
@@ -876,14 +859,11 @@
       if (target.external) patchTask(target.task_id, { external: false, updated_at: Date.now() });
       if (ipc.isTauri) {
         if (activeTaskId === target.task_id) {
-          items = items.map((m) => (m.id === pendingId ? saved : m));
-          totalCount++;
+          const pending = findMessage(pendingId);
+          if (pending) Object.assign(pending, saved);
         }
       } else if (activeTaskId === target.task_id) {
-        const page = await ipc.getMessages(target.task_id, null, 80);
-        items = page.items;
-        nextCursor = page.next_cursor;
-        totalCount = page.total_count;
+        await loadHistory(target.task_id);
       }
     } catch (err) {
       if (isActiveTarget) items = items.filter((m) => m.id !== pendingId);
@@ -1295,7 +1275,6 @@
               <VirtualMessageList
                 bind:this={messageListRef}
                 {items}
-                taskId={activeTask.task_id}
                 hasOlder={nextCursor !== null}
                 taskTitle={activeTask.title}
                 projectDir={activeTask.project_dir}
@@ -1386,7 +1365,7 @@
       projectDir={currentDir}
       {gitStatus}
       {gitLoading}
-      {items}
+      items={showInspector ? items : []}
       onRefreshGit={refreshGit}
       onClose={() => (showInspector = false)}
       onOpenLocalPath={openLocal}
