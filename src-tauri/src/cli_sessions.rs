@@ -2,18 +2,19 @@
 //! Never mutates external CLI databases or transcripts; parses transcripts lazily on open.
 
 use crate::protocol::{
-    ChangedFile, ChatItem, CliType, ExecutionMode, MessagePage, MessageRole, ProviderUsage,
-    QuotaLimit, StepStatus, TaskStatus, TaskStep, TaskSummary, ToolActivityCard, ToolRunStatus,
-    TurnSummaryCard, UsageOverview, UsageWindow,
+    ChangedFile, ChatItem, CliType, ExecutionMode, MessagePage, MessageRole, ProviderUsage, QuotaLimit,
+    StepStatus, TaskStatus, TaskStep, TaskSummary, ToolActivityCard, ToolRunStatus, TurnSummaryCard,
+    UsageOverview, UsageWindow,
 };
 use crate::storage::{distill_session_title, now_ms};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 const DEFAULT_WINDOW_DAYS: u64 = 180;
 const MAX_PER_PROVIDER: usize = 80;
@@ -117,126 +118,84 @@ fn open_ro_sqlite(path: &Path) -> Option<Connection> {
     if !path.is_file() {
         return None;
     }
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(500));
     Some(conn)
 }
 
 fn latest_codex_state_db(home: &Path) -> Option<PathBuf> {
-    let codex = home.join(".codex");
-    let entries = fs::read_dir(&codex).ok()?;
-    let mut best: Option<(u32, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(s) = name.to_str() else { continue };
-        let Some(num) = s
-            .strip_prefix("state_")
-            .and_then(|r| r.strip_suffix(".sqlite"))
-            .and_then(|n| n.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|(b, _)| num > *b) {
-            best = Some((num, entry.path()));
-        }
-    }
-    best.map(|(_, p)| p)
+    fs::read_dir(home.join(".codex"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let version = name.to_str()?.strip_prefix("state_")?.strip_suffix(".sqlite")?;
+            Some((version.parse::<u32>().ok()?, entry.path()))
+        })
+        .max_by_key(|(v, _)| *v)
+        .map(|(_, path)| path)
 }
 
-fn discover_codex(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
-    let Some(db_path) = latest_codex_state_db(home) else {
-        return vec![];
+fn session_title(row: &rusqlite::Row<'_>, fallback: &str) -> rusqlite::Result<String> {
+    let title: String = row.get(1)?;
+    let text = if title.trim().is_empty() { row.get(2)? } else { title };
+    let title = distill_session_title(&text);
+    Ok(if title.is_empty() { fallback.to_owned() } else { title })
+}
+
+// Direct lookups must also work for sessions outside the recent list.
+fn codex_sessions(home: &Path, cutoff: u64, id: Option<&str>) -> Option<Vec<ExternalSession>> {
+    let db = open_ro_sqlite(&latest_codex_state_db(home)?)?;
+    let filter = if id.is_some() {
+        "WHERE id = ?1"
+    } else {
+        "WHERE archived = 0 AND (has_user_event = 1 OR preview <> '')
+         AND COALESCE(updated_at_ms, updated_at * 1000) >= ?1 ORDER BY ts DESC LIMIT ?2"
     };
-    let Some(conn) = open_ro_sqlite(&db_path) else {
-        return vec![];
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT id, title, first_user_message, cwd,
-                COALESCE(updated_at_ms, updated_at * 1000) AS ts,
-                model, reasoning_effort, rollout_path
-         FROM threads
-         WHERE archived = 0
-           AND (has_user_event = 1 OR preview <> '')
-           AND COALESCE(updated_at_ms, updated_at * 1000) >= ?1
-         ORDER BY ts DESC
-         LIMIT ?2",
-    ) else {
-        return vec![];
-    };
-    let Ok(rows) = stmt.query_map(rusqlite::params![cutoff_ms as i64, MAX_PER_PROVIDER as i64], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?,
-            r.get::<_, Option<String>>(5)?,
-            r.get::<_, Option<String>>(6)?,
-            r.get::<_, String>(7)?,
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT id, title, first_user_message, cwd, COALESCE(updated_at_ms, updated_at * 1000) AS ts,
+         model, reasoning_effort, rollout_path FROM threads {filter}"
         ))
-    }) else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for row in rows.flatten() {
-        let (sid, raw_title, first_msg, cwd, ts, model, effort, rollout) = row;
-        let Some(project_dir) = classify_project_dir(&cwd, home) else {
+        .ok()?;
+    let mut rows = match id {
+        Some(sid) => stmt.query([sid]),
+        None => stmt.query([cutoff as i64, MAX_PER_PROVIDER as i64]),
+    }
+    .ok()?;
+    let mut sessions = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let get = |index| row.get::<_, String>(index);
+        let (Ok(sid), Ok(cwd), Ok(path), Ok(ts)) = (get(0), get(3), get(7), row.get::<_, i64>(4)) else {
             continue;
         };
-        let source = if !raw_title.trim().is_empty() {
-            raw_title.as_str()
-        } else {
-            first_msg.as_str()
-        };
-        let title = distill_session_title(source);
+        let dir = classify_project_dir(&cwd, home);
+        let Some(project_dir) = dir.or_else(|| id.map(|_| String::new())) else { continue };
+        let Ok(title) = session_title(row, if id.is_some() { "Codex" } else { "" }) else { continue };
         if title.is_empty() {
             continue;
         }
-        let rollout_path = PathBuf::from(&rollout);
-        out.push(ExternalSession {
+        let optional = |index| get(index).ok().filter(|s| !s.trim().is_empty());
+        let path = PathBuf::from(path);
+        sessions.push(ExternalSession {
             task_id: make_external_id(CliType::Codex, &sid),
             session_id: sid,
             cli_type: CliType::Codex,
             title,
             project_dir,
             updated_at: ts.max(0) as u64,
-            model: model.filter(|s| !s.trim().is_empty()),
-            effort: effort.filter(|s| !s.trim().is_empty()),
-            transcript_path: rollout_path.is_file().then_some(rollout_path),
+            model: optional(5),
+            effort: optional(6),
+            transcript_path: path.is_file().then_some(path),
         });
     }
-    out
+    Some(sessions)
 }
 
 fn percent_decode_path(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    percent_encoding::percent_decode_str(input).decode_utf8_lossy().into_owned()
 }
 
 /// Parses UTC timestamps like `2026-12-06 09:26:51.962+00:00` or `2026-12-06T09:26:51Z` to epoch ms.
@@ -283,10 +242,7 @@ pub(crate) fn parse_iso_utc_ms(s: &str) -> Option<u64> {
     }
     if pos < b.len() && (b[pos] == b'+' || b[pos] == b'-') && pos + 6 <= b.len() {
         let sign = if b[pos] == b'+' { 1 } else { -1 };
-        if let (Ok(oh), Ok(om)) = (
-            s[pos + 1..pos + 3].parse::<i64>(),
-            s[pos + 4..pos + 6].parse::<i64>(),
-        ) {
+        if let (Ok(oh), Ok(om)) = (s[pos + 1..pos + 3].parse::<i64>(), s[pos + 4..pos + 6].parse::<i64>()) {
             secs -= sign * (oh * 3600 + om * 60);
         }
     }
@@ -312,10 +268,7 @@ fn agy_classify_project_dir(workspace_uris: &str, project_id: &str, home: &Path)
         return Some(String::new());
     }
     for uri in list {
-        let path = uri
-            .strip_prefix("file://")
-            .map(percent_decode_path)
-            .unwrap_or(uri);
+        let path = uri.strip_prefix("file://").map(percent_decode_path).unwrap_or(uri);
         if let Some(dir) = classify_project_dir(&path, home) {
             return Some(dir);
         }
@@ -330,130 +283,80 @@ const AGY_DATA_DIRS: &[&str] = &[".gemini/antigravity-cli", ".gemini/antigravity
 /// files under `~/.gemini/antigravity/conversations/`, which `agy` CLI cannot resume directly.
 pub(crate) fn agy_cli_has_conversation_in(home: &Path, session_id: &str) -> bool {
     let trimmed = session_id.trim();
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-    {
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\') {
         return false;
     }
-    home.join(".gemini/antigravity-cli/conversations")
-        .join(format!("{trimmed}.db"))
-        .is_file()
+    home.join(".gemini/antigravity-cli/conversations").join(format!("{trimmed}.db")).is_file()
 }
 
 fn agy_transcript_path_in_root(root: &Path, conv_id: &str) -> Option<PathBuf> {
     let logs = root.join("brain").join(conv_id).join(".system_generated/logs");
     let full = logs.join("transcript_full.jsonl");
-    if full
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_TRANSCRIPT_BYTES)
-    {
+    if full.metadata().is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= MAX_TRANSCRIPT_BYTES) {
         return Some(full);
     }
     let compact = logs.join("transcript.jsonl");
-    compact
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() > 0)
-        .then_some(compact)
+    compact.metadata().is_ok_and(|m| m.is_file() && m.len() > 0).then_some(compact)
 }
 
 fn agy_transcript_path(home: &Path, conv_id: &str) -> Option<PathBuf> {
     agy_transcript_path_in_root(&home.join(".gemini/antigravity-cli"), conv_id)
 }
 
-fn discover_agy(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
-    let db_path = home.join(".gemini/antigravity-cli/conversation_summaries.db");
-    let Some(conn) = open_ro_sqlite(&db_path) else {
-        return vec![];
+fn agy_sessions(home: &Path, cutoff: u64, id: Option<&str>) -> Option<Vec<ExternalSession>> {
+    let db = open_ro_sqlite(&home.join(".gemini/antigravity-cli/conversation_summaries.db"))?;
+    let filter = if id.is_some() {
+        "WHERE conversation_id = ?1"
+    } else {
+        "WHERE parent_conversation_id = '' AND step_count > 0 ORDER BY last_modified_time DESC LIMIT ?1"
     };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT conversation_id, title, preview, workspace_uris, project_id, last_modified_time
-         FROM conversation_summaries
-         WHERE parent_conversation_id = '' AND step_count > 0
-         ORDER BY last_modified_time DESC
-         LIMIT ?1",
-    ) else {
-        return vec![];
-    };
-    let Ok(rows) = stmt.query_map([(MAX_PER_PROVIDER * 3) as i64], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
+    let mut stmt = db
+        .prepare(&format!(
+            "SELECT conversation_id, title, preview, workspace_uris, project_id, last_modified_time
+         FROM conversation_summaries {filter}"
         ))
-    }) else {
-        return vec![];
-    };
-    let mut out = Vec::new();
-    for row in rows.flatten() {
-        let (conv_id, raw_title, preview, uris, project_id, modified) = row;
-        if !agy_cli_has_conversation_in(home, &conv_id) {
+        .ok()?;
+    let mut rows = match id {
+        Some(sid) => stmt.query([sid]),
+        None => stmt.query([(MAX_PER_PROVIDER * 3) as i64]),
+    }
+    .ok()?;
+    let mut sessions = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let get = |index| row.get::<_, String>(index);
+        let (Ok(sid), Ok(uris), Ok(project), Ok(time)) = (get(0), get(3), get(4), get(5)) else { continue };
+        let Some(updated_at) = parse_iso_utc_ms(&time).or_else(|| id.map(|_| now_ms())) else { continue };
+        if updated_at < cutoff || !agy_cli_has_conversation_in(home, &sid) {
             continue;
         }
-        let Some(ts) = parse_iso_utc_ms(&modified) else {
-            continue;
-        };
-        if ts < cutoff_ms {
-            continue;
-        }
-        let Some(project_dir) = agy_classify_project_dir(&uris, &project_id, home) else {
-            continue;
-        };
-        let source = if !raw_title.trim().is_empty() {
-            raw_title.as_str()
-        } else {
-            preview.as_str()
-        };
-        let title = distill_session_title(source);
+        let dir = agy_classify_project_dir(&uris, &project, home);
+        let Some(project_dir) = dir.or_else(|| id.map(|_| String::new())) else { continue };
+        let Ok(title) = session_title(row, if id.is_some() { "Antigravity" } else { "" }) else { continue };
         if title.is_empty() {
             continue;
         }
-        let transcript_path = agy_transcript_path(home, &conv_id);
-        out.push(ExternalSession {
-            task_id: make_external_id(CliType::Agy, &conv_id),
-            session_id: conv_id,
+        sessions.push(ExternalSession {
+            task_id: make_external_id(CliType::Agy, &sid),
+            transcript_path: agy_transcript_path(home, &sid),
+            session_id: sid,
             cli_type: CliType::Agy,
             title,
             project_dir,
-            updated_at: ts,
+            updated_at,
             model: None,
             effort: None,
-            transcript_path,
         });
-        if out.len() >= MAX_PER_PROVIDER {
+        if sessions.len() == MAX_PER_PROVIDER {
             break;
         }
     }
-    out
-}
-
-fn encode_claude_project_dir(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+    Some(sessions)
 }
 
 fn find_claude_transcript(home: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
-    let encoded = encode_claude_project_dir(cwd);
-    let direct = home
-        .join(".claude/projects")
-        .join(encoded)
-        .join(format!("{session_id}.jsonl"));
-    if direct.is_file() {
-        return Some(direct);
-    }
-    None
+    let encoded = cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let path = home.join(".claude/projects").join(encoded).join(format!("{session_id}.jsonl"));
+    path.is_file().then_some(path)
 }
 
 fn discover_claude(home: &Path, cutoff_ms: u64) -> Vec<ExternalSession> {
@@ -530,8 +433,8 @@ pub fn discover_recent_sessions() -> Vec<ExternalSession> {
     };
     let cutoff = now_ms().saturating_sub(DEFAULT_WINDOW_DAYS * 86_400_000);
     let mut all = Vec::new();
-    all.extend(discover_codex(&home, cutoff));
-    all.extend(discover_agy(&home, cutoff));
+    all.extend(codex_sessions(&home, cutoff, None).unwrap_or_default());
+    all.extend(agy_sessions(&home, cutoff, None).unwrap_or_default());
     all.extend(discover_claude(&home, cutoff));
     all.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     all
@@ -544,9 +447,7 @@ pub fn merge_with_local_tasks(
     let known: HashSet<(CliType, String)> = known_sessions.into_iter().collect();
     let known_task_ids: HashSet<String> = local.iter().map(|t| t.task_id.clone()).collect();
     for ext in discover_recent_sessions() {
-        if known_task_ids.contains(&ext.task_id)
-            || known.contains(&(ext.cli_type, ext.session_id.clone()))
-        {
+        if known_task_ids.contains(&ext.task_id) || known.contains(&(ext.cli_type, ext.session_id.clone())) {
             continue;
         }
         local.push(ext.into_summary());
@@ -559,110 +460,154 @@ pub fn find_external_session(task_id: &str) -> Option<ExternalSession> {
     let (cli, sid) = parse_external_id(task_id)?;
     let home = home_dir()?;
     match cli {
-        CliType::Codex => {
-            let conn = open_ro_sqlite(&latest_codex_state_db(&home)?)?;
-            let (raw_title, first_msg, cwd, ts, model, effort, rollout): (
-                String,
-                String,
-                String,
-                i64,
-                Option<String>,
-                Option<String>,
-                String,
-            ) = conn
-                .query_row(
-                    "SELECT title, first_user_message, cwd, COALESCE(updated_at_ms, updated_at * 1000), model, reasoning_effort, rollout_path FROM threads WHERE id = ?1",
-                    [sid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-                )
-                .ok()?;
-            let source = if !raw_title.trim().is_empty() { raw_title.as_str() } else { first_msg.as_str() };
-            let title = distill_session_title(source);
-            let rp = PathBuf::from(rollout);
-            let project_dir = classify_project_dir(&cwd, &home).unwrap_or_default();
-            Some(ExternalSession {
-                task_id: task_id.to_owned(),
-                session_id: sid.to_owned(),
-                cli_type: CliType::Codex,
-                title: if title.is_empty() { "Codex".into() } else { title },
-                project_dir,
-                updated_at: ts.max(0) as u64,
-                model: model.filter(|s| !s.trim().is_empty()),
-                effort: effort.filter(|s| !s.trim().is_empty()),
-                transcript_path: rp.is_file().then_some(rp),
-            })
-        }
-        CliType::Agy => {
-            if !agy_cli_has_conversation_in(&home, sid) {
-                return None;
-            }
-            let conn =
-                open_ro_sqlite(&home.join(".gemini/antigravity-cli/conversation_summaries.db"))?;
-            let (raw_title, preview, uris, project_id, modified): (
-                String,
-                String,
-                String,
-                String,
-                String,
-            ) = conn
-                .query_row(
-                    "SELECT title, preview, workspace_uris, project_id, last_modified_time FROM conversation_summaries WHERE conversation_id = ?1",
-                    [sid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                )
-                .ok()?;
-            let project_dir =
-                agy_classify_project_dir(&uris, &project_id, &home).unwrap_or_default();
-            let source = if !raw_title.trim().is_empty() {
-                raw_title.as_str()
-            } else {
-                preview.as_str()
-            };
-            let title = distill_session_title(source);
-            Some(ExternalSession {
-                task_id: task_id.to_owned(),
-                session_id: sid.to_owned(),
-                cli_type: CliType::Agy,
-                title: if title.is_empty() { "Antigravity".into() } else { title },
-                project_dir,
-                updated_at: parse_iso_utc_ms(&modified).unwrap_or_else(now_ms),
-                model: None,
-                effort: None,
-                transcript_path: agy_transcript_path(&home, sid),
-            })
-        }
-        CliType::Claude => discover_claude(&home, 0)
-            .into_iter()
-            .find(|s| s.session_id == sid),
+        CliType::Codex => codex_sessions(&home, 0, Some(sid))?.pop(),
+        CliType::Agy => agy_sessions(&home, 0, Some(sid))?.pop(),
+        CliType::Claude => discover_claude(&home, 0).into_iter().find(|s| s.session_id == sid),
         CliType::GrokBuild => None,
     }
 }
 
-pub fn read_external_messages(
+// Keep one recent transcript in memory. Re-resolve the provider path on every open,
+// but allow a cursor to continue the same file without scanning the provider index.
+struct Snapshot {
+    task_id: String,
+    path: PathBuf,
+    stamp: FileStamp,
+    items: Vec<ChatItem>,
+}
+
+#[derive(PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+fn stamp(path: &Path) -> Option<FileStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let m = path.metadata().ok()?;
+    Some(FileStamp {
+        len: m.len(),
+        modified: m.modified().ok()?,
+        #[cfg(unix)]
+        identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+    })
+}
+
+// Large input logs often contain megabytes of discarded output. Budget the
+// retained vector and its nested buffers, independent of the source file size.
+fn fits_history_budget(items: &Vec<ChatItem>) -> bool {
+    fn heap<T>(list: &Vec<T>, extra: impl Fn(&T) -> usize) -> usize {
+        list.capacity() * std::mem::size_of::<T>() + list.iter().map(extra).sum::<usize>()
+    }
+
+    const BUDGET: usize = 16 * 1024 * 1024;
+    let mut bytes = items.capacity() * std::mem::size_of::<ChatItem>();
+    for item in items {
+        bytes += item.id.capacity() + item.text.capacity() + item.thinking.as_ref().map_or(0, String::capacity);
+        if let Some(files) = &item.attachments {
+            bytes += heap(files, String::capacity);
+        }
+        if let Some(steps) = &item.steps {
+            bytes += heap(steps, |step| step.title.capacity());
+        }
+        if let Some(summary) = &item.turn_summary {
+            bytes += heap(&summary.changed_files, |file| file.path.capacity()) + summary.plain_summary.capacity();
+        }
+        if let Some(tools) = &item.tools {
+            bytes += heap(tools, |t| {
+                t.tool_id.capacity() + t.action_label.capacity() + heap(&t.tail_lines, String::capacity)
+            });
+        }
+        if bytes > BUDGET {
+            return false;
+        }
+    }
+    true
+}
+
+static HISTORY: Mutex<Option<Arc<Snapshot>>> = Mutex::new(None);
+
+pub fn read_external_messages(task_id: &str, cursor: Option<u64>, limit: usize) -> Result<MessagePage, String> {
+    read_page(task_id, cursor, limit, || find_external_session(task_id)?.transcript_path)
+}
+
+pub(crate) fn read_page(
     task_id: &str,
     cursor: Option<u64>,
     limit: usize,
+    resolve: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<MessagePage, String> {
-    let Some(ext) = find_external_session(task_id) else {
-        return Ok(MessagePage {
-            items: vec![],
-            next_cursor: None,
-            total_count: 0,
-        });
+    let page = |items: &[ChatItem]| paginate_items(items, cursor, limit.clamp(1, 250));
+    let lock = || HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    let cached = |path: Option<&Path>| {
+        let snapshot = lock().clone()?;
+        if snapshot.task_id != task_id || path.is_some_and(|p| p != snapshot.path) {
+            return None;
+        }
+        (stamp(&snapshot.path)? == snapshot.stamp).then(|| page(&snapshot.items))
     };
-    let all = match ext.transcript_path.as_deref() {
-        Some(path) => match ext.cli_type {
-            CliType::Codex => parse_codex_transcript(path),
-            CliType::Claude => parse_claude_transcript(path),
-            CliType::Agy => parse_agy_transcript(path),
-            CliType::GrokBuild => vec![],
-        },
-        None => vec![],
-    };
-    Ok(paginate_items(all, cursor, limit.clamp(1, 250)))
+    if cursor.is_some() {
+        if let Some(page) = cached(None) {
+            return Ok(page);
+        }
+    }
+    let path = resolve();
+    // A reopened session can now point at a different file, including a shorter one.
+    let stale = lock().take_if(|s| s.task_id == task_id && Some(&s.path) != path.as_ref());
+    drop(stale);
+    let Some(path) = path else { return Ok(page(&[])) };
+    if cursor.is_none() {
+        if let Some(page) = cached(Some(&path)) {
+            return Ok(page);
+        }
+    }
+    let Some((cli, _)) = parse_external_id(task_id) else { return Ok(page(&[])) };
+    let before = stamp(&path);
+    let items = parse_transcript(&path, cli).map_err(|e| e.to_string())?;
+    let result = page(&items);
+    // Never cache files that changed during parsing or retain unbounded history.
+    if let Some(stamp) = before.filter(|s| {
+        result.next_cursor.is_some() && fits_history_budget(&items) && stamp(&path).as_ref() == Some(s)
+    }) {
+        let snapshot = Snapshot { task_id: task_id.to_owned(), path, stamp, items };
+        let old = lock().replace(Arc::new(snapshot));
+        drop(old);
+    }
+    Ok(result)
 }
 
-fn paginate_items(items: Vec<ChatItem>, cursor: Option<u64>, limit: usize) -> MessagePage {
+fn parse_transcript(path: &Path, cli: CliType) -> std::io::Result<Vec<ChatItem>> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut buf = Vec::new();
+    let mut error = None;
+    let records = std::iter::from_fn(|| loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => return None,
+            Ok(_) => {
+                if let Ok(record) = serde_json::from_slice::<Value>(&buf) {
+                    return Some(record);
+                }
+            }
+            Err(err) => {
+                error = Some(err);
+                return None;
+            }
+        }
+    });
+    let items = match cli {
+        CliType::Codex => parse_codex_transcript(records),
+        CliType::Claude => parse_claude_transcript(records),
+        CliType::Agy => parse_agy_transcript(records),
+        CliType::GrokBuild => vec![],
+    };
+    error.map_or(Ok(items), Err)
+}
+
+fn paginate_items(items: &[ChatItem], cursor: Option<u64>, limit: usize) -> MessagePage {
     let total_count = items.len();
     let end = match cursor {
         Some(c) => items.partition_point(|m| m.seq < c),
@@ -671,11 +616,7 @@ fn paginate_items(items: Vec<ChatItem>, cursor: Option<u64>, limit: usize) -> Me
     let start = end.saturating_sub(limit);
     let page = items[start..end].to_vec();
     let next_cursor = (start > 0).then(|| page[0].seq);
-    MessagePage {
-        items: page,
-        next_cursor,
-        total_count,
-    }
+    MessagePage { items: page, next_cursor, total_count }
 }
 
 fn extract_text_parts(content: &Value) -> String {
@@ -711,19 +652,12 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 fn first_line_trimmed(s: &str) -> String {
-    s.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_owned()
+    s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned()
 }
 
 fn short_basename(raw: &str) -> String {
-    let clean = raw
-        .trim()
-        .strip_prefix("file://")
-        .map(percent_decode_path)
-        .unwrap_or_else(|| raw.trim().to_owned());
+    let clean =
+        raw.trim().strip_prefix("file://").map(percent_decode_path).unwrap_or_else(|| raw.trim().to_owned());
     let clean = clean.trim_end_matches('/');
     Path::new(clean)
         .file_name()
@@ -742,53 +676,98 @@ fn unquote_json_string(v: &Value) -> String {
     }
 }
 
-fn tail_lines_from_text(raw: &str) -> Vec<String> {
-    let mut filtered: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        let check = trimmed.trim();
-        if check.is_empty()
-            || check.starts_with("Created At:")
-            || check.starts_with("Completed At:")
-            || check == "Command output:"
-            || check == "Output:"
-        {
-            continue;
-        }
-        filtered.push(truncate_chars(trimmed, MAX_TAIL_LINE_CHARS));
-    }
-    if filtered.len() > MAX_TAIL_LINES {
-        filtered.split_off(filtered.len() - MAX_TAIL_LINES)
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn array(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn timestamp(v: &Value) -> Option<u64> {
+    v.as_str().and_then(parse_iso_utc_ms)
+}
+
+fn with_hint(label: &str, hint: &str, limit: usize) -> String {
+    if hint.is_empty() {
+        label.into()
     } else {
-        filtered
+        format!("{label} {}", truncate_chars(hint, limit))
     }
 }
 
-fn ensure_assistant_turn(
-    items: &mut Vec<ChatItem>,
-    prefix: &str,
-    ts: u64,
-    split_if_has_text: bool,
-) -> usize {
-    let reuse = matches!(items.last(), Some(m) if m.role == MessageRole::Assistant && (!split_if_has_text || m.text.is_empty()));
-    if reuse {
-        return items.len() - 1;
+fn tail_lines_from_text(raw: &str) -> Vec<String> {
+    let mut tail: Vec<_> = raw
+        .lines()
+        .rev()
+        .map(|s| s.trim_end_matches('\r'))
+        .filter(|line| {
+            let check = line.trim();
+            !matches!(check, "" | "Command output:" | "Output:")
+                && !check.starts_with("Created At:")
+                && !check.starts_with("Completed At:")
+        })
+        .take(MAX_TAIL_LINES)
+        .map(|s| truncate_chars(s, MAX_TAIL_LINE_CHARS))
+        .collect();
+    tail.reverse();
+    tail
+}
+
+fn tool_card(tool_id: String, action_label: String) -> ToolActivityCard {
+    ToolActivityCard {
+        tool_id,
+        action_label,
+        status: ToolRunStatus::Done,
+        tail_lines: vec![],
+        log_file_path: None,
     }
-    let seq = (items.len() as u64) + 1;
+}
+
+fn finish_tool(items: &mut [ChatItem], slot: Option<&(usize, usize)>, content: &Value, failed: bool) {
+    let Some(&(turn, index)) = slot else { return };
+    if let Some(tool) = items[turn].tools.as_mut().and_then(|tools| tools.get_mut(index)) {
+        if failed {
+            tool.status = ToolRunStatus::Failed;
+        }
+        tool.tail_lines = match content.as_str() {
+            Some(raw) => tail_lines_from_text(raw),
+            None => tail_lines_from_text(&extract_text_parts(content)),
+        };
+    }
+}
+
+fn push_message(
+    items: &mut Vec<ChatItem>,
+    provider: &str,
+    created_at: u64,
+    role: MessageRole,
+    text: String,
+    attachments: Option<Vec<String>>,
+) {
+    let seq = items.len() as u64 + 1;
     items.push(ChatItem {
-        id: format!("ext-{prefix}-{seq}"),
+        id: format!("ext-{provider}-{seq}"),
         seq,
-        role: MessageRole::Assistant,
-        text: String::new(),
+        role,
+        text,
+        attachments,
+        created_at,
         thinking: None,
         thinking_ms: None,
-        attachments: None,
         tools: None,
         steps: None,
         approval: None,
         turn_summary: None,
-        created_at: ts,
     });
+}
+
+fn ensure_assistant_turn(items: &mut Vec<ChatItem>, prefix: &str, ts: u64, split_if_has_text: bool) -> usize {
+    let reuse = matches!(items.last(), Some(m) if m.role == MessageRole::Assistant && (!split_if_has_text || m.text.is_empty()));
+    if reuse {
+        return items.len() - 1;
+    }
+    push_message(items, prefix, ts, MessageRole::Assistant, String::new(), None);
     items.len() - 1
 }
 
@@ -814,11 +793,8 @@ fn push_tool(item: &mut ChatItem, card: ToolActivityCard) -> Option<usize> {
 }
 
 fn record_changed_file(item: &mut ChatItem, path: &str) {
-    let clean = path
-        .trim()
-        .strip_prefix("file://")
-        .map(percent_decode_path)
-        .unwrap_or_else(|| path.trim().to_owned());
+    let clean =
+        path.trim().strip_prefix("file://").map(percent_decode_path).unwrap_or_else(|| path.trim().to_owned());
     if clean.is_empty() {
         return;
     }
@@ -828,9 +804,7 @@ fn record_changed_file(item: &mut ChatItem, path: &str) {
         preview_url: None,
     });
     if !summary.changed_files.iter().any(|f| f.path == clean) {
-        summary
-            .changed_files
-            .push(ChangedFile::without_counts(clean));
+        summary.changed_files.push(ChangedFile::without_counts(clean));
     }
 }
 
@@ -846,28 +820,17 @@ fn append_assistant_text(item: &mut ChatItem, text: &str) {
 }
 
 fn format_codex_command_label(item: &Value) -> String {
-    if let Some(parsed) = item
-        .get("parsed_cmd")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-    {
+    if let Some(parsed) = item.get("parsed_cmd").and_then(Value::as_array).and_then(|arr| arr.first()) {
         match parsed.get("type").and_then(Value::as_str) {
             Some("read") => {
-                let target = parsed
-                    .get("path")
-                    .or_else(|| parsed.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let target =
+                    parsed.get("path").or_else(|| parsed.get("name")).and_then(Value::as_str).unwrap_or("");
                 if !target.is_empty() {
                     return format!("Read {}", short_basename(target));
                 }
             }
             Some("search") => {
-                let q = parsed
-                    .get("query")
-                    .or_else(|| parsed.get("cmd"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let q = parsed.get("query").or_else(|| parsed.get("cmd")).and_then(Value::as_str).unwrap_or("");
                 if !q.is_empty() {
                     return format!("Search {}", truncate_chars(&first_line_trimmed(q), 72));
                 }
@@ -951,646 +914,292 @@ fn is_codex_injected_wrapper(text: &str) -> bool {
         || t.starts_with("<permissions instructions>")
 }
 
-fn parse_codex_transcript(path: &Path) -> Vec<ChatItem> {
-    let Ok(file) = File::open(path) else {
-        return vec![];
-    };
-    let mut from_events: Vec<ChatItem> = Vec::new();
-    let mut from_responses: Vec<ChatItem> = Vec::new();
-    let mut resp_tools_by_call_id: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut tool_counter: u64 = 0;
+fn codex_extension(item: &Value) -> (String, Vec<String>) {
+    let kind = string(&item["kind"]);
+    let query = string(&item["query"]);
+    if kind.starts_with("image_gen") {
+        return ("Generate image".into(), tail_lines_from_text(string(&item["revisedPrompt"])));
+    }
+    if kind != "web.search" {
+        let label = kind.replace('.', " ");
+        return (with_hint(&label, query, 64), vec![]);
+    }
+    let query = item["query"].as_str().unwrap_or_else(|| string(&item["action"]["queries"][0]));
+    let lines = array(&item["results"])
+        .iter()
+        .take(6)
+        .filter_map(|result| {
+            let title = string(&result["title"]);
+            if title.is_empty() {
+                return None;
+            }
+            let domain = string(&result["domain"]);
+            let line = if domain.is_empty() { title.to_owned() } else { format!("{domain} — {title}") };
+            Some(truncate_chars(&line, MAX_TAIL_LINE_CHARS))
+        })
+        .collect();
+    (with_hint("Web search", &first_line_trimmed(query), 72), lines)
+}
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
-            continue;
+fn codex_completed(items: &mut Vec<ChatItem>, item: &Value, ts: u64, counter: &mut u64) {
+    let kind = string(&item["type"]);
+    let status = string(&item["status"]);
+    let (prefix, label, tail, failed) = match kind {
+        "UserMessage" | "AgentMessage" => {
+            codex_message(items, kind == "UserMessage", &extract_text_parts(&item["content"]), ts);
+            return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let ts = v
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_utc_ms)
-            .unwrap_or(0);
-        match v.get("type").and_then(Value::as_str) {
-            Some("event_msg") => {
-                let Some(payload) = v.get("payload") else { continue };
-                match payload.get("type").and_then(Value::as_str) {
-                    Some("item_completed") => {
-                        let Some(item) = payload.get("item") else { continue };
-                        let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                        match item.get("type").and_then(Value::as_str) {
-                            Some("UserMessage") => {
-                                let text = item
-                                    .get("content")
-                                    .map(extract_text_parts)
-                                    .unwrap_or_default()
-                                    .trim()
-                                    .to_owned();
-                                if !text.is_empty() {
-                                    let seq = (from_events.len() as u64) + 1;
-                                    from_events.push(ChatItem {
-                                        id: format!("ext-codex-{seq}"),
-                                        seq,
-                                        role: MessageRole::User,
-                                        text,
-                                        thinking: None,
-                                        thinking_ms: None,
-                                        attachments: None,
-                                        tools: None,
-                                        steps: None,
-                                        approval: None,
-                                        turn_summary: None,
-                                        created_at: ts,
-                                    });
-                                }
-                            }
-                            Some("AgentMessage") => {
-                                let text = item
-                                    .get("content")
-                                    .map(extract_text_parts)
-                                    .unwrap_or_default()
-                                    .trim()
-                                    .to_owned();
-                                if !text.is_empty() {
-                                    let idx = ensure_assistant_turn(&mut from_events, "codex", ts, false);
-                                    append_assistant_text(&mut from_events[idx], &text);
-                                }
-                            }
-                            Some("Reasoning") => {
-                                let mut parts = Vec::new();
-                                for key in ["summary_text", "raw_content"] {
-                                    if let Some(arr) = item.get(key).and_then(Value::as_array) {
-                                        for s in arr.iter().filter_map(Value::as_str) {
-                                            let clean = s.trim();
-                                            if !clean.is_empty() {
-                                                parts.push(clean);
-                                            }
-                                        }
-                                    }
-                                    if !parts.is_empty() {
-                                        break;
-                                    }
-                                }
-                                if !parts.is_empty() {
-                                    let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                    push_thinking(&mut from_events[idx], &parts.join("\n\n"));
-                                }
-                            }
-                            Some("CommandExecution") => {
-                                tool_counter += 1;
-                                let tid = if item_id.is_empty() {
-                                    format!("codex-cmd-{tool_counter}")
-                                } else {
-                                    item_id.to_owned()
-                                };
-                                let exit_code = item.get("exit_code").and_then(Value::as_i64);
-                                let status_str = item.get("status").and_then(Value::as_str).unwrap_or("");
-                                let failed = exit_code.is_some_and(|c| c != 0)
-                                    || matches!(status_str, "failed" | "error" | "declined");
-                                let output = item
-                                    .get("aggregated_output")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                push_tool(
-                                    &mut from_events[idx],
-                                    ToolActivityCard {
-                                        tool_id: tid,
-                                        action_label: format_codex_command_label(item),
-                                        status: if failed { ToolRunStatus::Failed } else { ToolRunStatus::Done },
-                                        tail_lines: tail_lines_from_text(output),
-                                        log_file_path: None,
-                                    },
-                                );
-                            }
-                            Some("FileChange") => {
-                                if let Some(changes) = item.get("changes").and_then(Value::as_object) {
-                                    let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                    for (fpath, detail) in changes {
-                                        tool_counter += 1;
-                                        let kind = detail.get("type").and_then(Value::as_str).unwrap_or("update");
-                                        let verb = match kind {
-                                            "add" | "create" => "Write",
-                                            "delete" | "remove" => "Delete",
-                                            _ => "Edit",
-                                        };
-                                        let diff_preview = detail
-                                            .get("unified_diff")
-                                            .or_else(|| detail.get("diff"))
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
-                                        push_tool(
-                                            &mut from_events[idx],
-                                            ToolActivityCard {
-                                                tool_id: format!("codex-file-{tool_counter}"),
-                                                action_label: format!("{verb} {}", short_basename(fpath)),
-                                                status: ToolRunStatus::Done,
-                                                tail_lines: tail_lines_from_text(diff_preview),
-                                                log_file_path: None,
-                                            },
-                                        );
-                                        record_changed_file(&mut from_events[idx], fpath);
-                                    }
-                                }
-                            }
-                            Some("McpToolCall") => {
-                                tool_counter += 1;
-                                let server = item.get("server").and_then(Value::as_str).unwrap_or("");
-                                let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
-                                let label = if server.is_empty() {
-                                    tool.to_owned()
-                                } else {
-                                    format!("{server} · {tool}")
-                                };
-                                let failed = matches!(
-                                    item.get("status").and_then(Value::as_str),
-                                    Some("failed" | "error")
-                                ) || item.get("result").and_then(|r| r.get("Err")).is_some();
-                                let tail = item
-                                    .get("result")
-                                    .map(format_codex_mcp_result)
-                                    .unwrap_or_default();
-                                let tid = if item_id.is_empty() {
-                                    format!("codex-mcp-{tool_counter}")
-                                } else {
-                                    item_id.to_owned()
-                                };
-                                let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                push_tool(
-                                    &mut from_events[idx],
-                                    ToolActivityCard {
-                                        tool_id: tid,
-                                        action_label: label,
-                                        status: if failed { ToolRunStatus::Failed } else { ToolRunStatus::Done },
-                                        tail_lines: tail,
-                                        log_file_path: None,
-                                    },
-                                );
-                            }
-                            Some("Extension") => {
-                                let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-                                if kind == "clock.sleep" {
-                                    continue;
-                                }
-                                tool_counter += 1;
-                                let (label, tail) = if kind == "web.search" {
-                                    let q = item
-                                        .get("query")
-                                        .and_then(Value::as_str)
-                                        .or_else(|| {
-                                            item.pointer("/action/queries/0").and_then(Value::as_str)
-                                        })
-                                        .unwrap_or("");
-                                    let lbl = if q.is_empty() {
-                                        "Web search".to_owned()
-                                    } else {
-                                        format!("Web search {}", truncate_chars(&first_line_trimmed(q), 72))
-                                    };
-                                    let mut lines = Vec::new();
-                                    if let Some(results) = item.get("results").and_then(Value::as_array) {
-                                        for r in results.iter().take(6) {
-                                            let title = r.get("title").and_then(Value::as_str).unwrap_or("");
-                                            let domain = r.get("domain").and_then(Value::as_str).unwrap_or("");
-                                            if !title.is_empty() {
-                                                let entry = if domain.is_empty() {
-                                                    title.to_owned()
-                                                } else {
-                                                    format!("{domain} — {title}")
-                                                };
-                                                lines.push(truncate_chars(&entry, MAX_TAIL_LINE_CHARS));
-                                            }
-                                        }
-                                    }
-                                    (lbl, lines)
-                                } else if kind.starts_with("image_gen") {
-                                    let prompt = item.get("revisedPrompt").and_then(Value::as_str).unwrap_or("");
-                                    ("Generate image".to_owned(), tail_lines_from_text(prompt))
-                                } else {
-                                    let q = item.get("query").and_then(Value::as_str).unwrap_or("");
-                                    let lbl = if q.is_empty() {
-                                        kind.replace('.', " ")
-                                    } else {
-                                        format!("{} {}", kind.replace('.', " "), truncate_chars(q, 64))
-                                    };
-                                    (lbl, vec![])
-                                };
-                                let tid = if item_id.is_empty() {
-                                    format!("codex-ext-{tool_counter}")
-                                } else {
-                                    item_id.to_owned()
-                                };
-                                let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                push_tool(
-                                    &mut from_events[idx],
-                                    ToolActivityCard {
-                                        tool_id: tid,
-                                        action_label: label,
-                                        status: ToolRunStatus::Done,
-                                        tail_lines: tail,
-                                        log_file_path: None,
-                                    },
-                                );
-                            }
-                            Some("ImageView") => {
-                                if let Some(p) = item.get("path").and_then(Value::as_str) {
-                                    tool_counter += 1;
-                                    let tid = if item_id.is_empty() {
-                                        format!("codex-img-{tool_counter}")
-                                    } else {
-                                        item_id.to_owned()
-                                    };
-                                    let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                    push_tool(
-                                        &mut from_events[idx],
-                                        ToolActivityCard {
-                                            tool_id: tid,
-                                            action_label: format!("View {}", short_basename(p)),
-                                            status: ToolRunStatus::Done,
-                                            tail_lines: vec![],
-                                            log_file_path: None,
-                                        },
-                                    );
-                                }
-                            }
-                            Some("SubAgentActivity") => {
-                                if item.get("kind").and_then(Value::as_str) != Some("started") {
-                                    continue;
-                                }
-                                tool_counter += 1;
-                                let agent_path = item
-                                    .get("agent_path")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("subagent");
-                                let tid = if item_id.is_empty() {
-                                    format!("codex-sub-{tool_counter}")
-                                } else {
-                                    item_id.to_owned()
-                                };
-                                let idx = ensure_assistant_turn(&mut from_events, "codex", ts, true);
-                                push_tool(
-                                    &mut from_events[idx],
-                                    ToolActivityCard {
-                                        tool_id: tid,
-                                        action_label: format!("Subagent {}", short_basename(agent_path)),
-                                        status: ToolRunStatus::Done,
-                                        tail_lines: vec![],
-                                        log_file_path: None,
-                                    },
-                                );
-                            }
-                            _ => {}
-                        }
-                    }
-                    Some("user_message") => {
-                        if let Some(t) = payload.get("message").and_then(Value::as_str) {
-                            let clean = t.trim().to_owned();
-                            if !clean.is_empty() {
-                                let seq = (from_events.len() as u64) + 1;
-                                from_events.push(ChatItem {
-                                    id: format!("ext-codex-{seq}"),
-                                    seq,
-                                    role: MessageRole::User,
-                                    text: clean,
-                                    thinking: None,
-                                    thinking_ms: None,
-                                    attachments: None,
-                                    tools: None,
-                                    steps: None,
-                                    approval: None,
-                                    turn_summary: None,
-                                    created_at: ts,
-                                });
-                            }
-                        }
-                    }
-                    Some("agent_message") => {
-                        if let Some(t) = payload.get("message").and_then(Value::as_str) {
-                            let clean = t.trim();
-                            if !clean.is_empty() {
-                                let idx = ensure_assistant_turn(&mut from_events, "codex", ts, false);
-                                append_assistant_text(&mut from_events[idx], clean);
-                            }
-                        }
-                    }
-                    _ => {}
+        "Reasoning" => {
+            for key in ["summary_text", "raw_content"] {
+                let parts: Vec<_> = array(&item[key])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !parts.is_empty() {
+                    let idx = ensure_assistant_turn(items, "codex", ts, true);
+                    push_thinking(&mut items[idx], &parts.join("\n\n"));
+                    break;
                 }
             }
-            Some("response_item") => {
-                let Some(payload) = v.get("payload") else { continue };
-                match payload.get("type").and_then(Value::as_str) {
-                    Some("message") => {
-                        let role = match payload.get("role").and_then(Value::as_str) {
-                            Some("user") => MessageRole::User,
-                            Some("assistant") => MessageRole::Assistant,
-                            _ => continue,
-                        };
-                        let text = payload
-                            .get("content")
-                            .map(extract_text_parts)
-                            .unwrap_or_default()
-                            .trim()
-                            .to_owned();
-                        if text.is_empty() || (role == MessageRole::User && is_codex_injected_wrapper(&text)) {
-                            continue;
-                        }
-                        if role == MessageRole::User {
-                            let seq = (from_responses.len() as u64) + 1;
-                            from_responses.push(ChatItem {
-                                id: format!("ext-codex-{seq}"),
-                                seq,
-                                role: MessageRole::User,
-                                text,
-                                thinking: None,
-                                thinking_ms: None,
-                                attachments: None,
-                                tools: None,
-                                steps: None,
-                                approval: None,
-                                turn_summary: None,
-                                created_at: ts,
-                            });
-                        } else {
-                            let idx = ensure_assistant_turn(&mut from_responses, "codex", ts, false);
-                            append_assistant_text(&mut from_responses[idx], &text);
-                        }
-                    }
-                    Some("function_call") | Some("custom_tool_call") => {
-                        let name = payload.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
-                        let raw_input = payload
-                            .get("arguments")
-                            .or_else(|| payload.get("input"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        if name == "update_plan" {
-                            if let Ok(val) = serde_json::from_str::<Value>(raw_input) {
-                                if let Some(steps) = parse_steps_value(&val) {
-                                    let idx = ensure_assistant_turn(&mut from_responses, "codex", ts, false);
-                                    from_responses[idx].steps = Some(steps);
-                                    continue;
-                                }
-                            }
-                        }
-                        tool_counter += 1;
-                        let tid = if call_id.is_empty() {
-                            format!("codex-call-{tool_counter}")
-                        } else {
-                            call_id.to_owned()
-                        };
-                        let idx = ensure_assistant_turn(&mut from_responses, "codex", ts, true);
-                        if let Some(tidx) = push_tool(
-                            &mut from_responses[idx],
-                            ToolActivityCard {
-                                tool_id: tid.clone(),
-                                action_label: format_codex_call_label(name, raw_input),
-                                status: ToolRunStatus::Done,
-                                tail_lines: vec![],
-                                log_file_path: None,
-                            },
-                        ) {
-                            if !call_id.is_empty() {
-                                resp_tools_by_call_id.insert(call_id.to_owned(), (idx, tidx));
-                            }
-                        }
-                    }
-                    Some("function_call_output") | Some("custom_tool_call_output") => {
-                        let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
-                        if let Some(&(item_idx, tool_idx)) = resp_tools_by_call_id.get(call_id) {
-                            let out = payload
-                                .get("output")
-                                .map(extract_text_parts)
-                                .unwrap_or_default();
-                            if let Some(tool) = from_responses
-                                .get_mut(item_idx)
-                                .and_then(|m| m.tools.as_mut())
-                                .and_then(|ts| ts.get_mut(tool_idx))
-                            {
-                                tool.tail_lines = tail_lines_from_text(&out);
-                            }
-                        }
-                    }
-                    _ => {}
+            return;
+        }
+        "FileChange" => {
+            let Some(changes) = item["changes"].as_object() else { return };
+            let idx = ensure_assistant_turn(items, "codex", ts, true);
+            for (path, detail) in changes {
+                let verb = match string(&detail["type"]) {
+                    "add" | "create" => "Write",
+                    "delete" | "remove" => "Delete",
+                    _ => "Edit",
+                };
+                *counter += 1;
+                let diff = detail.get("unified_diff").unwrap_or(&detail["diff"]);
+                let label = format!("{verb} {}", short_basename(path));
+                let mut card = tool_card(format!("codex-file-{counter}"), label);
+                card.tail_lines = tail_lines_from_text(string(diff));
+                push_tool(&mut items[idx], card);
+                record_changed_file(&mut items[idx], path);
+            }
+            return;
+        }
+        "CommandExecution" => {
+            let failed = item["exit_code"].as_i64().is_some_and(|code| code != 0)
+                || matches!(status, "failed" | "error" | "declined");
+            let output = tail_lines_from_text(string(&item["aggregated_output"]));
+            ("cmd", format_codex_command_label(item), output, failed)
+        }
+        "McpToolCall" => {
+            let server = string(&item["server"]);
+            let tool = item["tool"].as_str().unwrap_or("tool");
+            let label = if server.is_empty() { tool.to_owned() } else { format!("{server} · {tool}") };
+            let failed = matches!(status, "failed" | "error") || item["result"].get("Err").is_some();
+            ("mcp", label, format_codex_mcp_result(&item["result"]), failed)
+        }
+        "Extension" if item["kind"] != "clock.sleep" => {
+            let (label, lines) = codex_extension(item);
+            ("ext", label, lines, false)
+        }
+        "ImageView" => {
+            let Some(path) = item["path"].as_str() else { return };
+            ("img", format!("View {}", short_basename(path)), vec![], false)
+        }
+        "SubAgentActivity" if item["kind"] == "started" => {
+            let path = item["agent_path"].as_str().unwrap_or("subagent");
+            ("sub", format!("Subagent {}", short_basename(path)), vec![], false)
+        }
+        _ => return,
+    };
+    *counter += 1;
+    let id = item["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("codex-{prefix}-{counter}"));
+    let mut card = tool_card(id, label);
+    card.tail_lines = tail;
+    if failed {
+        card.status = ToolRunStatus::Failed;
+    }
+    let idx = ensure_assistant_turn(items, "codex", ts, true);
+    push_tool(&mut items[idx], card);
+}
+
+fn codex_message(items: &mut Vec<ChatItem>, user: bool, text: &str, ts: u64) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if user {
+        push_message(items, "codex", ts, MessageRole::User, text.to_owned(), None);
+    } else {
+        let idx = ensure_assistant_turn(items, "codex", ts, false);
+        append_assistant_text(&mut items[idx], text);
+    }
+}
+
+fn parse_codex_transcript(records: impl Iterator<Item = Value>) -> Vec<ChatItem> {
+    let mut events = Vec::new();
+    let mut responses = Vec::new();
+    let mut calls = HashMap::new();
+    let mut counter = 0;
+
+    for record in records {
+        let p = &record["payload"];
+        let kind = string(&p["type"]);
+        let ts = timestamp(&record["timestamp"]).unwrap_or(0);
+        match (string(&record["type"]), kind) {
+            ("event_msg", "item_completed") => codex_completed(&mut events, &p["item"], ts, &mut counter),
+            ("event_msg", "user_message" | "agent_message") => {
+                codex_message(&mut events, kind == "user_message", string(&p["message"]), ts);
+            }
+            // Event messages take precedence. Avoid formatting duplicate fallback output.
+            ("response_item", "message") if events.is_empty() => {
+                let role = string(&p["role"]);
+                if !matches!(role, "user" | "assistant") {
+                    continue;
                 }
+                let text = extract_text_parts(&p["content"]);
+                if role != "user" || !is_codex_injected_wrapper(&text) {
+                    codex_message(&mut responses, role == "user", &text, ts);
+                }
+            }
+            ("response_item", "function_call" | "custom_tool_call") => {
+                let name = p["name"].as_str().unwrap_or("tool");
+                let input = string(p.get("arguments").unwrap_or(&p["input"]));
+                if name == "update_plan" {
+                    let plan = serde_json::from_str(input).ok().as_ref().and_then(parse_steps_value);
+                    if let Some(steps) = plan {
+                        if events.is_empty() {
+                            let idx = ensure_assistant_turn(&mut responses, "codex", ts, false);
+                            responses[idx].steps = Some(steps);
+                        }
+                        continue;
+                    }
+                }
+                // Both streams contribute to the generated tool IDs.
+                counter += 1;
+                if !events.is_empty() {
+                    continue;
+                }
+                let id = string(&p["call_id"]);
+                let tid = if id.is_empty() { format!("codex-call-{counter}") } else { id.to_owned() };
+                let idx = ensure_assistant_turn(&mut responses, "codex", ts, true);
+                let card = tool_card(tid, format_codex_call_label(name, input));
+                if let Some(slot) = push_tool(&mut responses[idx], card) {
+                    if !id.is_empty() {
+                        calls.insert(id.to_owned(), (idx, slot));
+                    }
+                }
+            }
+            ("response_item", "function_call_output" | "custom_tool_call_output") if events.is_empty() => {
+                finish_tool(&mut responses, calls.get(string(&p["call_id"])), &p["output"], false);
             }
             _ => {}
         }
     }
-
-    if !from_events.is_empty() {
-        from_events
+    if events.is_empty() {
+        responses
     } else {
-        from_responses
+        events
     }
 }
 
-fn format_claude_tool_label(name: &str, input: Option<&Value>) -> (String, Option<String>) {
-    let get_str = |k: &str| input.and_then(|v| v.get(k)).and_then(Value::as_str).unwrap_or("");
-    match name {
-        "Bash" => {
-            let cmd = first_line_trimmed(get_str("command"));
-            let label = if cmd.is_empty() {
-                "$ bash".to_owned()
-            } else {
-                format!("$ {}", truncate_chars(&cmd, 96))
-            };
-            (label, None)
-        }
-        "Read" => {
-            let p = get_str("file_path");
-            let label = if p.is_empty() {
-                "Read file".to_owned()
-            } else {
-                format!("Read {}", short_basename(p))
-            };
-            (label, None)
-        }
+fn file_label(verb: &str, path: &str) -> (String, Option<String>) {
+    if path.is_empty() {
+        return (format!("{verb} file"), None);
+    }
+    let label = format!("{verb} {}", short_basename(path));
+    (label, (verb != "Read").then(|| path.to_owned()))
+}
+
+fn described_tool(name: &str, description: &str) -> String {
+    if description.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} · {}", truncate_chars(description, 64))
+    }
+}
+
+fn format_claude_tool_label(name: &str, input: &Value) -> (String, Option<String>) {
+    let path = string(&input["file_path"]);
+    let label = match name {
+        "Read" | "Write" => return file_label(name, path),
         "Edit" | "MultiEdit" | "NotebookEdit" => {
-            let p = get_str("file_path");
-            let p = if p.is_empty() { get_str("notebook_path") } else { p };
-            let label = if p.is_empty() {
-                "Edit file".to_owned()
-            } else {
-                format!("Edit {}", short_basename(p))
-            };
-            (label, (!p.is_empty()).then(|| p.to_owned()))
+            let path = if path.is_empty() { string(&input["notebook_path"]) } else { path };
+            return file_label("Edit", path);
         }
-        "Write" => {
-            let p = get_str("file_path");
-            let label = if p.is_empty() {
-                "Write file".to_owned()
-            } else {
-                format!("Write {}", short_basename(p))
-            };
-            (label, (!p.is_empty()).then(|| p.to_owned()))
+        "Bash" => {
+            let cmd = first_line_trimmed(string(&input["command"]));
+            with_hint("$", if cmd.is_empty() { "bash" } else { &cmd }, 96)
         }
         "Grep" | "Glob" => {
-            let q = get_str("pattern");
-            let label = if q.is_empty() {
+            let q = string(&input["pattern"]);
+            if q.is_empty() {
                 format!("Search {}", name.to_lowercase())
             } else {
-                format!("Search {}", truncate_chars(q, 72))
-            };
-            (label, None)
+                with_hint("Search", q, 72)
+            }
         }
-        "WebSearch" => {
-            let q = get_str("query");
-            let label = if q.is_empty() {
-                "Web search".to_owned()
-            } else {
-                format!("Web search {}", truncate_chars(q, 72))
-            };
-            (label, None)
-        }
-        "WebFetch" => {
-            let u = get_str("url");
-            let label = if u.is_empty() {
-                "Web fetch".to_owned()
-            } else {
-                format!("Web fetch {}", truncate_chars(u, 72))
-            };
-            (label, None)
-        }
-        _ => {
-            let hint = get_str("description");
-            let label = if hint.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name} · {}", truncate_chars(hint, 64))
-            };
-            (label, None)
-        }
-    }
+        "WebSearch" => with_hint("Web search", string(&input["query"]), 72),
+        "WebFetch" => with_hint("Web fetch", string(&input["url"]), 72),
+        _ => described_tool(name, string(&input["description"])),
+    };
+    (label, None)
 }
 
-fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
-    let Ok(file) = File::open(path) else {
-        return vec![];
-    };
+fn parse_claude_transcript(records: impl Iterator<Item = Value>) -> Vec<ChatItem> {
     let mut items: Vec<ChatItem> = Vec::new();
     let mut last_assistant_msg_id: Option<String> = None;
     let mut tools_by_id: HashMap<String, (usize, usize)> = HashMap::new();
     let mut tool_counter: u64 = 0;
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
+    for v in records {
+        if v["isSidechain"] == true || v["isMeta"] == true {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if v.get("isSidechain").and_then(Value::as_bool) == Some(true)
-            || v.get("isMeta").and_then(Value::as_bool) == Some(true)
-        {
-            continue;
-        }
-        let ts = v
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_utc_ms)
-            .unwrap_or(0);
-        let Some(msg) = v.get("message") else { continue };
-        match v.get("type").and_then(Value::as_str) {
-            Some("user") => {
-                if let Some(arr) = msg.get("content").and_then(Value::as_array) {
-                    for b in arr {
-                        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
-                            let tid = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                            if let Some(&(item_idx, tool_idx)) = tools_by_id.get(tid) {
-                                let is_err = b.get("is_error").and_then(Value::as_bool) == Some(true);
-                                let out = b.get("content").map(extract_text_parts).unwrap_or_default();
-                                if let Some(tool) = items
-                                    .get_mut(item_idx)
-                                    .and_then(|m| m.tools.as_mut())
-                                    .and_then(|ts| ts.get_mut(tool_idx))
-                                {
-                                    if is_err {
-                                        tool.status = ToolRunStatus::Failed;
-                                    }
-                                    tool.tail_lines = tail_lines_from_text(&out);
-                                }
-                            }
-                        }
-                    }
+        let ts = timestamp(&v["timestamp"]).unwrap_or(0);
+        let msg = &v["message"];
+        let blocks = array(&msg["content"]);
+        match string(&v["type"]) {
+            "user" => {
+                for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
+                    let slot = tools_by_id.get(string(&b["tool_use_id"]));
+                    finish_tool(&mut items, slot, &b["content"], b["is_error"] == true);
                 }
-                let text = msg
-                    .get("content")
-                    .map(extract_text_parts)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                if text.is_empty()
-                    || text.starts_with("<local-command")
-                    || text.starts_with("<command-name>")
-                {
+                let text = extract_text_parts(&msg["content"]).trim().to_owned();
+                if text.is_empty() || text.starts_with("<local-command") || text.starts_with("<command-name>") {
                     continue;
                 }
                 last_assistant_msg_id = None;
-                let seq = (items.len() as u64) + 1;
-                items.push(ChatItem {
-                    id: format!("ext-claude-{seq}"),
-                    seq,
-                    role: MessageRole::User,
-                    text,
-                    thinking: None,
-                    thinking_ms: None,
-                    attachments: None,
-                    tools: None,
-                    steps: None,
-                    approval: None,
-                    turn_summary: None,
-                    created_at: ts,
-                });
+                push_message(&mut items, "claude", ts, MessageRole::User, text, None);
             }
-            Some("assistant") => {
+            "assistant" => {
                 let msg_id = msg.get("id").and_then(Value::as_str).map(str::to_owned);
                 let mut text_chunk = String::new();
                 let mut think_chunk = String::new();
                 let mut tools: Vec<(ToolActivityCard, Option<String>)> = Vec::new();
                 let mut parsed_steps: Option<Vec<TaskStep>> = None;
-                if let Some(arr) = msg.get("content").and_then(Value::as_array) {
-                    for b in arr {
-                        match b.get("type").and_then(Value::as_str) {
-                            Some("text") => {
-                                if let Some(t) = b.get("text").and_then(Value::as_str) {
-                                    text_chunk.push_str(t);
-                                }
-                            }
-                            Some("thinking") => {
-                                if let Some(t) = b.get("thinking").and_then(Value::as_str) {
-                                    think_chunk.push_str(t);
-                                }
-                            }
-                            Some("tool_use") => {
-                                let name = b.get("name").and_then(Value::as_str).unwrap_or("Tool");
-                                if name == "TodoWrite" {
-                                    if let Some(steps) = b.get("input").and_then(parse_steps_value) {
-                                        parsed_steps = Some(steps);
-                                    }
-                                    continue;
-                                }
-                                tool_counter += 1;
-                                let tid = b
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| format!("claude-tool-{tool_counter}"));
-                                let (label, edited_file) =
-                                    format_claude_tool_label(name, b.get("input"));
-                                tools.push((
-                                    ToolActivityCard {
-                                        tool_id: tid,
-                                        action_label: label,
-                                        status: ToolRunStatus::Done,
-                                        tail_lines: vec![],
-                                        log_file_path: None,
-                                    },
-                                    edited_file,
-                                ));
-                            }
-                            _ => {}
+                for b in blocks {
+                    match string(&b["type"]) {
+                        "text" => text_chunk.push_str(string(&b["text"])),
+                        "thinking" => think_chunk.push_str(string(&b["thinking"])),
+                        "tool_use" if b["name"] == "TodoWrite" => {
+                            parsed_steps = parse_steps_value(&b["input"]).or(parsed_steps);
                         }
+                        "tool_use" => {
+                            tool_counter += 1;
+                            let name = b["name"].as_str().unwrap_or("Tool");
+                            let tid = b["id"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("claude-tool-{tool_counter}"));
+                            let (label, edited_file) = format_claude_tool_label(name, &b["input"]);
+                            tools.push((tool_card(tid, label), edited_file));
+                        }
+                        _ => {}
                     }
                 }
                 if text_chunk.trim().is_empty()
@@ -1607,9 +1216,7 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                 if let Some(steps) = parsed_steps {
                     items[idx].steps = Some(steps);
                 }
-                if !think_chunk.trim().is_empty() {
-                    push_thinking(&mut items[idx], &think_chunk);
-                }
+                push_thinking(&mut items[idx], &think_chunk);
                 for (card, edited_file) in tools {
                     let tid = card.tool_id.clone();
                     if let Some(tidx) = push_tool(&mut items[idx], card) {
@@ -1619,9 +1226,7 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
                         record_changed_file(&mut items[idx], &path);
                     }
                 }
-                if !text_chunk.trim().is_empty() {
-                    append_assistant_text(&mut items[idx], &text_chunk);
-                }
+                append_assistant_text(&mut items[idx], &text_chunk);
             }
             _ => {}
         }
@@ -1632,10 +1237,7 @@ fn parse_claude_transcript(path: &Path) -> Vec<ChatItem> {
 fn unwrap_agy_user_request(raw: &str) -> String {
     if let Some(start) = raw.find("<USER_REQUEST>") {
         let rest = &raw[start + "<USER_REQUEST>".len()..];
-        let body = rest
-            .find("</USER_REQUEST>")
-            .map(|end| &rest[..end])
-            .unwrap_or(rest);
+        let body = rest.find("</USER_REQUEST>").map(|end| &rest[..end]).unwrap_or(rest);
         return body.trim().to_owned();
     }
     raw.trim().to_owned()
@@ -1647,121 +1249,49 @@ fn is_agy_meta_tool(name: &str) -> bool {
 }
 
 fn format_agy_tool_label(tc: &Value) -> (String, Option<String>) {
-    let raw_name = tc.get("name").and_then(Value::as_str).unwrap_or("tool");
-    let bare = raw_name.rsplit(':').next().unwrap_or(raw_name);
-    let args = tc.get("args");
-    let arg = |k: &str| args.and_then(|a| a.get(k)).map(unquote_json_string).unwrap_or_default();
-
-    match bare {
+    let name = tc["name"].as_str().unwrap_or("tool");
+    let bare = name.rsplit(':').next().unwrap_or(name);
+    let arg = |keys: &[&str]| {
+        keys.iter().map(|k| unquote_json_string(&tc["args"][*k])).find(|v| !v.is_empty()).unwrap_or_default()
+    };
+    let label = match bare {
         "run_command" => {
-            let cmd = first_line_trimmed(&arg("CommandLine"));
-            let summary = arg("toolSummary");
-            let label = if !cmd.is_empty() {
-                format!("$ {}", truncate_chars(&cmd, 96))
-            } else if !summary.is_empty() {
-                format!("$ {}", truncate_chars(&summary, 96))
-            } else {
-                "$ command".to_owned()
-            };
-            (label, None)
+            let cmd = first_line_trimmed(&arg(&["CommandLine"]));
+            let cmd = if cmd.is_empty() { arg(&["toolSummary"]) } else { cmd };
+            with_hint("$", if cmd.is_empty() { "command" } else { &cmd }, 96)
         }
         "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
-            let p = arg("Path");
-            let p = if p.is_empty() { arg("AbsolutePath") } else { p };
-            let label = if p.is_empty() {
-                "Read file".to_owned()
-            } else {
-                format!("Read {}", short_basename(&p))
-            };
-            (label, None)
+            return file_label("Read", &arg(&["Path", "AbsolutePath"]))
         }
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
-            let p = arg("Path");
-            let p = if p.is_empty() { arg("TargetFile") } else { p };
-            let label = if p.is_empty() {
-                "Edit file".to_owned()
-            } else {
-                format!("Edit {}", short_basename(&p))
-            };
-            (label, (!p.is_empty()).then_some(p))
+            return file_label("Edit", &arg(&["Path", "TargetFile"]))
         }
-        "write_file" | "write_to_file" => {
-            let p = arg("Path");
-            let p = if p.is_empty() { arg("TargetFile") } else { p };
-            let label = if p.is_empty() {
-                "Write file".to_owned()
-            } else {
-                format!("Write {}", short_basename(&p))
-            };
-            (label, (!p.is_empty()).then_some(p))
-        }
-        "search_web" => {
-            let q = arg("query");
-            let label = if q.is_empty() {
-                "Web search".to_owned()
-            } else {
-                format!("Web search {}", truncate_chars(&first_line_trimmed(&q), 72))
-            };
-            (label, None)
-        }
+        "write_file" | "write_to_file" => return file_label("Write", &arg(&["Path", "TargetFile"])),
+        "search_web" => with_hint("Web search", &first_line_trimmed(&arg(&["query"])), 72),
         "grep_search" | "find_by_name" | "list_dir" => {
-            let q = arg("Query");
-            let q = if q.is_empty() { arg("Pattern") } else { q };
-            let q = if q.is_empty() { short_basename(&arg("DirectoryPath")) } else { q };
-            let label = if q.is_empty() {
-                format!("Search {bare}")
-            } else {
-                format!("Search {}", truncate_chars(&q, 72))
-            };
-            (label, None)
+            let q = arg(&["Query", "Pattern"]);
+            let q = if q.is_empty() { short_basename(&arg(&["DirectoryPath"])) } else { q };
+            with_hint("Search", if q.is_empty() { bare } else { &q }, 72)
         }
-        "invoke_subagent" => {
-            let role = arg("Role");
-            let kind = arg("TypeName");
-            let target = if !role.is_empty() { role } else { kind };
-            let label = if target.is_empty() {
-                "Subagent".to_owned()
-            } else {
-                format!("Subagent {}", truncate_chars(&target, 64))
-            };
-            (label, None)
-        }
-        _ => {
-            let clean_name = bare.strip_prefix("mcp_").unwrap_or(bare);
-            let summary = arg("toolSummary");
-            let label = if !summary.is_empty() {
-                format!("{clean_name} · {}", truncate_chars(&summary, 64))
-            } else {
-                clean_name.to_owned()
-            };
-            (label, None)
-        }
-    }
+        "invoke_subagent" => with_hint("Subagent", &arg(&["Role", "TypeName"]), 64),
+        _ => described_tool(bare.strip_prefix("mcp_").unwrap_or(bare), &arg(&["toolSummary"])),
+    };
+    (label, None)
 }
 
 fn agy_output_failed(status: Option<&str>, content: &str) -> bool {
-    if matches!(status, Some("ERROR" | "FAILED")) {
-        return true;
-    }
-    for line in content.lines().take(12) {
-        let t = line.trim();
-        if let Some(rest) = t.strip_prefix("Command exited with code ") {
-            if let Ok(code) = rest.trim().parse::<i32>() {
-                if code != 0 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    matches!(status, Some("ERROR" | "FAILED"))
+        || content.lines().take(12).any(|line| {
+            line.trim()
+                .strip_prefix("Command exited with code ")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .is_some_and(|code| code != 0)
+        })
 }
 
 pub(crate) fn parse_steps_value(v: &Value) -> Option<Vec<TaskStep>> {
-    let raw_list = v
-        .get("steps")
-        .or_else(|| v.get("todos"))
-        .or_else(|| v.get("plan"))
-        .or_else(|| v.as_array().map(|_| v))?;
+    let raw_list =
+        v.get("steps").or_else(|| v.get("todos")).or_else(|| v.get("plan")).or_else(|| v.as_array().map(|_| v))?;
     let parsed_buf;
     let arr = match raw_list {
         Value::Array(a) => a,
@@ -1781,23 +1311,15 @@ pub(crate) fn parse_steps_value(v: &Value) -> Option<Vec<TaskStep>> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let status = match entry
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("pending")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "done" | "completed" => StepStatus::Done,
-            "in_progress" | "inprogress" | "active" | "running" => StepStatus::InProgress,
-            "failed" | "error" => StepStatus::Failed,
-            "skipped" | "cancelled" | "canceled" => StepStatus::Skipped,
-            _ => StepStatus::Pending,
-        };
-        out.push(TaskStep {
-            title: title.to_owned(),
-            status,
-        });
+        let status =
+            match entry.get("status").and_then(Value::as_str).unwrap_or("pending").to_ascii_lowercase().as_str() {
+                "done" | "completed" => StepStatus::Done,
+                "in_progress" | "inprogress" | "active" | "running" => StepStatus::InProgress,
+                "failed" | "error" => StepStatus::Failed,
+                "skipped" | "cancelled" | "canceled" => StepStatus::Skipped,
+                _ => StepStatus::Pending,
+            };
+        out.push(TaskStep { title: title.to_owned(), status });
     }
     (!out.is_empty()).then_some(out)
 }
@@ -1821,99 +1343,42 @@ fn extract_agy_uploaded_images(raw: &str) -> Option<Vec<String>> {
     (!images.is_empty()).then_some(images)
 }
 
-fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
-    let Ok(file) = File::open(path) else {
-        return vec![];
-    };
+fn parse_agy_transcript(records: impl Iterator<Item = Value>) -> Vec<ChatItem> {
     let mut items: Vec<ChatItem> = Vec::new();
     let mut pending_tools: VecDeque<Option<(usize, usize)>> = VecDeque::new();
     let mut tool_counter: u64 = 0;
     let mut prev_ts: u64 = 0;
 
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let ts = v
-            .get("created_at")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_utc_ms)
-            .unwrap_or(0);
-        match v.get("type").and_then(Value::as_str) {
-            Some("USER_INPUT") => {
+    for v in records {
+        let ts = timestamp(&v["created_at"]).unwrap_or(0);
+        match string(&v["type"]) {
+            "USER_INPUT" => {
                 pending_tools.clear();
-                let raw = v.get("content").and_then(Value::as_str).unwrap_or("");
+                let raw = string(&v["content"]);
                 let clean = unwrap_agy_user_request(raw);
                 let attachments = extract_agy_uploaded_images(raw);
                 if clean.is_empty() && attachments.is_none() {
                     prev_ts = ts;
                     continue;
                 }
-                let seq = (items.len() as u64) + 1;
-                items.push(ChatItem {
-                    id: format!("ext-agy-{seq}"),
-                    seq,
-                    role: MessageRole::User,
-                    text: clean,
-                    thinking: None,
-                    thinking_ms: None,
-                    attachments,
-                    tools: None,
-                    steps: None,
-                    approval: None,
-                    turn_summary: None,
-                    created_at: ts,
-                });
+                push_message(&mut items, "agy", ts, MessageRole::User, clean, attachments);
             }
-            Some("PLANNER_RESPONSE") => {
+            "PLANNER_RESPONSE" => {
                 pending_tools.clear();
-                let content = v
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                let thinking = v
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let raw_calls = v.get("tool_calls").and_then(Value::as_array);
-                let mut step_update: Option<Vec<TaskStep>> = None;
-                if let Some(calls) = raw_calls {
-                    for tc in calls {
-                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
-                        if name == "update_steps" || name.ends_with(":update_steps") {
-                            if let Some(steps) = tc.get("args").and_then(parse_steps_value) {
-                                step_update = Some(steps);
-                            }
-                        }
-                    }
-                }
-                let has_visible_tools = raw_calls.is_some_and(|calls| {
-                    calls.iter().any(|tc| {
-                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
-                        !is_agy_meta_tool(name)
-                    })
+                let content = string(&v["content"]).trim();
+                let thinking = v["thinking"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let calls = array(&v["tool_calls"]);
+                let step_update = calls.iter().rev().find_map(|tc| {
+                    let name = string(&tc["name"]).rsplit(':').next()?;
+                    (name == "update_steps").then(|| parse_steps_value(&tc["args"]))?
                 });
-                if content.is_empty()
-                    && thinking.is_none()
-                    && !has_visible_tools
-                    && step_update.is_none()
-                {
-                    if let Some(calls) = raw_calls {
-                        for _ in calls {
-                            pending_tools.push_back(None);
-                        }
-                    }
+                let split = thinking.is_some() || calls.iter().any(|tc| !is_agy_meta_tool(string(&tc["name"])));
+                if content.is_empty() && !split && step_update.is_none() {
                     if ts > 0 {
                         prev_ts = ts;
                     }
                     continue;
                 }
-                let split = has_visible_tools || thinking.is_some();
                 let idx = ensure_assistant_turn(&mut items, "agy", ts, split);
                 if let Some(th) = thinking {
                     push_thinking(&mut items[idx], th);
@@ -1928,47 +1393,26 @@ fn parse_agy_transcript(path: &Path) -> Vec<ChatItem> {
                 if let Some(steps) = step_update {
                     items[idx].steps = Some(steps);
                 }
-                if let Some(calls) = raw_calls {
-                    for tc in calls {
-                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
-                        if is_agy_meta_tool(name) {
-                            pending_tools.push_back(None);
-                            continue;
-                        }
-                        tool_counter += 1;
-                        let (label, edited_file) = format_agy_tool_label(tc);
-                        let card = ToolActivityCard {
-                            tool_id: format!("agy-tool-{tool_counter}"),
-                            action_label: label,
-                            status: ToolRunStatus::Done,
-                            tail_lines: vec![],
-                            log_file_path: None,
-                        };
-                        let slot = push_tool(&mut items[idx], card).map(|tidx| (idx, tidx));
-                        pending_tools.push_back(slot);
-                        if let Some(path) = edited_file {
-                            record_changed_file(&mut items[idx], &path);
-                        }
+                for tc in calls {
+                    if is_agy_meta_tool(string(&tc["name"])) {
+                        pending_tools.push_back(None);
+                        continue;
+                    }
+                    tool_counter += 1;
+                    let (label, edited_file) = format_agy_tool_label(tc);
+                    let card = tool_card(format!("agy-tool-{tool_counter}"), label);
+                    let slot = push_tool(&mut items[idx], card).map(|tidx| (idx, tidx));
+                    pending_tools.push_back(slot);
+                    if let Some(path) = edited_file {
+                        record_changed_file(&mut items[idx], &path);
                     }
                 }
-                if !content.is_empty() {
-                    append_assistant_text(&mut items[idx], content);
-                }
+                append_assistant_text(&mut items[idx], content);
             }
-            Some("GENERIC") => {
-                if let Some(Some((item_idx, tool_idx))) = pending_tools.pop_front() {
-                    let content = v.get("content").and_then(Value::as_str).unwrap_or("");
-                    let status = v.get("status").and_then(Value::as_str);
-                    if let Some(tool) = items
-                        .get_mut(item_idx)
-                        .and_then(|m| m.tools.as_mut())
-                        .and_then(|ts| ts.get_mut(tool_idx))
-                    {
-                        if agy_output_failed(status, content) {
-                            tool.status = ToolRunStatus::Failed;
-                        }
-                        tool.tail_lines = tail_lines_from_text(content);
-                    }
+            "GENERIC" => {
+                if let Some(Some(slot)) = pending_tools.pop_front() {
+                    let failed = agy_output_failed(v["status"].as_str(), string(&v["content"]));
+                    finish_tool(&mut items, Some(&slot), &v["content"], failed);
                 }
             }
             _ => {}
@@ -2004,83 +1448,95 @@ fn collect_recent_jsonl_recursive(dir: &Path, cutoff_ms: u64, out: &mut Vec<(u64
     }
 }
 
-fn parse_codex_quota_from_rollout(path: &Path) -> Option<QuotaLimit> {
-    let file = File::open(path).ok()?;
-    let mut latest: Option<QuotaLimit> = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if !line.contains("\"token_count\"") || !line.contains("\"rate_limits\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let Some(rl) = v.pointer("/payload/rate_limits") else {
-            continue;
-        };
-        let Some(primary) = rl.get("primary").and_then(Value::as_object) else {
-            continue;
-        };
-        let used_percent = primary.get("used_percent").and_then(Value::as_f64)?;
-        let window_minutes = primary.get("window_minutes").and_then(Value::as_u64).unwrap_or(10080);
-        let resets_at_ms = primary
-            .get("resets_at")
-            .and_then(Value::as_u64)
-            .map(|s| if s < 10_000_000_000 { s * 1000 } else { s });
-        let secondary = rl.get("secondary").and_then(Value::as_object);
-        let secondary_used_percent = secondary.and_then(|s| s.get("used_percent")).and_then(Value::as_f64);
-        let secondary_window_minutes = secondary.and_then(|s| s.get("window_minutes")).and_then(Value::as_u64);
-        let plan_type = rl
-            .get("plan_type")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        latest = Some(QuotaLimit {
-            plan_type,
-            used_percent: used_percent.clamp(0.0, 100.0),
-            window_minutes,
-            resets_at_ms,
-            secondary_used_percent: secondary_used_percent.map(|p| p.clamp(0.0, 100.0)),
-            secondary_window_minutes,
-        });
-    }
-    latest
+fn parse_quota(rl: &Value) -> Option<QuotaLimit> {
+    let primary = &rl["primary"];
+    let secondary = &rl["secondary"];
+    Some(QuotaLimit {
+        plan_type: rl["plan_type"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        used_percent: primary["used_percent"].as_f64()?.clamp(0.0, 100.0),
+        window_minutes: primary["window_minutes"].as_u64().unwrap_or(10080),
+        resets_at_ms: primary["resets_at"].as_u64().map(|s| if s < 10_000_000_000 { s * 1000 } else { s }),
+        secondary_used_percent: secondary["used_percent"].as_f64().map(|p| p.clamp(0.0, 100.0)),
+        secondary_window_minutes: secondary["window_minutes"].as_u64(),
+    })
 }
 
-fn add_codex_rollout_breakdown(path: &Path, today_cutoff: u64, today: &mut UsageWindow, week: &mut UsageWindow) {
-    let Ok(file) = File::open(path) else {
-        return;
-    };
-    let mut last_total: Option<(u64, u64, u64, u64)> = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if !line.contains("\"token_count\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let Some(u) = v.pointer("/payload/info/total_token_usage") else {
-            continue;
-        };
-        let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let cached = u.get("cached_input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let ts = v
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_iso_utc_ms)
-            .unwrap_or(0);
-        last_total = Some((input.saturating_sub(cached), output, cached, ts));
+fn count(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0)
+}
+
+#[derive(Default)]
+struct Usage {
+    input: u64,
+    output: u64,
+    cached: u64,
+    ts: u64,
+}
+
+impl Usage {
+    fn add_to(&self, window: &mut UsageWindow) {
+        window.input_tokens = window.input_tokens.saturating_add(self.input);
+        window.output_tokens = window.output_tokens.saturating_add(self.output);
+        window.cache_tokens = window.cache_tokens.saturating_add(self.cached);
     }
-    if let Some((uncached_in, output, cached, ts)) = last_total {
-        week.input_tokens = week.input_tokens.saturating_add(uncached_in);
-        week.output_tokens = week.output_tokens.saturating_add(output);
-        week.cache_tokens = week.cache_tokens.saturating_add(cached);
-        if ts >= today_cutoff {
-            today.input_tokens = today.input_tokens.saturating_add(uncached_in);
-            today.output_tokens = today.output_tokens.saturating_add(output);
-            today.cache_tokens = today.cache_tokens.saturating_add(cached);
+}
+
+fn usage_records(file: impl BufRead, marker: &'static str) -> impl Iterator<Item = Value> {
+    file.lines()
+        .map_while(Result::ok)
+        .filter(move |line| line.contains(marker))
+        .filter_map(|line| serde_json::from_str(&line).ok())
+}
+
+// Both fields are cumulative. Try the last 64 KiB first and fall back to a full
+// scan if either requested field is missing (e.g. after a large tool result).
+fn codex_rollout(path: &Path, want_quota: bool) -> (Option<Usage>, Option<QuotaLimit>) {
+    let Ok(file) = File::open(path) else { return (None, None) };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let mut reader = BufReader::new(file);
+    let mut start = len.saturating_sub(64 * 1024);
+    loop {
+        if start > 0 && (reader.seek(SeekFrom::Start(start)).is_err() || reader.skip_until(b'\n').is_err()) {
+            start = 0;
+            if reader.rewind().is_err() {
+                return (None, None);
+            }
         }
+        let mut quota = None;
+        let mut latest = None;
+        for v in usage_records(&mut reader, r#""token_count""#) {
+            if want_quota {
+                quota = parse_quota(&v["payload"]["rate_limits"]).or(quota);
+            }
+            if let Some(u) = v.pointer("/payload/info/total_token_usage") {
+                let cached = count(&u["cached_input_tokens"]);
+                latest = Some(Usage {
+                    input: count(&u["input_tokens"]).saturating_sub(cached),
+                    output: count(&u["output_tokens"]),
+                    cached,
+                    ts: timestamp(&v["timestamp"]).unwrap_or(0),
+                });
+            }
+        }
+        if start == 0 || (latest.is_some() && (!want_quota || quota.is_some())) || reader.rewind().is_err() {
+            return (latest, quota);
+        }
+        start = 0;
     }
+}
+
+fn finish_usage(
+    cli_type: CliType,
+    mut today: UsageWindow,
+    mut week: UsageWindow,
+    quota: Option<QuotaLimit>,
+    last_active_ms: Option<u64>,
+) -> ProviderUsage {
+    for window in [&mut today, &mut week] {
+        let total = window.input_tokens.saturating_add(window.output_tokens).saturating_add(window.cache_tokens);
+        window.total_tokens = window.total_tokens.max(total);
+    }
+    ProviderUsage { cli_type, today, week, quota, last_active_ms }
 }
 
 fn collect_codex_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
@@ -2127,132 +1583,90 @@ fn collect_codex_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> Prov
         if last_active_ms.is_none_or(|prev| *mtime > prev) {
             last_active_ms = Some(*mtime);
         }
-        if quota.is_none() && idx < 6 {
-            quota = parse_codex_quota_from_rollout(path);
+        let (usage, limit) = codex_rollout(path, quota.is_none() && idx < 6);
+        quota = quota.or(limit);
+        if let Some(u) = usage {
+            u.add_to(&mut week);
+            if u.ts >= today_cutoff {
+                u.add_to(&mut today);
+            }
         }
-        add_codex_rollout_breakdown(path, today_cutoff, &mut today, &mut week);
     }
-    today.total_tokens = today
-        .total_tokens
-        .max(today.input_tokens + today.output_tokens + today.cache_tokens);
-    week.total_tokens = week
-        .total_tokens
-        .max(week.input_tokens + week.output_tokens + week.cache_tokens);
-
-    ProviderUsage {
-        cli_type: CliType::Codex,
-        today,
-        week,
-        quota,
-        last_active_ms,
-    }
+    finish_usage(CliType::Codex, today, week, quota, last_active_ms)
 }
 
-fn collect_claude_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
+// The most recent qualifying record determines whether a session counts in each window.
+fn sum_sessions(
+    cli: CliType,
+    mut files: Vec<(u64, PathBuf)>,
+    today_cutoff: u64,
+    week_cutoff: u64,
+) -> ProviderUsage {
     let mut today = UsageWindow::default();
     let mut week = UsageWindow::default();
-    let mut last_active_ms: Option<u64> = None;
-
-    let mut files = Vec::new();
-    collect_recent_jsonl_recursive(&home.join(".claude/projects"), week_cutoff, &mut files);
+    let mut last_active_ms = None;
     files.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    for (mtime, path) in files.into_iter().take(80) {
-        let Ok(file) = File::open(&path) else {
-            continue;
+    let claude = cli == CliType::Claude;
+    let marker = if claude { r#""usage""# } else { r#""PLANNER_RESPONSE""# };
+    for (mtime, path) in files.into_iter().take(MAX_PER_PROVIDER) {
+        let Ok(file) = File::open(path) else { continue };
+        let mut latest = None;
+        let mut add = |u: Usage| {
+            latest = Some(u.ts.max(latest.unwrap_or(0)));
+            u.add_to(&mut week);
+            if u.ts >= today_cutoff {
+                u.add_to(&mut today);
+            }
         };
-        // Deduplicate streaming partial chunks by message.id (keep max usage seen per assistant message).
-        let mut per_msg: HashMap<String, (u64, u64, u64, u64)> = HashMap::new();
-        let mut anon_seq: u64 = 0;
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            if !line.contains("\"usage\"") {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let Some(msg) = v.get("message") else { continue };
-            let Some(u) = msg.get("usage") else { continue };
-            let input = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let cache = u
-                .get("cache_read_input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .saturating_add(
-                    u.get("cache_creation_input_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                );
-            if input == 0 && output == 0 && cache == 0 {
-                continue;
-            }
-            let ts = v
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .and_then(parse_iso_utc_ms)
-                .unwrap_or(mtime);
+        // Claude repeats partial counts for a message. Keep each field's high-water mark.
+        let mut per_msg = HashMap::<String, Usage>::new();
+        for v in usage_records(BufReader::new(file), marker) {
+            let (raw, time) =
+                if claude { (&v["message"]["usage"], &v["timestamp"]) } else { (&v, &v["created_at"]) };
+            let ts = timestamp(time).unwrap_or(mtime);
             if ts < week_cutoff {
                 continue;
             }
-            let key = msg
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    anon_seq += 1;
-                    format!("anon-{anon_seq}")
-                });
-            let entry = per_msg.entry(key).or_insert((0, 0, 0, ts));
-            entry.0 = entry.0.max(input);
-            entry.1 = entry.1.max(output);
-            entry.2 = entry.2.max(cache);
-            entry.3 = entry.3.max(ts);
-        }
-
-        let mut had_week = false;
-        let mut had_today = false;
-        for (input, output, cache, ts) in per_msg.into_values() {
-            let total = input.saturating_add(output).saturating_add(cache);
-            had_week = true;
-            week.input_tokens = week.input_tokens.saturating_add(input);
-            week.output_tokens = week.output_tokens.saturating_add(output);
-            week.cache_tokens = week.cache_tokens.saturating_add(cache);
-            week.total_tokens = week.total_tokens.saturating_add(total);
-            if last_active_ms.is_none_or(|prev| ts > prev) {
-                last_active_ms = Some(ts);
+            let input = count(&raw["input_tokens"]);
+            let output = count(&raw["output_tokens"]);
+            let cached = if claude {
+                count(&raw["cache_read_input_tokens"]).saturating_add(count(&raw["cache_creation_input_tokens"]))
+            } else {
+                count(&raw["cache_read_tokens"])
+            };
+            if input == 0 && output == 0 && cached == 0 {
+                continue;
             }
-            if ts >= today_cutoff {
-                had_today = true;
-                today.input_tokens = today.input_tokens.saturating_add(input);
-                today.output_tokens = today.output_tokens.saturating_add(output);
-                today.cache_tokens = today.cache_tokens.saturating_add(cache);
-                today.total_tokens = today.total_tokens.saturating_add(total);
+            let id = string(&v["message"]["id"]);
+            if claude && !id.is_empty() {
+                let u = per_msg.entry(id.to_owned()).or_default();
+                u.input = u.input.max(input);
+                u.output = u.output.max(output);
+                u.cached = u.cached.max(cached);
+                u.ts = u.ts.max(ts);
+            } else {
+                add(Usage { input, output, cached, ts });
             }
         }
-        if had_week {
+        per_msg.into_values().for_each(add);
+        if let Some(ts) = latest {
             week.session_count += 1;
-        }
-        if had_today {
-            today.session_count += 1;
+            if ts >= today_cutoff {
+                today.session_count += 1;
+            }
+            last_active_ms = Some(ts.max(last_active_ms.unwrap_or(0)));
         }
     }
+    finish_usage(cli, today, week, None, last_active_ms)
+}
 
-    ProviderUsage {
-        cli_type: CliType::Claude,
-        today,
-        week,
-        quota: None,
-        last_active_ms,
-    }
+fn collect_claude_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
+    let mut files = Vec::new();
+    collect_recent_jsonl_recursive(&home.join(".claude/projects"), week_cutoff, &mut files);
+    sum_sessions(CliType::Claude, files, today_cutoff, week_cutoff)
 }
 
 fn collect_agy_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> ProviderUsage {
-    let mut today = UsageWindow::default();
-    let mut week = UsageWindow::default();
-    let mut last_active_ms: Option<u64> = None;
-
     let mut by_conv: HashMap<String, (u64, PathBuf)> = HashMap::new();
     for rel in AGY_DATA_DIRS {
         let brain_dir = home.join(rel).join("brain");
@@ -2263,76 +1677,13 @@ fn collect_agy_usage(home: &Path, today_cutoff: u64, week_cutoff: u64) -> Provid
             let conv_name = entry.file_name().to_string_lossy().into_owned();
             let p = entry.path().join(".system_generated/logs/transcript.jsonl");
             if let Some(mtime) = file_mtime_ms(&p) {
-                if mtime >= week_cutoff
-                    && by_conv.get(&conv_name).is_none_or(|(prev, _)| mtime > *prev)
-                {
+                if mtime >= week_cutoff && by_conv.get(&conv_name).is_none_or(|(prev, _)| mtime > *prev) {
                     by_conv.insert(conv_name, (mtime, p));
                 }
             }
         }
     }
-    let mut transcripts: Vec<(u64, PathBuf)> = by_conv.into_values().collect();
-    transcripts.sort_by_key(|a| std::cmp::Reverse(a.0));
-
-    for (mtime, path) in transcripts.into_iter().take(80) {
-        let Ok(file) = File::open(&path) else {
-            continue;
-        };
-        let mut had_week = false;
-        let mut had_today = false;
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            if !line.contains("\"PLANNER_RESPONSE\"") {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let input = v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let cache = v.get("cache_read_tokens").and_then(Value::as_u64).unwrap_or(0);
-            let output = v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-            if input == 0 && cache == 0 && output == 0 {
-                continue;
-            }
-            let ts = v
-                .get("created_at")
-                .and_then(Value::as_str)
-                .and_then(parse_iso_utc_ms)
-                .unwrap_or(mtime);
-            if ts < week_cutoff {
-                continue;
-            }
-            let total = input.saturating_add(cache).saturating_add(output);
-            had_week = true;
-            week.input_tokens = week.input_tokens.saturating_add(input);
-            week.output_tokens = week.output_tokens.saturating_add(output);
-            week.cache_tokens = week.cache_tokens.saturating_add(cache);
-            week.total_tokens = week.total_tokens.saturating_add(total);
-            if last_active_ms.is_none_or(|prev| ts > prev) {
-                last_active_ms = Some(ts);
-            }
-            if ts >= today_cutoff {
-                had_today = true;
-                today.input_tokens = today.input_tokens.saturating_add(input);
-                today.output_tokens = today.output_tokens.saturating_add(output);
-                today.cache_tokens = today.cache_tokens.saturating_add(cache);
-                today.total_tokens = today.total_tokens.saturating_add(total);
-            }
-        }
-        if had_week {
-            week.session_count += 1;
-        }
-        if had_today {
-            today.session_count += 1;
-        }
-    }
-
-    ProviderUsage {
-        cli_type: CliType::Agy,
-        today,
-        week,
-        quota: None,
-        last_active_ms,
-    }
+    sum_sessions(CliType::Agy, by_conv.into_values().collect(), today_cutoff, week_cutoff)
 }
 
 pub fn collect_provider_usage() -> UsageOverview {
@@ -2340,10 +1691,7 @@ pub fn collect_provider_usage() -> UsageOverview {
     let today_cutoff = now.saturating_sub(24 * 3600 * 1000);
     let week_cutoff = now.saturating_sub(7 * 24 * 3600 * 1000);
     let Some(home) = home_dir() else {
-        return UsageOverview {
-            providers: vec![],
-            collected_at_ms: now,
-        };
+        return UsageOverview { providers: vec![], collected_at_ms: now };
     };
     UsageOverview {
         providers: vec![
@@ -2360,21 +1708,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pages_are_isolated_and_invalidate_on_append_replacement_and_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.jsonl");
+        let line = |word: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "type": "event_msg", "payload": { "type": "user_message", "message": word }
+                })
+            )
+        };
+        let log = line("one") + "malformed\n" + &line("two") + &line("three");
+        fs::write(&path, &log).unwrap();
+        let id = "ext:codex:paging";
+        let load = |cursor| read_page(id, cursor, 1, || path.is_file().then(|| path.clone())).unwrap();
+        let first = load(None);
+        assert_eq!(first.total_count, 3);
+        let mut oversized = first.items.clone();
+        oversized[0].text = String::with_capacity(16 * 1024 * 1024);
+        assert!(!fits_history_budget(&oversized));
+        let next = read_page(id, first.next_cursor, 1, || panic!("cache miss")).unwrap();
+        assert_eq!(next.items[0].text, "two");
+        assert_eq!(next.next_cursor, Some(2));
+        assert!(load(Some(1)).items.is_empty());
+        let other = read_page("ext:codex:other", Some(3), 1, || None).unwrap();
+        assert!(other.items.is_empty());
+        fs::write(&path, format!("{}{}", log, line("four"))).unwrap();
+        assert_eq!(load(Some(3)).total_count, 4);
+        let replacement = tmp.path().join("replacement");
+        fs::write(&replacement, log.replace("two", "new") + &line("four")).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert_eq!(load(Some(3)).items[0].text, "new");
+        fs::remove_file(&path).unwrap();
+        assert!(load(Some(3)).items.is_empty());
+    }
+
+    #[test]
+    fn fallback_calls_keep_order_and_only_the_last_meaningful_lines() {
+        use serde_json::json;
+        let output = (0..20).map(|n| format!("line {n}\nOutput:\n")).collect::<String>() + "Completed At: now\n";
+        let records = [
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"a","name":"shell"}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":output}}),
+        ];
+        let items = parse_codex_transcript(records.clone().into_iter());
+        let lines = &items[0].tools.as_ref().unwrap()[0].tail_lines;
+        assert_eq!(lines.len(), MAX_TAIL_LINES);
+        assert_eq!(lines[0], "line 8");
+        assert_eq!(lines[11], "line 19");
+        let event = json!({"type":"event_msg","payload":{"type":"user_message","message":"event wins"}});
+        let preferred = parse_codex_transcript(records.into_iter().chain([event]));
+        assert_eq!(preferred.len(), 1);
+        assert_eq!(preferred[0].text, "event wins");
+    }
+
+    #[test]
+    fn cumulative_usage_and_quota_can_be_on_different_sides_of_the_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("history.jsonl");
+        let early = r#"{"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7}}}}"#;
+        let late = r#"{"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9,"cached_input_tokens":2}}}}"#;
+        fs::write(&path, format!("{early}\n{}\n{late}\n{{partial", "z".repeat(70_000))).unwrap();
+        let (usage, quota) = codex_rollout(&path, true);
+        assert_eq!(usage.unwrap().input, 7);
+        assert_eq!(quota.unwrap().used_percent, 7.0);
+        assert_eq!(codex_rollout(&path, false).0.unwrap().cached, 2);
+    }
+
+    #[test]
     fn parses_iso_utc_and_unwraps_agy_user_request() {
-        assert_eq!(
-            parse_iso_utc_ms("2026-12-06T09:00:00Z"),
-            parse_iso_utc_ms("2026-12-06 09:00:00.000+00:00")
-        );
+        assert_eq!(parse_iso_utc_ms("2026-12-06T09:00:00Z"), parse_iso_utc_ms("2026-12-06 09:00:00.000+00:00"));
         assert_eq!(
             unwrap_agy_user_request(
                 "<USER_REQUEST>\n帮我看下这个仓库\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"
             ),
             "帮我看下这个仓库"
         );
-        assert_eq!(
-            parse_external_id("ext:codex:019c-abc"),
-            Some((CliType::Codex, "019c-abc"))
-        );
+        assert_eq!(parse_external_id("ext:codex:019c-abc"), Some((CliType::Codex, "019c-abc")));
         assert_eq!(parse_external_id("task-123"), None);
     }
 
@@ -2402,7 +1813,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let agy_msgs = parse_agy_transcript(&agy_file);
+        let agy_msgs = parse_transcript(&agy_file, CliType::Agy).unwrap();
         assert_eq!(agy_msgs.len(), 2);
         assert_eq!(agy_msgs[0].role, MessageRole::User);
         assert_eq!(agy_msgs[0].text, "Fix build");
@@ -2416,10 +1827,7 @@ mod tests {
         assert!(agy_tools[0].tail_lines.iter().any(|l| l.contains("missing symbol")));
         assert_eq!(agy_tools[1].action_label, "Edit App.svelte");
         assert_eq!(agy_tools[1].status, ToolRunStatus::Done);
-        assert_eq!(
-            agy_msgs[1].turn_summary.as_ref().unwrap().changed_files[0].path,
-            "/repo/src/App.svelte"
-        );
+        assert_eq!(agy_msgs[1].turn_summary.as_ref().unwrap().changed_files[0].path, "/repo/src/App.svelte");
 
         // 2. Codex: Reasoning + CommandExecution + FileChange + Extension web.search + AgentMessage.
         let codex_file = tmp.path().join("codex.jsonl");
@@ -2441,7 +1849,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let codex_msgs = parse_codex_transcript(&codex_file);
+        let codex_msgs = parse_transcript(&codex_file, CliType::Codex).unwrap();
         assert_eq!(codex_msgs.len(), 2);
         assert_eq!(codex_msgs[0].text, "Fix bug");
         assert_eq!(codex_msgs[1].text, "Done.");
@@ -2452,10 +1860,7 @@ mod tests {
         assert_eq!(codex_tools[0].tail_lines, vec!["On branch main", "nothing to commit"]);
         assert_eq!(codex_tools[1].action_label, "Edit main.rs");
         assert_eq!(codex_tools[2].action_label, "Web search rust tauri");
-        assert_eq!(
-            codex_msgs[1].turn_summary.as_ref().unwrap().changed_files[0].path,
-            "/repo/src/main.rs"
-        );
+        assert_eq!(codex_msgs[1].turn_summary.as_ref().unwrap().changed_files[0].path, "/repo/src/main.rs");
 
         // 3. Claude Code: tool_use with input + paired tool_result error & output.
         let claude_file = tmp.path().join("claude.jsonl");
@@ -2473,7 +1878,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let claude_msgs = parse_claude_transcript(&claude_file);
+        let claude_msgs = parse_transcript(&claude_file, CliType::Claude).unwrap();
         assert_eq!(claude_msgs.len(), 2);
         assert_eq!(claude_msgs[1].text, "Directory does not exist.");
         let claude_tools = claude_msgs[1].tools.as_ref().expect("claude tools");
@@ -2499,7 +1904,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let q = parse_codex_quota_from_rollout(&rollout).expect("quota parsed");
+        let q = codex_rollout(&rollout, true).1.expect("quota parsed");
         assert_eq!(q.plan_type.as_deref(), Some("pro"));
         assert!((q.used_percent - 14.5).abs() < 0.01);
         assert_eq!(q.window_minutes, 10080);
@@ -2559,10 +1964,7 @@ mod tests {
         assert!(!agy_cli_has_conversation_in(home, "../desk-1"));
         assert!(!agy_cli_has_conversation_in(home, ""));
 
-        assert_eq!(
-            agy_transcript_path(home, "cli-1"),
-            Some(cli_logs.join("transcript.jsonl"))
-        );
+        assert_eq!(agy_transcript_path(home, "cli-1"), Some(cli_logs.join("transcript.jsonl")));
         // Desktop-only sessions are intentionally excluded from CLI transcript discovery.
         assert_eq!(agy_transcript_path(home, "desk-1"), None);
 
@@ -2589,12 +1991,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let msgs = parse_agy_transcript(&agy_file);
+        let msgs = parse_transcript(&agy_file, CliType::Agy).unwrap();
         assert_eq!(msgs.len(), 2);
-        assert_eq!(
-            msgs[0].attachments.as_deref(),
-            Some(&["/tmp/screen.png".to_string()][..])
-        );
+        assert_eq!(msgs[0].attachments.as_deref(), Some(&["/tmp/screen.png".to_string()][..]));
         assert_eq!(msgs[1].thinking_ms, Some(12_000));
         let steps = msgs[1].steps.as_ref().expect("agy steps parsed");
         assert_eq!(steps.len(), 2);

@@ -165,6 +165,45 @@ async function run() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.find-bar', { state: 'detached', timeout: 5_000 });
 
+    // Simulate a slow older page while switching away from a long conversation.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(async () => {
+      const { mockEngine } = await import('/src/lib/mockEngine.ts');
+      const original = mockEngine.getMessages.bind(mockEngine);
+      window.olderRequests = 0;
+      mockEngine.getMessages = async (id, cursor, limit) => {
+        if (id !== 'task-1') return original(id, cursor, limit);
+        if (cursor === null) {
+          const items = Array.from({ length: 5000 }, (_, i) => ({
+            id: 'history-' + i, seq: i + 2, role: i % 2 ? 'assistant' : 'user',
+            text: i === 4999 ? 'See /demo/report.md' : 'Message ' + i, created_at: Date.now(),
+          }));
+          return { items, next_cursor: 2, total_count: 5001 };
+        }
+        window.olderRequests++;
+        return new Promise((resolve) => {
+          window.releaseOlder = () => resolve({
+            items: [{ id: 'stale', seq: 1, role: 'user', text: 'Stale page', created_at: 1 }],
+            next_cursor: null, total_count: 5001,
+          });
+        });
+      };
+    });
+    await page.locator('.sidebar .session-row', { hasText: 'Align pricing cards & grid' }).click();
+    await page.locator('.viewport').getByText('report.md', { exact: false }).first().waitFor({ timeout: 5000 });
+    assert(await page.locator('.viewport .row-wrap').count() < 40, 'Long history lost virtualization');
+    await page.locator('[aria-label^="Toggle inspector"]').click();
+    await page.locator('.insp-tab', { hasText: 'Artifacts' }).click();
+    await page.locator('.insp-log-label', { hasText: 'report.md' }).waitFor({ timeout: 5000 });
+    await page.locator('[aria-label^="Toggle inspector"]').click();
+    await page.locator('.btn-older').evaluate((button) => { button.click(); button.click(); });
+    await page.waitForFunction(() => window.olderRequests > 0);
+    assert(await page.evaluate(() => window.olderRequests === 1), 'Duplicate older page request');
+    await page.locator('.sidebar .session-row', { hasText: 'Hero icon spacing & contrast' }).click();
+    await page.locator('.viewport').getByText('Align the hero brand', { exact: false }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => { window.releaseOlder(); return new Promise(requestAnimationFrame); });
+    assert(!(await page.locator('.viewport').innerText()).includes('Stale page'), 'History leaked across threads');
+
     assert(pageErrors.length === 0, `Uncaught page errors:\n${pageErrors.join('\n')}`);
     assert(consoleErrors.length === 0, `Console errors:\n${consoleErrors.join('\n')}`);
     await ctx.close();
