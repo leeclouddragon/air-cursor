@@ -475,9 +475,7 @@ impl SessionPool {
         let Some(ext) = crate::cli_sessions::find_external_session(id) else {
             return Err("task not found".into());
         };
-        let history = crate::cli_sessions::read_external_messages(id, None, 250)
-            .map(|p| p.items)
-            .unwrap_or_default();
+        let history = crate::cli_sessions::read_page(id, None, 250, || ext.transcript_path)?.items;
         self.db.adopt_external_task(
             ext.task_id,
             ext.title,

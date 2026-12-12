@@ -26,13 +26,14 @@ pub fn detect_clis() -> Result<Vec<CliInfo>, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn list_tasks(state: State<'_, AppState>, cursor: Option<u64>, limit: Option<usize>) -> Result<Vec<TaskSummary>, String> {
+pub async fn list_tasks(state: State<'_, AppState>, cursor: Option<u64>, limit: Option<usize>) -> Result<Vec<TaskSummary>, String> {
     let local = state.storage.list_tasks(cursor, limit.unwrap_or(i64::MAX as usize))?;
     if cursor.is_some() {
         return Ok(local);
     }
     let known = state.storage.list_known_sessions().unwrap_or_default();
-    Ok(cli_sessions::merge_with_local_tasks(local, known))
+    tokio::task::spawn_blocking(move || cli_sessions::merge_with_local_tasks(local, known))
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -124,9 +125,10 @@ pub async fn open_local_path(state: State<'_, AppState>, path: String) -> Result
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn get_messages(state: State<'_, AppState>, task_id: String, cursor: Option<u64>, limit: usize) -> Result<MessagePage, String> {
+pub async fn get_messages(state: State<'_, AppState>, task_id: String, cursor: Option<u64>, limit: usize) -> Result<MessagePage, String> {
     if cli_sessions::parse_external_id(&task_id).is_some() && state.storage.get_task(&task_id).is_err() {
-        return cli_sessions::read_external_messages(&task_id, cursor, limit);
+        return tokio::task::spawn_blocking(move || cli_sessions::read_external_messages(&task_id, cursor, limit))
+            .await.map_err(|e| e.to_string())?;
     }
     state.storage.get_messages(&task_id, cursor, limit)
 }
@@ -423,38 +425,41 @@ fn parse_skill_markdown(path: &Path, fallback_name: &str, source: &str) -> Optio
     })
 }
 
-fn scan_skills_dir(dir: &Path, source: &str, seen: &mut HashSet<String>, out: &mut Vec<LocalSkill>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            let skill_md = p.join("SKILL.md");
-            if skill_md.is_file() {
-                let fallback = entry.file_name().to_string_lossy().into_owned();
-                if let Some(skill) = parse_skill_markdown(&skill_md, &fallback, source) {
-                    if seen.insert(skill.name.to_ascii_lowercase()) {
-                        out.push(skill);
-                    }
-                }
-            }
-        } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
-            let fallback = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_owned();
-            if fallback.eq_ignore_ascii_case("README") || fallback.is_empty() {
-                continue;
-            }
-            if let Some(skill) = parse_skill_markdown(&p, &fallback, source) {
-                if seen.insert(skill.name.to_ascii_lowercase()) {
-                    out.push(skill);
-                }
-            }
+fn scan_skills_dir(
+    dir: &Path, source: &str, seen: &mut HashSet<String>,
+    mut add: impl FnMut(LocalSkill, PathBuf),
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    // Directories take precedence over standalone commands of the same name.
+    let mut paths: Vec<_> = entries.flatten().map(|entry| {
+        let path = entry.path();
+        (!path.is_dir(), path)
+    }).collect();
+    paths.sort_unstable();
+    for (standalone, path) in paths {
+        let (file, fallback) = if !standalone {
+            (path.join("SKILL.md"), path.file_name())
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            (path.clone(), path.file_stem().filter(|s| !s.eq_ignore_ascii_case("README")))
+        } else {
+            continue;
+        };
+        let Some(name) = fallback.and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else { continue };
+        if !file.is_file() { continue; }
+        if let Some(skill) = parse_skill_markdown(&file, name, source) {
+            if seen.insert(skill.name.to_ascii_lowercase()) { add(skill, file); }
         }
     }
+}
+
+fn scan_skill_items(dir: &Path, source: &str, seen: &mut HashSet<String>, out: &mut Vec<CustomizationItem>) {
+    scan_skills_dir(dir, source, seen, |s, path| out.push(CustomizationItem {
+        name: s.name,
+        kind: CustomizationKind::Skill,
+        description: s.description,
+        source: s.source,
+        path: path.to_string_lossy().into_owned(),
+    }));
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -462,17 +467,18 @@ pub async fn list_local_skills(project_dir: Option<String>) -> Result<Vec<LocalS
     tokio::task::spawn_blocking(move || {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        let mut add = |skill, _| out.push(skill);
         if let Some(proj) = project_dir.as_deref().and_then(expand_home_path) {
-            scan_skills_dir(&proj.join(".agents/skills"), "project", &mut seen, &mut out);
-            scan_skills_dir(&proj.join(".claude/commands"), "project", &mut seen, &mut out);
-            scan_skills_dir(&proj.join(".claude/skills"), "project", &mut seen, &mut out);
+            scan_skills_dir(&proj.join(".agents/skills"), "project", &mut seen, &mut add);
+            scan_skills_dir(&proj.join(".claude/commands"), "project", &mut seen, &mut add);
+            scan_skills_dir(&proj.join(".claude/skills"), "project", &mut seen, &mut add);
         }
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            scan_skills_dir(&home.join(".agents/skills"), "skills", &mut seen, &mut out);
-            scan_skills_dir(&home.join(".claude/skills"), "claude", &mut seen, &mut out);
-            scan_skills_dir(&home.join(".claude/commands"), "claude", &mut seen, &mut out);
-            scan_skills_dir(&home.join(".gemini/config/skills"), "agy", &mut seen, &mut out);
-            scan_skills_dir(&home.join(".codex/prompts"), "codex", &mut seen, &mut out);
+            scan_skills_dir(&home.join(".agents/skills"), "skills", &mut seen, &mut add);
+            scan_skills_dir(&home.join(".claude/skills"), "claude", &mut seen, &mut add);
+            scan_skills_dir(&home.join(".claude/commands"), "claude", &mut seen, &mut add);
+            scan_skills_dir(&home.join(".gemini/config/skills"), "agy", &mut seen, &mut add);
+            scan_skills_dir(&home.join(".codex/prompts"), "codex", &mut seen, &mut add);
         }
         out.sort_by_key(|a| a.name.to_ascii_lowercase());
         out.truncate(80);
@@ -483,27 +489,8 @@ pub async fn list_local_skills(project_dir: Option<String>) -> Result<Vec<LocalS
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.encode(bytes)
 }
 
 fn is_allowed_local_path(state: &AppState, candidate: &Path) -> bool {
@@ -683,46 +670,6 @@ fn scan_codex_mcp_toml(path: &Path, seen: &mut HashSet<String>, out: &mut Vec<Cu
                     source: "codex".into(),
                     path: path.to_string_lossy().into_owned(),
                 });
-            }
-        }
-    }
-}
-
-fn scan_skill_items(dir: &Path, source: &str, seen: &mut HashSet<String>, out: &mut Vec<CustomizationItem>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            let md = p.join("SKILL.md");
-            if md.is_file() {
-                let fb = entry.file_name().to_string_lossy().into_owned();
-                if let Some(s) = parse_skill_markdown(&md, &fb, source) {
-                    if seen.insert(s.name.to_ascii_lowercase()) {
-                        out.push(CustomizationItem {
-                            name: s.name,
-                            kind: CustomizationKind::Skill,
-                            description: s.description,
-                            source: s.source,
-                            path: md.to_string_lossy().into_owned(),
-                        });
-                    }
-                }
-            }
-        } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
-            let fb = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
-            if fb.is_empty() || fb.eq_ignore_ascii_case("README") {
-                continue;
-            }
-            if let Some(s) = parse_skill_markdown(&p, &fb, source) {
-                if seen.insert(s.name.to_ascii_lowercase()) {
-                    out.push(CustomizationItem {
-                        name: s.name,
-                        kind: CustomizationKind::Skill,
-                        description: s.description,
-                        source: s.source,
-                        path: p.to_string_lossy().into_owned(),
-                    });
-                }
             }
         }
     }
@@ -920,7 +867,7 @@ mod tests {
 
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        scan_skills_dir(root, "project", &mut seen, &mut out);
+        scan_skills_dir(root, "project", &mut seen, |skill, _| out.push(skill));
         out.sort_by_key(|a| a.name.clone());
 
         assert_eq!(out.len(), 2);

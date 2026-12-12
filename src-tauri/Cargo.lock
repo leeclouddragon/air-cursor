@@ -21,9 +21,11 @@ dependencies = [
 name = "air-cursor"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "libc",
  "memchr",
  "objc2",
+ "percent-encoding",
  "rusqlite",
  "serde",
  "serde_json",
