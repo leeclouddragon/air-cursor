@@ -6,8 +6,10 @@
   "description": "Ultra-lightweight local multi-CLI agent console built for MacBook Air",
   "scripts": {
     "dev": "vite",
+    "dev:app": "bun run scripts/dev-app.ts",
     "build": "vite build",
     "app:build": "vite build && cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol",
+    "app:install": "bun run scripts/bundle-macos.ts --channel release",
     "preview": "vite preview",
     "lint": "bun run scripts/ui-lint.ts",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --threshold error && tsc --noEmit",

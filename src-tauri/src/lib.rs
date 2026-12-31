@@ -34,6 +34,9 @@ pub fn run() {
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 macos_motion::configure_native_window(&window);
+                if storage::is_dev_channel() {
+                    let _ = window.set_title("AirCursor Dev");
+                }
             }
 
             let refresh_hz = macos_motion::display_max_fps();
@@ -96,6 +99,7 @@ pub fn run() {
             commands::respond_approval,
             commands::stop_task,
             commands::open_external_url,
+            commands::get_runtime_info,
             commands::save_clipboard_attachment,
             commands::get_metrics,
             commands::get_provider_usage,

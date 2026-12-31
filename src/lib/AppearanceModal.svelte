@@ -3,10 +3,10 @@
   import Icon, { type IconName } from './Icon.svelte';
   import CliIcon from './CliIcon.svelte';
   import { i18n } from './i18n.svelte';
-  import { cliGroupName, folderName, formatRelTime } from './helpers';
+  import { cliGroupName, folderName, formatRelTime, shortPath } from './helpers';
   import { GlassSurface, GlassSwitch } from './liquid-glass';
   import { macosBackdrop, macosSheet } from './motion';
-  import type { AutomationJob, CliInfo, CliType, CustomizationItem } from './types';
+  import type { AutomationJob, CliInfo, CliType, CustomizationItem, RuntimeInfo } from './types';
 
   export type ThemeMode = 'system' | 'light' | 'dark';
   export type ThemePreset = 'cursor' | 'codex' | 'antigravity';
@@ -29,6 +29,7 @@
     resolvedTheme: 'light' | 'dark';
     initialTab?: SettingsTab;
     projectDir?: string;
+    runtimeInfo?: RuntimeInfo | null;
     clis?: CliInfo[];
     customizations?: CustomizationItem[];
     automations?: AutomationJob[];
@@ -45,6 +46,7 @@
     resolvedTheme,
     initialTab = 'appearance',
     projectDir = '',
+    runtimeInfo = null,
     clis = [],
     customizations = [],
     automations = [],
@@ -66,14 +68,8 @@
     tab = initialTab;
   });
 
-  const modes: Array<{ id: ThemeMode; icon: IconName }> = [
-    { id: 'system', icon: 'monitor' },
-    { id: 'light', icon: 'sun' },
-    { id: 'dark', icon: 'moon' },
-  ];
   const presets: ThemePreset[] = ['cursor', 'codex', 'antigravity'];
   const accents: ThemeAccent[] = ['default', 'orange', 'graphite', 'emerald', 'indigo'];
-  const widths: StreamWidth[] = ['compact', 'standard', 'wide'];
   const tabs = $derived<Array<{ id: SettingsTab; label: string }>>([
     { id: 'appearance', label: i18n.t.settingsTabAppearance },
     { id: 'customizations', label: i18n.t.settingsTabCustomizations },
@@ -81,11 +77,10 @@
     { id: 'general', label: i18n.t.settingsTabGeneral },
   ]);
 
-  const modeLabel = (m: ThemeMode) => (m === 'system' ? i18n.t.appearanceModeSystem : m === 'light' ? i18n.t.appearanceModeLight : i18n.t.appearanceModeDark);
-  const presetLabel = (p: ThemePreset) => (p === 'cursor' ? i18n.t.appearancePresetCursor : p === 'codex' ? i18n.t.appearancePresetCodex : i18n.t.appearancePresetAntigravity);
+  const presetLabel = (p: ThemePreset) =>
+    p === 'cursor' ? i18n.t.appearancePresetCursor : p === 'codex' ? i18n.t.appearancePresetCodex : i18n.t.appearancePresetAntigravity;
   const accentLabel = (a: ThemeAccent) =>
     a === 'orange' ? i18n.t.appearanceAccentOrange : a === 'graphite' ? i18n.t.appearanceAccentGraphite : a === 'emerald' ? i18n.t.appearanceAccentEmerald : a === 'indigo' ? i18n.t.appearanceAccentIndigo : i18n.t.appearanceAccentDefault;
-  const widthLabel = (w: StreamWidth) => (w === 'compact' ? i18n.t.widthCompact : w === 'wide' ? i18n.t.widthWide : i18n.t.widthStandard);
 
   const currentWidth = $derived<StreamWidth>(value.width ?? 'standard');
   const notifyEnabled = $derived(value.notifications !== false);
@@ -192,7 +187,11 @@
           {@render segRow(
             i18n.t.appearanceTheme,
             value.mode,
-            modes.map((m) => ({ id: m.id, label: modeLabel(m.id), icon: m.icon })),
+            [
+              { id: 'system', label: i18n.t.appearanceModeSystem, icon: 'monitor' },
+              { id: 'light', label: i18n.t.appearanceModeLight, icon: 'sun' },
+              { id: 'dark', label: i18n.t.appearanceModeDark, icon: 'moon' },
+            ],
             (mode) => update({ mode })
           )}
 
@@ -249,7 +248,11 @@
           {@render segRow(
             i18n.t.appearanceWidth,
             currentWidth,
-            widths.map((w) => ({ id: w, label: widthLabel(w) })),
+            [
+              { id: 'compact', label: i18n.t.widthCompact },
+              { id: 'standard', label: i18n.t.widthStandard },
+              { id: 'wide', label: i18n.t.widthWide },
+            ],
             (width) => update({ width })
           )}
         {:else if tab === 'customizations'}
@@ -330,6 +333,16 @@
             </div>
             <GlassSwitch checked={notifyEnabled} ariaLabel={i18n.t.genNotifyLabel} onChange={(notifications) => update({ notifications })} />
           </div>
+
+          {#if runtimeInfo}
+            <button class="ap-cli-row ap-channel-row" title={i18n.t.openInFinder} onclick={() => onOpenLocalPath?.(runtimeInfo.data_dir)}>
+              <span class="ap-cli-left">
+                <span class="ap-cust-name">{i18n.t.genChannelLabel}</span>
+                <span class="ap-cust-tag mono {runtimeInfo.channel === 'dev' ? 'is-dev' : ''}">{runtimeInfo.channel === 'dev' ? i18n.t.channelDev : i18n.t.channelRelease} v{runtimeInfo.version}</span>
+              </span>
+              <span class="ap-cli-path mono">{shortPath(runtimeInfo.data_dir)}</span>
+            </button>
+          {/if}
 
           <div class="ap-section">
             <span class="ap-label">{i18n.t.genClisLabel}</span>
@@ -464,4 +477,7 @@
   .ap-cli-row { padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-surface); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .ap-cli-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
   .ap-cli-path { font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+  .ap-channel-row { width: 100%; text-align: left; }
+  .ap-channel-row:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); }
+  .ap-cust-tag.is-dev { color: var(--amber); }
 </style>
