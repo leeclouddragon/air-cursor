@@ -9,6 +9,7 @@
   import { copyClipboard, folderName, resolvePath, splitRelPath } from './helpers';
   import { isImagePath, loadImageDataUrl } from './ipc';
   import { GlassSurface } from './liquid-glass';
+  import { formatToolStep, type ToolKind } from './toolFormat';
   import { createSpringScroll, macosPop, macosPopover, macosSlide } from './motion';
   import type { ChatItem, ChangedFile, TaskStep, ToolActivityCard } from './types';
 
@@ -46,15 +47,9 @@
     onRetryFrom,
   }: Props = $props();
 
-  type ToolKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'other';
   const OVERSCAN = 6;
-  const TOOL_RULES: [ToolKind, RegExp][] = [
-    ['shell', /^(?:\$ |run |bash|exec |shell)/i],
-    ['edit', /^(?:edit(?:ed)? |write |update[d]? |patch |create |delete |修改|更新|通过 )/i],
-    ['read', /^(?:read |inspect |view |open |读取)/i],
-    ['search', /^(?:search |grep |glob |find |list |搜索)/i],
-    ['web', /^(?:web |fetch |browse )/i],
-  ];
+  const TOOL_CAP = 8;
+  const SLIDE = { duration: 180 };
   const TOOL_ICONS: Record<ToolKind, IconName> = {
     shell: 'terminal',
     edit: 'compose',
@@ -154,12 +149,6 @@
     else findCursor = 0;
   });
 
-  const classifyTool = (label: string): ToolKind => {
-    const t = label.trim();
-    return TOOL_RULES.find(([, re]) => re.test(t))?.[0] ?? 'other';
-  };
-  const displayToolLabel = (label: string, kind: ToolKind) =>
-    kind === 'shell' && label.trim().startsWith('$ ') ? label.trim().slice(2) : label.trim();
   const resolveFile = (p: string) => resolvePath(p, projectDir);
   const splitDisplayPath = (raw: string) => splitRelPath(raw, projectDir);
 
@@ -194,14 +183,14 @@
     const hasImg = Boolean(item.attachments?.some(isImagePath));
     const hasSteps = Boolean(item.steps?.length);
     return (
-      (item.role === 'user' ? 68 : 72) +
+      (item.role === 'user' ? 52 : 64) +
       Math.min(500, lines * 24) +
-      (item.tools?.length ? 28 : 0) +
-      (item.thinking ? 28 : 0) +
-      (hasSteps ? 34 : 0) +
+      (item.tools?.length ? 26 : 0) +
+      (item.thinking ? 26 : 0) +
+      (hasSteps ? 32 : 0) +
       (hasImg ? 124 : 0) +
       (item.approval ? 132 : 0) +
-      (hasCard ? 42 : 0)
+      (hasCard ? 40 : 0)
     );
   }
 
@@ -446,10 +435,9 @@
 
   const isThinkingOpen = (item: ChatItem) =>
     `t:${item.id}` in openMap ? openMap[`t:${item.id}`] : isRunning && item.id === lastAssistantId && !item.text;
-  const isGroupOpen = (id: string, tools: ToolActivityCard[]) =>
-    `g:${id}` in openMap
-      ? openMap[`g:${id}`]
-      : tools.some((t) => t.status === 'running') || (id === lastAssistantId && tools.some((t) => t.status === 'failed'));
+  // Completed tool groups ALWAYS stay collapsed by default (Codex Desktop / Cursor discipline).
+  const isGroupOpen = (id: string) => Boolean(openMap[`g:${id}`]);
+  const tog = (k: string, cur = openMap[k]) => (openMap[k] = !cur);
   const isStepsOpen = (item: ChatItem, steps: TaskStep[]) =>
     `s:${item.id}` in openMap
       ? openMap[`s:${item.id}`]
@@ -469,12 +457,19 @@
   }
 
   function summarizeToolGroup(tools: ToolActivityCard[]): { label: string; failed: number; running: boolean } {
+    const zh = i18n.locale === 'zh';
     const running = tools.find((t) => t.status === 'running');
     const failed = tools.filter((t) => t.status === 'failed').length;
-    if (running) return { label: running.action_label, failed: 0, running: true };
-    if (tools.length === 1) return { label: tools[0].action_label, failed, running: false };
+    if (running) {
+      const f = formatToolStep(running.action_label, zh);
+      return { label: f.verb ? `${f.verb} ${f.target}`.trim() : f.target, failed: 0, running: true };
+    }
+    if (tools.length === 1) {
+      const f = formatToolStep(tools[0].action_label, zh);
+      return { label: f.verb ? `${f.verb} ${f.target}`.trim() : f.target, failed, running: false };
+    }
     const c: StepCounts = { read: 0, edit: 0, shell: 0, search: 0, web: 0, other: 0, total: tools.length, failed };
-    for (const t of tools) c[classifyTool(t.action_label)]++;
+    for (const t of tools) c[formatToolStep(t.action_label, zh).kind]++;
     return { label: i18n.t.summarizeSteps(c), failed, running: false };
   }
 </script>
@@ -507,7 +502,7 @@
 {#snippet filesTrigger(id: string, changed: ChangedFile[], cls: string, labelCls: string)}
   {@const filesOpen = Boolean(openMap[`f:${id}`])}
   {@const stats = totalDiffStats(changed)}
-  <button class={cls} onclick={() => (openMap[`f:${id}`] = !filesOpen)}>
+  <button class={cls} onclick={() => tog(`f:${id}`, filesOpen)}>
     <span class={labelCls}>{i18n.t.modifiedFiles(changed.length)}</span>
     {#if stats.hasStats}
       <span class="summary-stats mono"><span class="stat-add">+{stats.additions}</span><span class="stat-del">-{stats.deletions}</span></span>
@@ -517,7 +512,7 @@
 {/snippet}
 
 {#snippet fileRows(changed: ChangedFile[])}
-  <div class="file-list" transition:macosSlide={{ duration: 180 }}>
+  <div class="file-list" transition:macosSlide={SLIDE}>
     {#each changed as file}
       {@const parts = splitDisplayPath(file.path)}
       <button
@@ -687,14 +682,14 @@
                       {@const thinkOpen = isThinkingOpen(item)}
                       {@const thinkingLive = isRunning && item.id === lastAssistantId && !item.text}
                       <div class="activity-group">
-                        <button class="activity-toggle" onclick={() => (openMap[`t:${item.id}`] = !thinkOpen)}>
+                        <button class="activity-toggle" onclick={() => tog(`t:${item.id}`, thinkOpen)}>
                           <span class="activity-title {thinkingLive ? 'shimmer-text' : ''}">
                             {thinkingLabel(item, thinkingLive)}
                           </span>
                           <Icon name="chevron-right" size={12} class="chev-svg {thinkOpen ? 'is-open' : ''}" />
                         </button>
                         {#if thinkOpen}
-                          <div class="thinking-rail" transition:macosSlide={{ duration: 180 }}>
+                          <div class="thinking-rail" transition:macosSlide={SLIDE}>
                             <LiteMarkdown text={item.thinking.replace(/\*\*\*\*/g, '**\n\n**')} onOpenUrl={onOpenPreview} {onOpenLocalPath} {onPreviewImage} />
                           </div>
                         {/if}
@@ -705,17 +700,15 @@
                       {@const stepsOpen = isStepsOpen(item, item.steps)}
                       {@const stepMeta = summarizeStepsMeta(item.steps)}
                       <div class="activity-group steps-group">
-                        <button class="activity-toggle" onclick={() => (openMap[`s:${item.id}`] = !stepsOpen)}>
+                        <button class="activity-toggle" onclick={() => tog(`s:${item.id}`, stepsOpen)}>
                           <span class="activity-title {stepMeta.active ? 'shimmer-text' : ''}">
                             {stepMeta.active ? stepMeta.active.title : i18n.t.stepsSummary(stepMeta.done, stepMeta.total)}
                           </span>
-                          {#if stepMeta.active}
-                            <span class="steps-ratio mono">{stepMeta.done}/{stepMeta.total}</span>
-                          {/if}
+                          <span class="steps-ratio mono">{stepMeta.active ? `${stepMeta.done}/${stepMeta.total}` : ''}</span>
                           <Icon name="chevron-right" size={12} class="chev-svg {stepsOpen ? 'is-open' : ''}" />
                         </button>
                         {#if stepsOpen}
-                          <div class="steps-rail" transition:macosSlide={{ duration: 180 }}>
+                          <div class="steps-rail" transition:macosSlide={SLIDE}>
                             {#each item.steps as step, sIdx (sIdx)}
                               <div class="step-row step-{step.status}">
                                 <span class="step-ico">
@@ -730,48 +723,58 @@
                     {/if}
 
                     {#if item.tools?.length}
-                      {@const open = isGroupOpen(item.id, item.tools)}
+                      {@const open = isGroupOpen(item.id)}
                       {@const meta = summarizeToolGroup(item.tools)}
+                      {@const allShown = Boolean(openMap[`a:${item.id}`])}
+                      {@const shownTools = allShown || item.tools.length <= TOOL_CAP ? item.tools : item.tools.slice(0, TOOL_CAP)}
                       <div class="activity-group">
-                        <button class="activity-toggle" onclick={() => (openMap[`g:${item.id}`] = !open)}>
+                        <button class="activity-toggle" onclick={() => tog(`g:${item.id}`, open)}>
                           <span class="activity-title {meta.running ? 'shimmer-text' : ''}">{meta.label}</span>
-                          {#if meta.failed > 0}
-                            <span class="activity-failed">· {i18n.t.failedSteps(meta.failed)}</span>
-                          {/if}
+                          <span class="activity-failed">{meta.failed > 0 ? `· ${i18n.t.failedSteps(meta.failed)}` : ''}</span>
                           <Icon name="chevron-right" size={12} class="chev-svg {open ? 'is-open' : ''}" />
                         </button>
                         {#if open}
-                          <div class="activity-rail" transition:macosSlide={{ duration: 180 }}>
-                            {#each item.tools as tool (tool.tool_id)}
-                              {@const kind = classifyTool(tool.action_label)}
+                          <div class="activity-rail" transition:macosSlide={SLIDE}>
+                            {#each shownTools as tool (tool.tool_id)}
+                              {@const ft = formatToolStep(tool.action_label, i18n.locale === 'zh')}
+                              {@const toolOpen = Boolean(openMap[`x:${tool.tool_id}`])}
                               <div class="rail-item">
-                                <div class="rail-row">
-                                  <button class="rail-btn" onclick={() => (openMap[`x:${tool.tool_id}`] = !openMap[`x:${tool.tool_id}`])}>
-                                    <span class="rail-kind-ico kind-{tool.status}">
-                                      <Icon name={TOOL_ICONS[kind]} size={14} />
-                                    </span>
-                                    <span class="rail-label {kind === 'shell' ? 'mono rail-shell' : ''} {tool.status === 'running' ? 'shimmer-text' : ''}">
-                                      {displayToolLabel(tool.action_label, kind)}
-                                    </span>
-                                    {#if tool.status === 'failed'}
-                                      <span class="rail-failed-tag">{i18n.t.stepFailed}</span>
-                                    {/if}
-                                    {#if tool.tail_lines.length}
-                                      <span class="rail-hint mono">{openMap[`x:${tool.tool_id}`] ? i18n.t.collapse : i18n.t.tailLines(tool.tail_lines.length)}</span>
-                                    {/if}
-                                  </button>
-                                  {#if tool.log_file_path && onOpenLocalPath}
-                                    <button class="rail-open-log" title={i18n.t.openFullLog} onclick={() => onOpenLocalPath?.(tool.log_file_path!)}>
-                                      <span>{i18n.t.logLink}</span>
-                                      <Icon name="arrow-up-right" size={12} />
-                                    </button>
-                                  {/if}
-                                </div>
-                                {#if openMap[`x:${tool.tool_id}`] && tool.tail_lines.length}
-                                  <pre class="rail-log mono" transition:macosSlide={{ duration: 160 }}>{tool.tail_lines.join('\n')}</pre>
+                                <button class="rail-btn {toolOpen ? 'is-open' : ''}" onclick={() => tog(`x:${tool.tool_id}`, toolOpen)}>
+                                  <span class="rail-kind-ico kind-{tool.status}">
+                                    <Icon name={TOOL_ICONS[ft.kind]} size={14} />
+                                  </span>
+                                  <span class="rail-label {tool.status === 'running' ? 'shimmer-text' : ''}">
+                                    <span class="rail-verb">{ft.verb}</span>
+                                    <span class="rail-target">{ft.target}</span>
+                                    <span class="rail-detail mono">{ft.detail ?? ''}</span>
+                                  </span>
+                                  <span class="rail-failed-tag">{tool.status === 'failed' ? i18n.t.stepFailed : ''}</span>
+                                </button>
+                                {#if toolOpen}
+                                  <div class="rail-term" transition:macosSlide={SLIDE}>
+                                    <div class="rail-term-bar mono">
+                                      <span class="rail-term-cmd" title={ft.raw}>{ft.raw}</span>
+                                      <div class="rail-term-acts">
+                                        <button class="rail-term-btn" title={i18n.t.copy} onclick={() => copyMessage(tool.tool_id, ft.raw)}>
+                                          <Icon name={copiedMsgId === tool.tool_id ? 'check' : 'copy'} size={12} />
+                                        </button>
+                                        {#if tool.log_file_path && onOpenLocalPath}
+                                          <button class="rail-term-btn" title={i18n.t.openFullLog} onclick={() => onOpenLocalPath?.(tool.log_file_path!)}>
+                                            <Icon name="arrow-up-right" size={12} />
+                                          </button>
+                                        {/if}
+                                      </div>
+                                    </div>
+                                    <pre class="rail-log mono">{tool.tail_lines.join('\n')}</pre>
+                                  </div>
                                 {/if}
                               </div>
                             {/each}
+                            {#if item.tools.length > TOOL_CAP}
+                              <button class="rail-more" onclick={() => tog(`a:${item.id}`, allShown)}>
+                                {allShown ? i18n.t.showLess : i18n.t.moreProjects(item.tools.length - TOOL_CAP)}
+                              </button>
+                            {/if}
                           </div>
                         {/if}
                       </div>
@@ -883,7 +886,7 @@
     <div class="jump-wrap" transition:macosPop={{ y: 10, scale: 0.82, duration: 220 }}>
       <GlassSurface
         as="button"
-        variant="orb"
+        variant="menu"
         shadow="float"
         class="jump-bottom"
         title={i18n.t.jumpBottom}
@@ -931,7 +934,7 @@
   .quick-link :global(.quick-arrow) { color: var(--text-faint); transition: transform 180ms var(--ease-spring-crisp), color 140ms ease; }
   .quick-link:hover :global(.quick-arrow) { color: var(--text-secondary); transform: translate(1.5px, -1.5px); }
 
-  .row-wrap { padding-bottom: 24px; border-radius: var(--radius-md); }
+  .row-wrap { padding-bottom: 20px; border-radius: var(--radius-md); }
   .row-wrap.is-continuation { padding-bottom: 10px; }
   .row-wrap.is-find-hit .user-bubble { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .row-wrap.is-find-hit .assistant-turn { border-radius: var(--radius-md); background: var(--bg-surface); box-shadow: -2px 0 0 0 var(--accent), 0 0 0 6px var(--bg-surface); }
@@ -995,20 +998,27 @@
   .step-title { flex: 1; min-width: 0; }
 
   .rail-item { display: flex; flex-direction: column; gap: 4px; }
-  .rail-row { display: flex; align-items: center; gap: 4px; }
-  .rail-btn { flex: 1; min-width: 0; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; padding: 3px 6px 3px 2px; text-align: left; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); transition: background-color 120ms ease, color 120ms ease; }
-  .rail-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .rail-btn { width: 100%; min-width: 0; border-radius: var(--radius-sm); display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; text-align: left; color: var(--text-secondary); font-size: var(--fs-ui); line-height: var(--lh-ui); transition: background-color 120ms ease, color 120ms ease; }
+  .rail-btn:hover, .rail-btn.is-open { background: var(--bg-surface-hover); color: var(--text-primary); }
   .rail-kind-ico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-faint); }
-  .rail-btn:hover .rail-kind-ico { color: var(--text-secondary); }
+  .rail-btn:hover .rail-kind-ico, .rail-btn.is-open .rail-kind-ico { color: var(--text-secondary); }
   .rail-kind-ico.kind-running { color: var(--text-secondary); }
   .rail-kind-ico.kind-failed { color: var(--red); }
   .rail-failed-tag { color: var(--red); font-size: var(--fs-code); line-height: var(--lh-code); flex-shrink: 0; opacity: 0.85; }
-  .rail-open-log { padding: 2px 6px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
-  .rail-open-log:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
-  .rail-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rail-shell { font-size: var(--fs-code); line-height: var(--lh-code); }
-  .rail-hint { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); font-variant-numeric: tabular-nums; flex-shrink: 0; }
-  .rail-log { margin: 2px 0 6px 24px; max-height: 280px; overflow: auto; overscroll-behavior: contain; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); white-space: pre-wrap; }
+  .rail-label { flex: 1; min-width: 0; display: inline-flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; }
+  .rail-verb { color: var(--text-muted); flex-shrink: 0; }
+  .rail-verb:empty, .rail-target:empty, .rail-detail:empty, .rail-failed-tag:empty, .rail-log:empty, .steps-ratio:empty, .activity-failed:empty { display: none; }
+  .rail-target { color: var(--text-primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+  .rail-detail { color: var(--text-faint); font-size: var(--fs-code); line-height: var(--lh-code); overflow: hidden; text-overflow: ellipsis; }
+  .rail-term { margin: 2px 0 6px 24px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-code); overflow: hidden; }
+  .rail-term-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px 5px 10px; background: var(--bg-elevated-subtle); border-bottom: 1px solid var(--border); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
+  .rail-term-cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rail-term-acts { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .rail-term-btn { width: 22px; height: 22px; border-radius: var(--radius-xs); display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
+  .rail-term-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+  .rail-log { max-height: 220px; overflow: auto; overscroll-behavior: contain; padding: 8px 10px; color: var(--text-secondary); font-size: var(--fs-code); line-height: var(--lh-code); white-space: pre-wrap; word-break: break-word; }
+  .rail-more { align-self: flex-start; margin-top: 2px; padding: 3px 8px; border-radius: var(--radius-sm); font-size: var(--fs-code); line-height: var(--lh-code); color: var(--text-muted); }
+  .rail-more:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
 
   .assistant-prose { padding: 0; }
   .working-hint { font-size: var(--fs-ui); line-height: var(--lh-ui); color: var(--text-muted); padding: 2px 0; }
@@ -1069,9 +1079,9 @@
   .action-ico-btn:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .action-ico-btn.is-copied { color: var(--green); }
 
-  .jump-wrap { position: absolute; bottom: 112px; left: 50%; transform: translateX(-50%); z-index: var(--z-jump); }
-  .jump-wrap :global(.jump-bottom) { width: 30px; height: 30px; border-radius: 50%; color: var(--text-secondary); }
-  .jump-wrap :global(.jump-bottom:hover) { color: var(--text-primary); }
+  .jump-wrap { position: absolute; bottom: 118px; left: 50%; transform: translateX(-50%); z-index: var(--z-jump); }
+  .jump-wrap :global(.jump-bottom) { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); }
+  .jump-wrap :global(.jump-bottom:hover) { background: var(--bg-surface-hover); color: var(--text-primary); }
 
   @media (prefers-reduced-motion: reduce) {
     .row-wrap.is-live-enter { animation: none; }

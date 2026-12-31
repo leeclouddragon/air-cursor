@@ -25,7 +25,7 @@
   --bg-error-solid: #fdf3f2;
 
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(247, 247, 244, 0.96) 0%, rgba(247, 247, 244, 0.62) 55%, rgba(247, 247, 244, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(247, 247, 244, 0.98) 0%, rgba(247, 247, 244, 0.72) 48%, rgba(247, 247, 244, 0) 100%);
 
   --glass-fallback-bg: rgba(255, 255, 255, 0.92);
@@ -173,7 +173,7 @@
   --bg-error-solid: #2b1c1d;
 
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(24, 24, 24, 0.96) 0%, rgba(24, 24, 24, 0.62) 55%, rgba(24, 24, 24, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(24, 24, 24, 0.98) 0%, rgba(24, 24, 24, 0.72) 48%, rgba(24, 24, 24, 0) 100%);
 
   --glass-fallback-bg: rgba(32, 32, 35, 0.92);
@@ -259,7 +259,7 @@
   --bg-composer: #ffffff;
   --bg-inline-code: rgba(26, 28, 31, 0.055);
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.6) 60%, rgba(255, 255, 255, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(255, 255, 255, 0.97) 0%, rgba(255, 255, 255, 0.66) 52%, rgba(255, 255, 255, 0) 100%);
   --border: rgba(26, 28, 31, 0.075);
   --border-strong: rgba(26, 28, 31, 0.125);
@@ -286,7 +286,7 @@
   --bg-elevated-subtle: #303033;
   --bg-composer: #2b2b2e;
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(33, 33, 33, 0.94) 0%, rgba(33, 33, 33, 0.58) 60%, rgba(33, 33, 33, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(33, 33, 33, 0.96) 0%, rgba(33, 33, 33, 0.65) 52%, rgba(33, 33, 33, 0) 100%);
   --text-primary: #ececec;
   --text-secondary: rgba(236, 236, 236, 0.72);
@@ -313,7 +313,7 @@
   --bg-composer: #ffffff;
   --bg-inline-code: rgba(16, 16, 16, 0.058);
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(250, 249, 246, 0.94) 0%, rgba(250, 249, 246, 0.58) 60%, rgba(250, 249, 246, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(250, 249, 246, 0.96) 0%, rgba(250, 249, 246, 0.65) 52%, rgba(250, 249, 246, 0) 100%);
   --border: rgba(16, 16, 16, 0.075);
   --border-strong: rgba(16, 16, 16, 0.13);
@@ -340,7 +340,7 @@
   --bg-elevated-subtle: #242429;
   --bg-composer: #1e1e22;
   --canvas-ambient: none;
-  --canvas-fade-top: linear-gradient(to bottom, rgba(21, 21, 23, 0.94) 0%, rgba(21, 21, 23, 0.58) 60%, rgba(21, 21, 23, 0) 100%);
+  --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, var(--bg-canvas) 58%, transparent 100%);
   --canvas-fade-bottom: linear-gradient(to top, rgba(21, 21, 23, 0.96) 0%, rgba(21, 21, 23, 0.65) 52%, rgba(21, 21, 23, 0) 100%);
   --text-primary: #f2f2f4;
   --text-secondary: rgba(242, 242, 244, 0.72);

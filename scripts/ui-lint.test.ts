@@ -3,6 +3,7 @@ import {
   lintAgyFeatureParity,
   lintBrandIconGrid,
   lintChromeAxisAlignment,
+  lintCodexSlashMenuCraft,
   lintComposerAgentParity,
   lintComposerContentParity,
   lintConversationNoStatusDots,
@@ -11,6 +12,7 @@ import {
   lintConversationTraceDiscipline,
   lintCssTokensFile,
   lintEditorialPolish,
+  lintEditorialToolRail,
   lintI18nFile,
   lintInspectorDrawerDiscipline,
   lintNoEllipsisClutter,
@@ -360,7 +362,29 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(issues.length).toBe(17);
   });
 
-  test('current AirCursor workspace passes all 30 design-system rules with 0 issues', () => {
+  test('enforces Codex editorial tool rail discipline: zero row spam, semantic formatter, collapsed default & opaque top fade (Rule 31)', () => {
+    const badMsg = `
+<script>const isGroupOpen = (id, tools) => tools.some((t) => t.status === 'failed');</script>
+<span class="rail-hint">3 lines</span><button class="rail-open-log">Log</button>
+<GlassSurface variant="orb" class="jump-bottom"></GlassSurface>
+`;
+    const badCss = `:root { --canvas-fade-top: linear-gradient(to bottom, var(--bg-canvas) 0%, transparent 100%); }`;
+    const issues = lintEditorialToolRail(badMsg, '', badCss);
+    expect(issues.every((i) => i.rule === 'conversation/editorial-tool-rail-discipline')).toBe(true);
+    expect(issues.length).toBe(6);
+  });
+
+  test('enforces Codex Desktop / AGY slash menu craft: sans-serif labels, monochrome icons, chevrons & 36px rows (Rule 32)', () => {
+    const badComposer = `
+<span class="slash-cmd mono">/new</span>
+<style>.slash-item { min-height: 28px; }</style>
+`;
+    const issues = lintCodexSlashMenuCraft(badComposer);
+    expect(issues.every((i) => i.rule === 'composer/codex-slash-menu-craft')).toBe(true);
+    expect(issues.length).toBe(3);
+  });
+
+  test('current AirCursor workspace passes all 32 design-system rules with 0 issues', () => {
     const issues = runUiLint(process.cwd());
     expect(issues).toEqual([]);
   });

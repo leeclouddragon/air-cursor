@@ -12,7 +12,10 @@
 
   export interface SlashCmd {
     cmd: string;
+    label: string;
     desc: string;
+    icon: IconName;
+    hasSubmenu?: boolean;
     group?: 'command' | 'skill';
     source?: string;
     run: () => void;
@@ -128,7 +131,9 @@
       .slice(0, 12)
       .map((s) => ({
         cmd: `/${s.name}`,
+        label: s.name,
         desc: s.description,
+        icon: 'sparkles' as IconName,
         group: 'skill',
         source: s.source,
         run: () => {
@@ -172,6 +177,11 @@
 
   export function resetHeight() {
     if (textareaEl) textareaEl.style.height = '24px';
+  }
+
+  export function openModelMenu() {
+    page = models.length ? 'model' : 'root';
+    onShowCliMenu(true);
   }
 
   function autoResize() {
@@ -415,15 +425,17 @@
             primary: it.name,
             secondary: it.meta,
             tag: '',
+            chev: false,
             run: () => applyMention(it.insert),
           }))
         : unifiedSlash.map((it) => ({
             key: `${it.group ?? 'cmd'}:${it.cmd}`,
-            sec: it.group === 'skill' ? i18n.t.slashGroupSkills : i18n.t.slashGroupCommands,
-            ico: null as IconName | null,
-            primary: it.cmd,
+            sec: it.group === 'skill' ? i18n.t.slashGroupSkills : '',
+            ico: it.icon,
+            primary: it.label,
             secondary: it.desc,
             tag: it.source ?? '',
+            chev: Boolean(it.hasSubmenu),
             run: it.run,
           }))}
       {@const activeIdx = Math.min(isMention ? mentionIndex : slashIndex, rows.length - 1)}
@@ -438,7 +450,7 @@
           <div class="menu-scroll" bind:this={slashListEl}>
             {#each rows as row, idx (row.key)}
               {@const isActive = idx === activeIdx}
-              {#if idx === 0 || rows[idx - 1].sec !== row.sec}
+              {#if row.sec && (idx === 0 || rows[idx - 1].sec !== row.sec)}
                 <div class="menu-section-head {idx > 0 ? 'has-sep' : ''}">{row.sec}</div>
               {/if}
               <button
@@ -450,10 +462,11 @@
                 onmousedown={(e) => e.preventDefault()}
                 onclick={row.run}
               >
-                {#if row.ico}<Icon name={row.ico} size={14} class="mention-ico" />{/if}
-                <span class={isMention ? 'mention-name' : 'slash-cmd mono'}>{row.primary}</span>
-                {#if row.secondary}<span class={isMention ? 'mention-dir mono' : 'slash-desc'}>{row.secondary}</span>{/if}
-                {#if row.tag}<span class="slash-src mono">{row.tag}</span>{/if}
+                <Icon name={row.ico} size={isMention ? 14 : 16} class={isMention ? 'mention-ico' : 'slash-ico'} />
+                <span class={isMention ? 'mention-name' : 'slash-cmd'}>{row.primary}</span>
+                <span class={isMention ? 'mention-dir mono' : 'slash-desc'}>{row.secondary}</span>
+                <span class="slash-src mono">{row.tag}</span>
+                {#if row.chev}<Icon name="chevron-right" size={12} class="slash-chev" />{/if}
               </button>
             {/each}
           </div>
@@ -560,20 +573,18 @@
                     <button class="cfg-opt {'desc' in o ? 'cfg-opt-tall' : ''} {o.sel ? 'selected' : ''}" disabled={o.disabled} onclick={o.pick}>
                       {#if 'cli' in o && o.cli}
                         <span class="cli-menu-left"><CliIcon type={o.cli as CliType} size={16} /><span>{o.label}</span></span>
-                        <span class="cfg-agent-right">
-                          {#if o.disabled}<span class="cli-mb">{i18n.t.notInstalled}</span>{/if}
-                          {#if o.sel}<Icon name="check" size={12} />{/if}
-                        </span>
                       {:else if 'desc' in o}
                         <span class="cfg-mode-col">
                           <span class="cfg-opt-label">{o.label}</span>
                           <span class="cfg-mode-desc">{o.desc}</span>
                         </span>
-                        {#if o.sel}<Icon name="check" size={12} />{/if}
                       {:else}
                         <span class="cfg-opt-label">{o.label}</span>
-                        {#if o.sel}<Icon name="check" size={12} />{/if}
                       {/if}
+                      <span class="cfg-agent-right">
+                        {#if o.disabled}<span class="cli-mb">{i18n.t.notInstalled}</span>{/if}
+                        {#if o.sel}<Icon name="check" size={12} />{/if}
+                      </span>
                     </button>
                   {/each}
                 </div>
@@ -738,17 +749,22 @@
   .slash-wrap,
   .mention-wrap { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: var(--z-popover); }
   .slash-wrap :global(.slash-menu),
-  .mention-wrap :global(.mention-menu) { position: relative; border-radius: var(--radius-lg); overflow: hidden; }
-  .menu-scroll { max-height: 268px; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 8px; padding: 4px 4px 10px; display: flex; flex-direction: column; gap: 1px; }
-  .menu-bottom-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; pointer-events: none; background: linear-gradient(to top, var(--bg-elevated) 10%, transparent 100%); }
+  .mention-wrap :global(.mention-menu) { position: relative; border-radius: var(--radius-xl); overflow: hidden; }
+  .menu-scroll { max-height: 312px; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 10px; padding: 6px 6px 16px; display: flex; flex-direction: column; gap: 1px; }
+  .menu-bottom-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; pointer-events: none; background: linear-gradient(to top, var(--bg-elevated) 24%, transparent 100%); }
   .menu-section-head { padding: 5px 10px 3px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-faint); user-select: none; }
   .menu-section-head.has-sep { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
-  .slash-item,
+  .slash-item { width: 100%; min-height: 36px; padding: 6px 12px; border-radius: var(--radius-md); display: flex; align-items: center; gap: 10px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .mention-item { width: 100%; min-height: 32px; padding: 5px 10px; border-radius: var(--radius-md); display: flex; align-items: center; gap: 8px; text-align: left; color: var(--text-primary); font-size: var(--fs-ui); line-height: var(--lh-ui); }
   .slash-item.active,
   .mention-item.active { background: var(--bg-surface-hover); }
+  .slash-item :global(.slash-ico) { color: var(--text-secondary); flex-shrink: 0; }
+  .slash-item.active :global(.slash-ico) { color: var(--text-primary); }
+  .slash-item :global(.slash-chev) { color: var(--text-faint); flex-shrink: 0; margin-left: auto; }
+  .slash-item.active :global(.slash-chev) { color: var(--text-secondary); }
   .slash-cmd { font-weight: 500; flex-shrink: 0; color: var(--text-primary); }
   .slash-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+  .slash-desc:empty, .mention-dir:empty, .slash-src:empty { display: none; }
   .slash-item.active .slash-desc { color: var(--text-secondary); }
   .slash-src { font-size: var(--fs-code); line-height: var(--lh-code); padding: 0 6px; border-radius: var(--radius-xs); background: var(--bg-surface); color: var(--text-faint); flex-shrink: 0; }
   .mention-item :global(.mention-ico) { color: var(--text-faint); flex-shrink: 0; }

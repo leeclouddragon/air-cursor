@@ -11,7 +11,6 @@ export interface SpringSpec {
 export const SPRING = {
   SNAPPY: { stiffness: 460, damping: 34, mass: 1 } as SpringSpec,
   SMOOTH: { stiffness: 320, damping: 36, mass: 1 } as SpringSpec,
-  BOUNCY: { stiffness: 520, damping: 28, mass: 1 } as SpringSpec,
   CRISP: { stiffness: 620, damping: 42, mass: 1 } as SpringSpec,
   ZOOM: { stiffness: 380, damping: 36, mass: 1, precision: 0.0004 } as SpringSpec,
 } as const;
@@ -359,29 +358,6 @@ export function createStreamSmoother(onEmit: (entries: StreamChunk[]) => void) {
       stop();
     },
   };
-}
-
-export function probeEffectiveFps(samples = 18): Promise<number> {
-  if (typeof window === 'undefined') return Promise.resolve(60);
-  return new Promise((resolve) => {
-    const dts: number[] = [];
-    let last = 0;
-    const frame = (now: number) => {
-      if (last > 0) {
-        const dt = now - last;
-        if (dt > 2 && dt < 50) dts.push(dt);
-      }
-      last = now;
-      if (dts.length >= samples) {
-        dts.sort((a, b) => a - b);
-        const hz = Math.round(1000 / (dts[Math.floor(dts.length / 2)] || 16.67));
-        resolve(hz >= 105 ? 120 : hz >= 80 ? 90 : 60);
-        return;
-      }
-      requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  });
 }
 
 export function withThemeTransition(apply: () => void) {

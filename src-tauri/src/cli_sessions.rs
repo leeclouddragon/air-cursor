@@ -718,6 +718,19 @@ fn first_line_trimmed(s: &str) -> String {
         .to_owned()
 }
 
+fn first_meaningful_cmd_line(s: &str) -> String {
+    let meaningful = s.lines().map(str::trim).find(|l| {
+        !l.is_empty()
+            && !l.starts_with('#')
+            && !l.starts_with("set -")
+            && !l.starts_with("set +")
+            && !l.starts_with("shopt ")
+    });
+    meaningful
+        .map(str::to_owned)
+        .unwrap_or_else(|| first_line_trimmed(s))
+}
+
 fn short_basename(raw: &str) -> String {
     let clean = raw
         .trim()
@@ -894,7 +907,7 @@ fn format_codex_command_label(item: &Value) -> String {
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
     };
-    let line = first_line_trimmed(&cmd);
+    let line = first_meaningful_cmd_line(&cmd);
     if line.is_empty() {
         "$ command".to_owned()
     } else {
@@ -926,7 +939,7 @@ fn format_codex_call_label(name: &str, raw_input: &str) -> String {
     if name == "exec" || name == "shell" || name == "shell_command" {
         if let Ok(v) = serde_json::from_str::<Value>(raw_input) {
             if let Some(cmd) = v.get("command").or_else(|| v.get("cmd")).and_then(Value::as_str) {
-                return format!("$ {}", truncate_chars(&first_line_trimmed(cmd), 96));
+                return format!("$ {}", truncate_chars(&first_meaningful_cmd_line(cmd), 96));
             }
         }
         return if trimmed.is_empty() {
@@ -2616,5 +2629,14 @@ mod tests {
         .expect("codex plan");
         assert_eq!(codex_steps[0].title, "Verify build");
         assert_eq!(codex_steps[0].status, StepStatus::InProgress);
+    }
+
+    #[test]
+    fn skips_shell_boilerplate_in_codex_command_labels() {
+        assert_eq!(
+            first_meaningful_cmd_line("\n# preamble\nset -euo pipefail\nshopt -s nullglob\ncargo test --locked\necho done"),
+            "cargo test --locked"
+        );
+        assert_eq!(first_meaningful_cmd_line("set -e\n"), "set -e");
     }
 }

@@ -280,8 +280,35 @@ export function getColumns(width: number): number {
   ]);
 
   messages.set('ext:codex:native-1', [
-    { id: 'm-41', seq: 1, role: 'user', text: 'Check why SQLite WAL reads stall on startup.', created_at: now - 3_600_000 * 5 },
-    { id: 'm-42', seq: 2, role: 'assistant', text: 'Warming the WAL read-mark on open eliminates first-page recovery latency.', created_at: now - 3_600_000 * 5 + 4000 },
+    { id: 'm-41', seq: 1, role: 'user', text: 'Audit why SQLite WAL reads stall on startup and verify our remote devbox config.', created_at: now - 3_600_000 * 5 },
+    {
+      id: 'm-42',
+      seq: 2,
+      role: 'assistant',
+      thinking: 'Check the local git remote, inspect WAL checkpoint configuration in `src-tauri/src/db.rs`, verify remote devbox host accessibility via SSH, and confirm the fix builds cleanly.',
+      thinking_ms: 9_000,
+      tools: [
+        { tool_id: 't-401', action_label: `$ git remote -v | sed -E 's#(https?://)[^/@ ]+:[^/@ ]+@#\\1#' && git status -sb`, status: 'done', tail_lines: ['origin  https://github.com/leeclouddragon/air-cursor.git (fetch)', '## main...origin/main'], log_file_path: '~/.air-cursor/logs/native-1/t-401.log' },
+        { tool_id: 't-402', action_label: `$ ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes clico-dev-us 'ls -d "$HOME/codebase"'`, status: 'done', tail_lines: ['/home/dev/codebase'], log_file_path: '~/.air-cursor/logs/native-1/t-402.log' },
+        { tool_id: 't-403', action_label: `$ git ls-files -co --exclude-standard && sed -n '265,405p' src-tauri/src/db.rs`, status: 'done', tail_lines: ['src-tauri/src/db.rs', 'src-tauri/src/cli_sessions.rs', 'PRAGMA journal_mode = WAL;'], log_file_path: '~/.air-cursor/logs/native-1/t-403.log' },
+        { tool_id: 't-404', action_label: `$ cat /Users/liyunlong/.agents/skills/ego-browser/SKILL.md && ls -d /Applications/ego-lite.app`, status: 'done', tail_lines: ['name: ego-browser', '/Applications/ego-lite.app'], log_file_path: '~/.air-cursor/logs/native-1/t-404.log' },
+        { tool_id: 't-405', action_label: `$ python3 - <<'PY'`, status: 'done', tail_lines: ['WAL frames before checkpoint: 142', 'WAL frames after PASSIVE checkpoint: 0'], log_file_path: '~/.air-cursor/logs/native-1/t-405.log' },
+        { tool_id: 't-406', action_label: 'Web search SQLite WAL passive checkpoint latency', status: 'done', tail_lines: ['SQLite docs: PRAGMA wal_autocheckpoint = 1000'], log_file_path: '~/.air-cursor/logs/native-1/t-406.log' },
+        { tool_id: 't-407', action_label: `$ rg -n 'pickDirectory|wal_autocheckpoint|busy_timeout' src-tauri/src/db.rs`, status: 'failed', tail_lines: ['(exit 1: no matches for busy_timeout)'], log_file_path: '~/.air-cursor/logs/native-1/t-407.log' },
+        { tool_id: 't-408', action_label: 'Edit src-tauri/src/db.rs', status: 'done', tail_lines: ['Added PRAGMA busy_timeout = 3000; and startup WAL warm-read'], log_file_path: '~/.air-cursor/logs/native-1/t-408.log' },
+        { tool_id: 't-409', action_label: `$ set -e`, status: 'done', tail_lines: ['cargo test --manifest-path src-tauri/Cargo.toml: 22 passed'], log_file_path: '~/.air-cursor/logs/native-1/t-409.log' },
+        { tool_id: 't-410', action_label: '$ cargo test --manifest-path src-tauri/Cargo.toml --locked', status: 'done', tail_lines: ['test result: ok. 22 passed; 0 failed'], log_file_path: '~/.air-cursor/logs/native-1/t-410.log' },
+      ],
+      text: `Warming the WAL read-mark on open and setting \`PRAGMA busy_timeout = 3000\` eliminates first-page recovery latency on startup.\n\n- Added a lightweight read-mark query inside \`Db::open\` so cold WAL frames never block the first sidebar hydration.\n- Verified the devbox SSH tunnel and confirmed all 22 Rust tests pass.`,
+      turn_summary: {
+        changed_files: [
+          { path: 'src-tauri/src/db.rs', additions: 14, deletions: 2 },
+        ],
+        plain_summary: 'Eliminated cold SQLite WAL startup stalls.',
+        preview_url: null,
+      },
+      created_at: now - 3_600_000 * 5 + 4000,
+    },
   ]);
 
   messages.set('ext:agy:general-1', [

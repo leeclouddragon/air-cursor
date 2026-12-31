@@ -55,7 +55,6 @@ describe('i18n EN / ZH dictionary parity', () => {
       thoughtFor: [14],
       summarizeSteps: [{ read: 2, edit: 1, shell: 1, search: 1, web: 1, other: 0, total: 6, failed: 0 }],
       failedSteps: [1],
-      tailLines: [3],
       modifiedFiles: [4],
       openFileTitle: ['src/App.svelte'],
     };
