@@ -10,9 +10,9 @@ use crate::git;
 use crate::process::SessionPool;
 use crate::protocol::{
     AutomationJob, ChatItem, CliInfo, CliType, CustomizationItem, CustomizationKind, ExecutionMode,
-    GitRepoStatus, LocalSkill, MessagePage, SystemMetrics, TaskSummary, UsageOverview,
+    GitRepoStatus, LocalSkill, MessagePage, RuntimeInfo, SystemMetrics, TaskSummary, UsageOverview,
 };
-use crate::storage::StorageEngine;
+use crate::storage::{self, StorageEngine};
 use crate::telemetry::TelemetryCollector;
 
 pub struct AppState {
@@ -158,13 +158,19 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn save_clipboard_attachment(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+pub fn get_runtime_info(state: State<'_, AppState>) -> Result<RuntimeInfo, String> {
+    Ok(RuntimeInfo {
+        channel: storage::runtime_channel(),
+        data_dir: state.storage.data_dir().to_string_lossy().into_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    })
+}
+
+fn save_clipboard_attachment_to(dir: &Path, file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     if bytes.len() > 25 * 1024 * 1024 {
         return Err("attachment exceeds 25 MiB limit".into());
     }
-    let home = std::env::var_os("HOME").ok_or("missing HOME")?;
-    let dir = std::path::PathBuf::from(home).join(".air-cursor/attachments");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let safe: String = file_name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
@@ -172,6 +178,15 @@ pub fn save_clipboard_attachment(file_name: String, bytes: Vec<u8>) -> Result<St
     let target = dir.join(format!("{}-{}", crate::storage::now_ms(), if safe.is_empty() { "paste.png" } else { &safe }));
     std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
     Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn save_clipboard_attachment(
+    state: State<'_, AppState>,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    save_clipboard_attachment_to(&state.storage.attachments_dir(), file_name, bytes)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -497,8 +512,21 @@ fn is_allowed_local_path(state: &AppState, candidate: &Path) -> bool {
     if state.storage.local_path(candidate).is_ok() {
         return true;
     }
+    if let Ok(root) = state.storage.data_dir().canonicalize() {
+        if candidate.starts_with(&root) {
+            return true;
+        }
+    }
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for rel in [".air-cursor", ".agents", ".gemini", ".codex", ".claude", ".cursor"] {
+        for rel in [
+            ".air-cursor",
+            ".air-cursor-dev",
+            ".agents",
+            ".gemini",
+            ".codex",
+            ".claude",
+            ".cursor",
+        ] {
             if let Ok(root) = home.join(rel).canonicalize() {
                 if candidate.starts_with(&root) {
                     return true;
@@ -884,8 +912,14 @@ mod tests {
         assert!(open_external_url("javascript:alert(1)".into()).is_err());
         assert!(open_external_url("ssh://host".into()).is_err());
 
+        let tmp = tempfile::tempdir().unwrap();
         let oversized = vec![0u8; 25 * 1024 * 1024 + 1];
-        assert!(save_clipboard_attachment("big.png".into(), oversized).is_err());
+        assert!(save_clipboard_attachment_to(tmp.path(), "big.png".into(), oversized).is_err());
+
+        let saved = save_clipboard_attachment_to(tmp.path(), "../shot 1.png".into(), vec![1, 2, 3]).unwrap();
+        let saved_path = PathBuf::from(&saved);
+        assert!(saved_path.starts_with(tmp.path()));
+        assert_eq!(fs::read(saved_path).unwrap(), vec![1, 2, 3]);
     }
 
     #[test]

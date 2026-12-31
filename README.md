@@ -47,13 +47,18 @@ $$\text{AirCursor 总内存} = \text{极薄窗口壳 (~90 MB)} + \text{当前打
 - [`src-tauri/src/storage/`](./src-tauri/src/storage/mod.rs)：单写线程 SQLite WAL 存储与影子 Git 索引无损回滚
 - [`src-tauri/src/telemetry/`](./src-tauri/src/telemetry/mod.rs)：macOS 内核级零分配 `ri_phys_footprint` 内存采集
 
-## 本地开发
+## 本地开发与自举（正式版 + 实时热更开发版）
 
 ```bash
 bun install
-bun run dev      # 启动极轻前端与内置压测模拟器 (http://localhost:1420)
-bun run build    # 构建生产静态包
+bun run dev          # 仅启动前端与内置模拟器 (http://localhost:1420)
+bun run app:install  # 构建并原子安装正式版到 /Applications/AirCursor.app
+bun run dev:app      # 启动实时热更开发版 AirCursor Dev（与正式版并行运行）
 ```
+
+两套通道彻底隔离，可以直接在正式版里驱动 AGY / Codex 迭代 AirCursor 自身：
+- **正式版 `AirCursor`**（`/Applications/AirCursor.app`，`dev.aircursor.app`）：数据目录 `~/.air-cursor`，静态内嵌前端，不随源码变动重启。
+- **开发版 `AirCursor Dev`**（`bun run dev:app`，`dev.aircursor.app.dev`）：数据目录 `~/.air-cursor-dev`（也可通过 `AIRCURSOR_DATA_DIR` 指定），前端走 Vite HMR 毫秒级热更，Rust 源码保存时自动重编并只重启开发版窗口。
 
 ## License
 

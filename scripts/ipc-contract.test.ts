@@ -203,7 +203,7 @@ describe('Frontend <-> Rust IPC & Protocol Contract', () => {
   });
 
   test('Rust protocol enums and TaskStreamPayload event kinds match src/lib/types.ts 1:1', () => {
-    for (const enumName of ['CliType', 'TaskStatus', 'ExecutionMode', 'StepStatus'] as const) {
+    for (const enumName of ['RuntimeChannel', 'CliType', 'TaskStatus', 'ExecutionMode', 'StepStatus'] as const) {
       const rustVariants = parseRustEnumVariants(protocolRs, enumName).sort();
       const tsVariants = parseTsStringUnion(typesTs, enumName).sort();
       expect(tsVariants, `Enum mismatch for ${enumName}`).toEqual(rustVariants);

@@ -1,6 +1,14 @@
 // Shared IPC Contract between Svelte 5 Frontend (src/) and Rust Tauri Core (src-tauri/)
 // Keep 1:1 with serde structs in CODEX_HANDOFF.md.
 
+export type RuntimeChannel = 'release' | 'dev';
+
+export interface RuntimeInfo {
+  channel: RuntimeChannel;
+  data_dir: string;
+  version: string;
+}
+
 export type CliType = 'codex' | 'claude' | 'agy' | 'grok_build';
 
 export type TaskStatus = 'running' | 'waiting_approval' | 'idle' | 'error';

@@ -132,6 +132,13 @@ async function run() {
     await page.waitForSelector('.queue-strip .queue-row', { timeout: 5_000 });
     await page.locator('.pill-stop').click();
 
+    // Dev channel indicator opens Settings -> General with isolated data directory
+    await page.waitForSelector('.dev-pill', { timeout: 5_000 });
+    await page.locator('.dev-pill').click();
+    await page.waitForSelector('.ap-cust-tag.is-dev', { timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.ap-card', { state: 'detached', timeout: 5_000 });
+
     // Appearance modal + Dark mode switch (wait for document.startViewTransition) + zero overflow
     await page.locator('.footer-settings').click();
     await page.waitForSelector('.ap-card', { timeout: 5_000 });
@@ -219,6 +226,7 @@ async function run() {
 
     await prodPage.goto(prevUrl, { waitUntil: 'networkidle' });
     await prodPage.waitForSelector('.shell .composer-input', { timeout: 10_000 });
+    assert((await prodPage.locator('.dev-pill').count()) === 0, 'Production dist/ must not render DEV badge');
     assert(prodErrors.length === 0, `Production dist/ uncaught errors:\n${prodErrors.join('\n')}`);
     await prodCtx.close();
     console.log('E2E [2/2]: Production dist/ bundle boot passed (0 pageerror)');

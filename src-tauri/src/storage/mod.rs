@@ -57,6 +57,7 @@ fn write_job<T: Send + 'static>(
 pub struct StorageEngine {
     tx: mpsc::SyncSender<WriteJob>,
     reader: Arc<Mutex<Connection>>,
+    pub(crate) data_dir: PathBuf,
     pub(crate) logs: PathBuf,
 }
 
@@ -81,10 +82,77 @@ CREATE TABLE IF NOT EXISTS tools (
  task TEXT NOT NULL, msg TEXT NOT NULL, id TEXT NOT NULL, card TEXT NOT NULL, UNIQUE(task,msg,id),
  FOREIGN KEY(task,msg) REFERENCES messages(task,id) ON DELETE CASCADE);";
 
+pub fn is_dev_channel() -> bool {
+    is_dev_channel_with(
+        std::env::var("AIRCURSOR_CHANNEL").ok().as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
+pub fn runtime_channel() -> RuntimeChannel {
+    if is_dev_channel() {
+        RuntimeChannel::Dev
+    } else {
+        RuntimeChannel::Release
+    }
+}
+
+fn is_dev_channel_with(channel_env: Option<&str>, debug_build: bool) -> bool {
+    match channel_env.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) if v.eq_ignore_ascii_case("dev") => true,
+        Some(v) if v.eq_ignore_ascii_case("release") => false,
+        _ => debug_build,
+    }
+}
+
+pub fn resolve_data_dir() -> Result<PathBuf> {
+    let override_dir = std::env::var("AIRCURSOR_DATA_DIR").ok();
+    let channel_env = std::env::var("AIRCURSOR_CHANNEL").ok();
+    let home = std::env::var_os("HOME");
+    resolve_data_dir_with(
+        override_dir.as_deref(),
+        channel_env.as_deref(),
+        home.as_deref(),
+        cfg!(debug_assertions),
+    )
+}
+
+fn resolve_data_dir_with(
+    override_dir: Option<&str>,
+    channel_env: Option<&str>,
+    home: Option<&std::ffi::OsStr>,
+    debug_build: bool,
+) -> Result<PathBuf> {
+    if let Some(raw) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw == "~" {
+            return home.map(PathBuf::from).ok_or_else(|| "HOME is unset".to_owned());
+        }
+        if let Some(rest) = raw.strip_prefix("~/") {
+            let base = home.map(PathBuf::from).ok_or("HOME is unset")?;
+            return Ok(base.join(rest));
+        }
+        return Ok(PathBuf::from(raw));
+    }
+    let home_dir = home.map(PathBuf::from).ok_or("HOME is unset")?;
+    let folder = if is_dev_channel_with(channel_env, debug_build) {
+        ".air-cursor-dev"
+    } else {
+        ".air-cursor"
+    };
+    Ok(home_dir.join(folder))
+}
+
 impl StorageEngine {
     pub fn open_default() -> Result<Self> {
-        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
-        Self::open(&PathBuf::from(home).join(".air-cursor/state.sqlite3"))
+        Self::open(&resolve_data_dir()?.join("state.sqlite3"))
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub(crate) fn attachments_dir(&self) -> PathBuf {
+        self.data_dir.join("attachments")
     }
 
     pub(crate) fn open(path: &Path) -> Result<Self> {
@@ -203,6 +271,7 @@ impl StorageEngine {
         Ok(Self {
             tx,
             reader: Arc::new(Mutex::new(reader)),
+            data_dir: dir.to_path_buf(),
             logs: dir.join("logs"),
         })
     }
@@ -1286,5 +1355,40 @@ mod tests {
         reopened.delete_automation(&saved.id).unwrap();
         assert!(reopened.list_automations().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_isolated_data_dirs_for_release_dev_and_explicit_override() {
+        let home = std::ffi::OsStr::new("/Users/tester");
+
+        assert_eq!(
+            resolve_data_dir_with(None, None, Some(home), false).unwrap(),
+            PathBuf::from("/Users/tester/.air-cursor")
+        );
+        assert_eq!(
+            resolve_data_dir_with(None, None, Some(home), true).unwrap(),
+            PathBuf::from("/Users/tester/.air-cursor-dev")
+        );
+        assert_eq!(
+            resolve_data_dir_with(None, Some("dev"), Some(home), false).unwrap(),
+            PathBuf::from("/Users/tester/.air-cursor-dev")
+        );
+        assert_eq!(
+            resolve_data_dir_with(None, Some("release"), Some(home), true).unwrap(),
+            PathBuf::from("/Users/tester/.air-cursor")
+        );
+        assert_eq!(
+            resolve_data_dir_with(Some("~/custom-air"), None, Some(home), false).unwrap(),
+            PathBuf::from("/Users/tester/custom-air")
+        );
+        assert_eq!(
+            resolve_data_dir_with(Some("  /tmp/air-sandbox  "), None, None, false).unwrap(),
+            PathBuf::from("/tmp/air-sandbox")
+        );
+        assert_eq!(
+            resolve_data_dir_with(Some("   "), None, Some(home), true).unwrap(),
+            PathBuf::from("/Users/tester/.air-cursor-dev")
+        );
+        assert!(resolve_data_dir_with(None, None, None, false).is_err());
     }
 }

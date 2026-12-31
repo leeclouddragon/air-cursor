@@ -34,21 +34,23 @@
     GitRepoStatus,
     LocalSkill,
     QueuedMessage,
+    RuntimeInfo,
     SystemMetrics,
     TaskEventEnvelope,
     TaskSummary,
     UsageOverview,
   } from './lib/types';
 
-  const K_THEME = 'aircursor-theme-v2';
-  const K_APPEARANCE = 'aircursor-appearance-v1';
-  const K_SIDEBAR = 'aircursor-sidebar-collapsed';
-  const K_TASK = 'aircursor-last-task';
-  const K_CLI = 'aircursor-last-cli';
-  const K_PREFS = 'aircursor-cli-configs-v1';
-  const K_ZOOM = 'aircursor-zoom';
-  const K_PINNED = 'aircursor-pinned-v1';
-  const K_ARCHIVED = 'aircursor-archived-v1';
+  const K = (s: string) => `aircursor-${s}`;
+  const K_THEME = K('theme-v2');
+  const K_APPEARANCE = K('appearance-v1');
+  const K_SIDEBAR = K('sidebar-collapsed');
+  const K_TASK = K('last-task');
+  const K_CLI = K('last-cli');
+  const K_PREFS = K('cli-configs-v1');
+  const K_ZOOM = K('zoom');
+  const K_PINNED = K('pinned-v1');
+  const K_ARCHIVED = K('archived-v1');
 
   interface CliPrefs {
     model?: string;
@@ -69,17 +71,21 @@
 
   const DEF_APP: AppearanceState = { mode: 'system', preset: 'cursor', accent: 'default', contrast: 'default', width: 'standard', notifications: true };
 
+  function pick<const T extends string>(v: unknown, ok: readonly T[], fb: T): T {
+    return typeof v === 'string' && (ok as readonly string[]).includes(v) ? (v as T) : fb;
+  }
+
   function loadInitialAppearance(): AppearanceState {
     try {
       const saved = store.get(K_APPEARANCE);
       if (saved) {
         const p = JSON.parse(saved) as Partial<AppearanceState>;
         return {
-          mode: p.mode === 'light' || p.mode === 'dark' || p.mode === 'system' ? p.mode : 'system',
-          preset: p.preset === 'cursor' || p.preset === 'codex' || p.preset === 'antigravity' ? p.preset : 'cursor',
-          accent: p.accent === 'orange' || p.accent === 'graphite' || p.accent === 'emerald' || p.accent === 'indigo' ? p.accent : 'default',
+          mode: pick(p.mode, ['system', 'light', 'dark'], 'system'),
+          preset: pick(p.preset, ['cursor', 'codex', 'antigravity'], 'cursor'),
+          accent: pick(p.accent, ['default', 'orange', 'graphite', 'emerald', 'indigo'], 'default'),
           contrast: p.contrast === 'strong' ? 'strong' : 'default',
-          width: p.width === 'compact' || p.width === 'wide' ? p.width : 'standard',
+          width: pick(p.width, ['compact', 'standard', 'wide'], 'standard'),
           notifications: p.notifications !== false,
         };
       }
@@ -142,6 +148,7 @@
   let nextCursor = $state<number | null>(null);
   let historyRequest: symbol | null = null;
   let unreadTaskIds = $state<Record<string, boolean>>({});
+  let runtimeInfo = $state<RuntimeInfo | null>(null);
   let metrics = $state<SystemMetrics>({ app_mb: 92.4, cli_mb: 0, total_mb: 92.4, active_clis: 0, swap_used_mb: 0 });
 
   let sending = $state(false);
@@ -310,7 +317,7 @@
   });
   $effect(() => {
     const n = tasks.filter((t) => t.status === 'waiting_approval').length;
-    document.title = n > 0 ? i18n.t.pendingTitle(n) : 'AirCursor';
+    document.title = (n > 0 ? i18n.t.pendingTitle(n) : 'AirCursor') + (runtimeInfo?.channel === 'dev' ? ' Dev' : '');
   });
 
   function showError(err: unknown, fallback = i18n.t.errDefault) {
@@ -547,6 +554,7 @@
     }
 
     void ipc.getDisplayRefreshRate().then((hz) => (displayHz = hz));
+    void ipc.getRuntimeInfo().then((info) => (runtimeInfo = info)).catch(() => {});
     void refreshUsage(false);
     void refreshAutomations();
 
@@ -1105,6 +1113,10 @@
         </div>
 
         <div class="main-chrome-right">
+          {#if runtimeInfo?.channel === 'dev'}
+            <button class="dev-pill mono" title={runtimeInfo.data_dir} onclick={() => openSettings('general')}>DEV</button>
+          {/if}
+
           {#if activeTask?.preview_url}
             <div transition:macosPop={{ y: -3, scale: 0.92, duration: 180 }}>
               <GlassSurface as="button" variant="pill" shadow="subtle" class="glass-top-pill glass-top-preview" title={i18n.t.openPreviewTooltip} onclick={() => activeTask?.preview_url && openPreview(activeTask.preview_url)}>
@@ -1158,31 +1170,31 @@
             </GlassSurface>
 
             {#if showMoreMenu}
-              {@const moreRows = [
-                { label: i18n.t.openInFinder, disabled: !currentDir, run: () => currentDir && openLocal(currentDir) },
-                { label: i18n.t.palettePickFolder, run: handlePickFolder },
-                { label: i18n.t.commandPalette, kbd: '⌘K', run: () => { showPalette = true; paletteQuery = ''; } },
-                { label: i18n.t.inspChanges, kbd: '⌘I', run: () => toggleInspector() },
-                { label: i18n.t.settingsTabCustomizations, run: () => openSettings('customizations') },
-                { label: i18n.t.settingsTabAutomations, run: () => openSettings('automations') },
-                ...(activeTask ? [{ label: i18n.t.findPlaceholder, kbd: '⌘F', run: () => messageListRef?.openFind() }] : []),
-                ...(items.length > 0 ? [{ label: i18n.t.exportMarkdown, run: () => void exportConversationMarkdown() }] : []),
-                { sep: true },
-                { label: i18n.t.zoomIn, kbd: '⌘+', run: () => adjustZoom(0.05) },
-                { label: i18n.t.zoomOut, kbd: '⌘-', run: () => adjustZoom(-0.05) },
-                { sep: true },
-                { label: i18n.t.switchLangLabel, kbd: i18n.locale === 'en' ? '中文' : 'EN', run: () => i18n.toggle() },
-                { label: i18n.t.settingsLabel, kbd: '⌘,', run: () => openSettings('appearance') },
-                { label: theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, run: toggleTheme },
+              {@const moreRows: Array<0 | [string, () => void, string?, boolean?]> = [
+                [i18n.t.openInFinder, () => currentDir && openLocal(currentDir), '', !currentDir],
+                [i18n.t.palettePickFolder, handlePickFolder],
+                [i18n.t.commandPalette, () => { showPalette = true; paletteQuery = ''; }, '⌘K'],
+                [i18n.t.inspChanges, () => toggleInspector(), '⌘I'],
+                [i18n.t.settingsTabCustomizations, () => openSettings('customizations')],
+                [i18n.t.settingsTabAutomations, () => openSettings('automations')],
+                ...(activeTask ? [[i18n.t.findPlaceholder, () => messageListRef?.openFind(), '⌘F'] as [string, () => void, string]] : []),
+                ...(items.length > 0 ? [[i18n.t.exportMarkdown, () => void exportConversationMarkdown()] as [string, () => void]] : []),
+                0,
+                [i18n.t.zoomIn, () => adjustZoom(0.05), '⌘+'],
+                [i18n.t.zoomOut, () => adjustZoom(-0.05), '⌘-'],
+                0,
+                [i18n.t.switchLangLabel, () => i18n.toggle(), i18n.locale === 'en' ? '中文' : 'EN'],
+                [i18n.t.settingsLabel, () => openSettings('appearance'), '⌘,'],
+                [theme === 'light' ? i18n.t.switchToDark : i18n.t.switchToLight, toggleTheme],
               ]}
               <div class="more-menu-wrap" transition:macosPopover={{ origin: 'top right', y: -6, duration: 180 }}>
                 <GlassSurface variant="menu" class="more-menu" shadow="float" role="menu" tabindex={-1} onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === 'Escape' && (showMoreMenu = false)}>
                   {#each moreRows as row}
-                    {#if 'sep' in row}
+                    {#if row === 0}
                       <div class="menu-sep"></div>
                     {:else}
-                      <button class="more-item" disabled={row.disabled} onclick={() => { showMoreMenu = false; row.run(); }}>
-                        <span>{row.label}</span><span class="mono more-kbd">{row.kbd ?? ''}</span>
+                      <button class="more-item" disabled={row[3]} onclick={() => { showMoreMenu = false; row[1](); }}>
+                        <span>{row[0]}</span><span class="mono more-kbd">{row[2] ?? ''}</span>
                       </button>
                     {/if}
                   {/each}
@@ -1362,6 +1374,7 @@
       resolvedTheme={theme}
       initialTab={settingsTab}
       projectDir={currentDir}
+      {runtimeInfo}
       {clis}
       {customizations}
       {automations}
@@ -1402,6 +1415,8 @@
   .main-chrome :global(.glass-top-pill) { height: 28px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 500; color: var(--text-secondary); gap: 5px; }
   .main-chrome :global(.glass-top-pill:hover), .main-chrome :global(.glass-top-pill.is-on) { color: var(--text-primary); }
   .main-chrome :global(.glass-top-preview) { color: var(--green); }
+  .dev-pill { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--bg-elevated); font-size: var(--fs-code); line-height: var(--lh-code); font-weight: 600; color: var(--amber); }
+  .dev-pill:hover { background: var(--bg-surface-hover); }
   .git-pill-branch { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .git-pill-count { padding: 0 5px; border-radius: 999px; background: var(--bg-surface-hover); color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .more-wrap { position: relative; }
