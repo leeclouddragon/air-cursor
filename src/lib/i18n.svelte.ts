@@ -188,6 +188,8 @@ const S = {
   paletteSwitchLang: ['Switch language to 中文', 'Switch language to English'],
   justNow: ['now', '刚刚'],
   errDefault: ['Action failed', '操作失败'],
+  errLoadHistory: ['Failed to load history', '读取历史记录失败'],
+  errLoadOlder: ['Failed to load earlier messages', '加载更早记录失败'],
   errExecPrefix: ['Execution error: ', '执行出错：'],
   loadEarlier: ['Load earlier messages', '加载更早记录'],
   welcomeLead: ['Describe what you want changed. Files and screenshots (⌘V) work out of the box.', '直接描述你想改的内容，支持拖入文件和 ⌘V 粘贴截图。'],
