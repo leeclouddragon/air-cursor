@@ -10,7 +10,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { type FSWatcher, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { assembleMacAppBundle, CHANNEL_SPECS, readPackageVersion } from './bundle-macos';
+import { assembleMacAppBundle, CHANNEL_SPECS, ensureDevIcons, readPackageVersion } from './bundle-macos';
 
 const ROOT = resolve(dirname(import.meta.path), '..');
 const DEV_PORT = 1420;
@@ -112,11 +112,15 @@ function resolveDevExecutable(): string {
   const binaryPath = join(ROOT, 'src-tauri', 'target', 'debug', 'air-cursor');
   if (process.platform !== 'darwin') return binaryPath;
 
+  const baseIcns = join(ROOT, 'src-tauri', 'icons', 'icon.icns');
+  const basePng = join(ROOT, 'src-tauri', 'icons', 'icon.png');
+  const devIcons = ensureDevIcons(basePng, join(ROOT, 'src-tauri', 'target', 'dev-bundle', 'icons'));
+
   const bundlePath = assembleMacAppBundle({
     destAppPath: resolve(ROOT, SPEC.defaultDest),
     binaryPath,
-    iconIcnsPath: join(ROOT, 'src-tauri', 'icons', 'icon.icns'),
-    iconPngPath: join(ROOT, 'src-tauri', 'icons', 'icon.png'),
+    iconIcnsPath: devIcons?.icnsPath ?? baseIcns,
+    iconPngPath: devIcons?.pngPath ?? basePng,
     displayName: SPEC.displayName,
     bundleName: SPEC.bundleName,
     identifier: SPEC.identifier,

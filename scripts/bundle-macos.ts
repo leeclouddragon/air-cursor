@@ -16,6 +16,8 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -114,6 +116,200 @@ export interface AssembleOptions {
   executable: string;
   version: string;
   codesign?: boolean;
+  refreshIconCache?: boolean;
+  refreshDockOnIconChange?: boolean;
+}
+
+const LSREGISTER =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+
+function filesEqual(a: string, b: string): boolean {
+  if (!existsSync(a) || !existsSync(b)) return false;
+  try {
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
+}
+
+export function refreshMacIconCache(appPath: string, restartDock = false) {
+  if (process.platform !== 'darwin') return;
+  const now = new Date();
+  for (const p of [
+    appPath,
+    join(appPath, 'Contents', 'Info.plist'),
+    join(appPath, 'Contents', 'Resources', 'icon.icns'),
+  ]) {
+    if (existsSync(p)) {
+      try {
+        utimesSync(p, now, now);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (existsSync(LSREGISTER)) {
+    spawnSync(LSREGISTER, ['-f', appPath], { stdio: 'ignore' });
+  }
+  if (restartDock) {
+    spawnSync('/usr/bin/killall', ['Dock'], { stdio: 'ignore' });
+  }
+}
+
+const DEV_ICON_SWIFT = `
+import AppKit
+import Foundation
+
+let args = CommandLine.arguments
+guard args.count >= 3 else { exit(2) }
+let srcPath = args[1]
+let dstPath = args[2]
+
+guard let srcImg = NSImage(contentsOfFile: srcPath),
+      let srcCg = srcImg.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+  fputs("Failed to load source icon\\n", stderr)
+  exit(1)
+}
+
+let size = 1024
+let colorSpace = CGColorSpaceCreateDeviceRGB()
+guard let ctx = CGContext(
+  data: nil,
+  width: size,
+  height: size,
+  bitsPerComponent: 8,
+  bytesPerRow: 0,
+  space: colorSpace,
+  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+) else { exit(1) }
+
+ctx.interpolationQuality = .high
+// Draw the full base icon (keeps macOS HIG drop shadow and 824x824 squircle plate)
+ctx.draw(srcCg, in: CGRect(x: 0, y: 0, width: size, height: size))
+
+// Clip overlay strictly to the 824x824 HIG squircle (x=100, y=100, rx=185.4)
+let plate = CGRect(x: 100, y: 100, width: 824, height: 824)
+let squircle = CGPath(roundedRect: plate, cornerWidth: 185.4, cornerHeight: 185.4, transform: nil)
+
+// Subtle amber inner border around the white squircle plate (under the bottom band)
+ctx.saveGState()
+ctx.addPath(squircle)
+ctx.clip()
+ctx.addPath(squircle)
+ctx.setStrokeColor(CGColor(srgbRed: 0.851, green: 0.467, blue: 0.024, alpha: 0.45))
+ctx.setLineWidth(18)
+ctx.strokePath()
+
+// Crisp amber bottom band (y=100..294 in CG bottom-left coordinates)
+let bandTop: CGFloat = 294.0
+let bandRect = CGRect(x: 100, y: 100, width: 824, height: bandTop - 100)
+let colors = [
+  CGColor(srgbRed: 0.706, green: 0.325, blue: 0.035, alpha: 1.0),
+  CGColor(srgbRed: 0.851, green: 0.467, blue: 0.024, alpha: 1.0),
+] as CFArray
+if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
+  ctx.saveGState()
+  ctx.clip(to: bandRect)
+  ctx.drawLinearGradient(
+    grad,
+    start: CGPoint(x: 512, y: 100),
+    end: CGPoint(x: 512, y: bandTop),
+    options: []
+  )
+  ctx.restoreGState()
+}
+// Subtle top separator hairline along the ribbon edge
+ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.25))
+ctx.fill(CGRect(x: 100, y: bandTop - 3, width: 824, height: 3))
+
+// Crisp bold "DEV" label centered inside the amber band
+let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = nsCtx
+let font = NSFont.systemFont(ofSize: 128, weight: .heavy)
+let attrs: [NSAttributedString.Key: Any] = [
+  .font: font,
+  .foregroundColor: NSColor.white,
+  .kern: 12.0,
+]
+let text = NSAttributedString(string: "DEV", attributes: attrs)
+let textSize = text.size()
+let tx = (CGFloat(size) - textSize.width) / 2.0 + 4.0
+let ty = 100.0 + (bandTop - 100.0 - textSize.height) / 2.0 + 2.0
+text.draw(at: NSPoint(x: tx, y: ty))
+NSGraphicsContext.restoreGraphicsState()
+
+ctx.restoreGState()
+
+guard let outCg = ctx.makeImage() else { exit(1) }
+let rep = NSBitmapImageRep(cgImage: outCg)
+guard let pngData = rep.representation(using: .png, properties: [:]) else { exit(1) }
+try pngData.write(to: URL(fileURLWithPath: dstPath))
+`;
+
+export function ensureDevIcons(
+  srcPngPath: string,
+  cacheDir: string
+): { icnsPath: string; pngPath: string } | null {
+  if (process.platform !== 'darwin' || !existsSync(srcPngPath)) return null;
+  mkdirSync(cacheDir, { recursive: true });
+  const pngPath = join(cacheDir, 'dev-icon.png');
+  const icnsPath = join(cacheDir, 'dev-icon.icns');
+  const stampPath = join(cacheDir, 'dev-icon.stamp');
+
+  const srcStat = statSync(srcPngPath);
+  const stamp = `v2:${srcStat.size}:${Math.floor(srcStat.mtimeMs)}`;
+  if (
+    existsSync(pngPath) &&
+    existsSync(icnsPath) &&
+    existsSync(stampPath) &&
+    readFileSync(stampPath, 'utf8').trim() === stamp
+  ) {
+    return { icnsPath, pngPath };
+  }
+
+  const swiftFile = join(cacheDir, 'render-dev-icon.swift');
+  writeFileSync(swiftFile, DEV_ICON_SWIFT, 'utf8');
+  const render = spawnSync('/usr/bin/swift', [swiftFile, srcPngPath, pngPath], {
+    stdio: 'pipe',
+  });
+  rmSync(swiftFile, { force: true });
+  if (render.status !== 0 || !existsSync(pngPath)) {
+    return null;
+  }
+
+  const iconset = join(cacheDir, `AirCursorDev-${process.pid}.iconset`);
+  rmSync(iconset, { recursive: true, force: true });
+  mkdirSync(iconset, { recursive: true });
+  try {
+    const sizes: Array<[number, string]> = [
+      [16, 'icon_16x16.png'],
+      [32, 'icon_16x16@2x.png'],
+      [32, 'icon_32x32.png'],
+      [64, 'icon_32x32@2x.png'],
+      [128, 'icon_128x128.png'],
+      [256, 'icon_128x128@2x.png'],
+      [256, 'icon_256x256.png'],
+      [512, 'icon_256x256@2x.png'],
+      [512, 'icon_512x512.png'],
+    ];
+    for (const [px, name] of sizes) {
+      const res = spawnSync('/usr/bin/sips', ['-z', String(px), String(px), pngPath, '--out', join(iconset, name)], {
+        stdio: 'ignore',
+      });
+      if (res.status !== 0) return null;
+    }
+    copyFileSync(pngPath, join(iconset, 'icon_512x512@2x.png'));
+
+    const pack = spawnSync('/usr/bin/iconutil', ['-c', 'icns', iconset, '-o', icnsPath], {
+      stdio: 'pipe',
+    });
+    if (pack.status !== 0 || !existsSync(icnsPath)) return null;
+    writeFileSync(stampPath, stamp, 'utf8');
+    return { icnsPath, pngPath };
+  } finally {
+    rmSync(iconset, { recursive: true, force: true });
+  }
 }
 
 export function assembleMacAppBundle(opts: AssembleOptions): string {
@@ -128,6 +324,9 @@ export function assembleMacAppBundle(opts: AssembleOptions): string {
   const parent = dirname(dest);
   const base = basename(dest);
   mkdirSync(parent, { recursive: true });
+
+  const oldIcns = join(dest, 'Contents', 'Resources', 'icon.icns');
+  const iconChanged = !filesEqual(oldIcns, opts.iconIcnsPath);
 
   const stamp = `${process.pid}-${Date.now()}`;
   const staging = join(parent, `.${base}.staging.${stamp}`);
@@ -189,6 +388,9 @@ export function assembleMacAppBundle(opts: AssembleOptions): string {
 
     if (process.platform === 'darwin') {
       spawnSync('xattr', ['-cr', dest], { stdio: 'ignore' });
+      if (opts.refreshIconCache !== false) {
+        refreshMacIconCache(dest, Boolean(opts.refreshDockOnIconChange && iconChanged));
+      }
     }
 
     return dest;
@@ -306,17 +508,24 @@ if (import.meta.main) {
     'air-cursor'
   );
   const targetPath = dest ? resolve(root, dest) : resolve(root, spec.defaultDest);
+  const baseIcns = join(root, 'src-tauri', 'icons', 'icon.icns');
+  const basePng = join(root, 'src-tauri', 'icons', 'icon.png');
+  const devIcons =
+    channel === 'dev'
+      ? ensureDevIcons(basePng, join(root, 'src-tauri', 'target', 'dev-bundle', 'icons'))
+      : null;
 
   const installed = assembleMacAppBundle({
     destAppPath: targetPath,
     binaryPath,
-    iconIcnsPath: join(root, 'src-tauri', 'icons', 'icon.icns'),
-    iconPngPath: join(root, 'src-tauri', 'icons', 'icon.png'),
+    iconIcnsPath: devIcons?.icnsPath ?? baseIcns,
+    iconPngPath: devIcons?.pngPath ?? basePng,
     displayName: spec.displayName,
     bundleName: spec.bundleName,
     identifier: spec.identifier,
     executable: spec.executable,
     version,
+    refreshDockOnIconChange: channel === 'release',
   });
 
   const dataDirHint = channel === 'release' ? '~/.air-cursor' : '~/.air-cursor-dev';

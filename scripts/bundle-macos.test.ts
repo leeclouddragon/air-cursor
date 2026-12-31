@@ -56,6 +56,7 @@ describe('macOS dual-channel bundler', () => {
         executable: 'air-cursor-dev',
         version: '0.1.0',
         codesign: false,
+        refreshIconCache: false,
       });
       expect(out1).toBe(dest);
       const execPath = join(dest, 'Contents', 'MacOS', 'air-cursor-dev');
@@ -78,6 +79,7 @@ describe('macOS dual-channel bundler', () => {
         executable: 'air-cursor-dev',
         version: '0.1.0',
         codesign: false,
+        refreshIconCache: false,
       });
 
       expect(readFileSync(execPath, 'utf8')).toContain('echo v2');
