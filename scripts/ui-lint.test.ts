@@ -250,6 +250,18 @@ describe('AirCursor UI Design-System Linter', () => {
     expect(issues.some((i) => i.file === 'public/icon.svg')).toBe(true);
   });
 
+  test('keeps the Dock mark centered at its optically adjusted size (Rule 21)', () => {
+    const check = (mark: string) => lintBrandIconGrid(
+      `<svg viewBox="0 0 1024 1024"><rect id="base-plate" x="100" y="100" width="824" height="824" rx="185.4"/>${mark}</svg>`,
+      '<svg viewBox="0 0 640 705"/>'
+    );
+    const mark = '<svg id="dock-mark" x="228.5" y="188.5" width="567" height="647"/>';
+    expect(check(mark)).toEqual([]);
+    expect(check('')).toHaveLength(1);
+    expect(check(mark.replace('228.5', '245').replace('567', '534'))).toHaveLength(1);
+    expect(check(mark.replace('188.5', '207'))).toHaveLength(1);
+  });
+
   test('forbids overflow scrolling directly on <GlassSurface> (Rule 22)', () => {
     const badGlassScroll = `
 <GlassSurface class="slash-menu" shadow="float"><div>item</div></GlassSurface>

@@ -22,8 +22,8 @@
     <rect id="base-plate" x="100" y="100" width="824" height="824" rx="185.4" fill="url(#base-bg)" stroke="#000000" stroke-opacity="0.055" stroke-width="2"/>
   </g>
 
-  <!-- Balanced Isometric Space + Cursor scaled to 74% of the 824px squircle (matches Cursor's exact optical size on Dock) -->
-  <g transform="translate(512 512) scale(0.8333) translate(-512 -512)">
+  <!-- Fit the artwork bounds to 68.8% × 78.5% of the plate, centered on (512, 512). -->
+  <svg id="dock-mark" x="228.5" y="188.5" width="567" height="647" viewBox="192 146 640 705" preserveAspectRatio="none" overflow="visible">
     <g id="l02-space" transform="matrix(-1.37124 0 0 1.37253 832 146)">
       <path id="face-floor" fill="#C6C6C6" d="M233.37,266.66l231.16,133.46c-1.42,2.46-3.48,4.56-6.03,6.03l-216.06,124.74c-5.61,3.24-12.53,3.24-18.14,0L8.24,406.15c-2.55-1.47-4.61-3.57-6.03-6.03l231.16-133.46h0Z" transform="matrix(.76 0 0 .71 56.0088 134.9714)"/>
       <g clip-path="url(#raised-wall-edges)">
@@ -38,5 +38,5 @@
       <path id="light-fold" d="M444.6 144.79 L240 262.88" fill="none" stroke="url(#ridge-sheen)" stroke-width="2.2" stroke-linecap="round"/>
       <path id="light-top-rim" d="M438.5 140.25H41" fill="none" stroke="url(#rim-sheen)" stroke-width="2.1" stroke-linecap="round"/>
     </g>
-  </g>
+  </svg>
 </svg>
