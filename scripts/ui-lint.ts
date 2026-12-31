@@ -1184,15 +1184,15 @@ export function lintBrandIconGrid(
       message: 'Desktop icon SVG must define `<rect id="base-plate" x="100" y="100" width="824" height="824" rx="185.4" ...>` (Apple 824/1024 HIG grid).',
     });
   } else {
-    const numAttr = (attr: string) => {
-      const m = plateTag.match(new RegExp(`\\b${attr}\\s*=\\s*"([0-9.]+)"`, 'i'));
-      return m ? Number(m[1]) : null;
+    const numAttr = (tag: string, attr: string) => {
+      const m = tag.match(new RegExp(`\\b${attr}\\s*=\\s*"([0-9.]+)"`, 'i'));
+      return Number(m?.[1]) || 0;
     };
-    const x = numAttr('x') ?? 0;
-    const y = numAttr('y') ?? 0;
-    const w = numAttr('width') ?? 0;
-    const h = numAttr('height') ?? 0;
-    const rx = numAttr('rx') ?? 0;
+    const x = numAttr(plateTag, 'x');
+    const y = numAttr(plateTag, 'y');
+    const w = numAttr(plateTag, 'width');
+    const h = numAttr(plateTag, 'height');
+    const rx = numAttr(plateTag, 'rx');
     if (w > 840 || h > 840 || w < 800 || h < 800 || Math.abs(x - 100) > 8 || Math.abs(y - 100) > 8) {
       issues.push({
         file: desktopFile,
@@ -1207,6 +1207,22 @@ export function lintBrandIconGrid(
         line: 1,
         rule: 'brand/macos-dock-icon-hig-grid',
         message: `Desktop #base-plate corner radius rx="${rx}" must be ~185.4 (175..196) for Apple macOS squircle parity.`,
+      });
+    }
+
+    const mark = desktopSvgText.match(/<svg\b[^>]*id\s*=\s*"dock-mark"[^>]*>/i)?.[0] ?? '';
+    const mw = numAttr(mark, 'width');
+    const mh = numAttr(mark, 'height');
+    if (
+      Math.abs(mw - w * 0.688) > 1 || Math.abs(mh - h * 0.785) > 1 ||
+      Math.abs(numAttr(mark, 'x') + mw / 2 - (x + w / 2)) > 1 ||
+      Math.abs(numAttr(mark, 'y') + mh / 2 - (y + h / 2)) > 1
+    ) {
+      issues.push({
+        file: desktopFile,
+        line: 1,
+        rule: 'brand/macos-dock-icon-hig-grid',
+        message: 'Center the #dock-mark viewport on the plate at 68.8% of its width and 78.5% of its height (±1 px).',
       });
     }
   }
